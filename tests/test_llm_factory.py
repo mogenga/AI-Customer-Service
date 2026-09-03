@@ -1,0 +1,29 @@
+# tests/test_llm_factory.py
+from langchain_openai import ChatOpenAI
+
+from app.core.config import Settings
+from app.core.llm import get_chat_model
+
+
+def _settings(**over):
+    kw = {
+        "_env_file": None,  # 封闭化:防真实 .env 串味(如 LLM_TEMPERATURE 覆盖断言值)
+        "llm_base_url": "https://api.deepseek.com",
+        "llm_api_key": "sk-test",
+        "llm_model": "deepseek-chat",
+    }
+    kw.update(over)
+    return Settings(**kw)
+
+
+def test_builds_chat_openai_with_env_triple():
+    llm = get_chat_model(_settings())
+    assert isinstance(llm, ChatOpenAI)
+    assert llm.model_name == "deepseek-chat"
+    assert llm.openai_api_base == "https://api.deepseek.com"  # type: ignore[attr-defined]
+    assert llm.temperature == 0.7
+
+
+def test_temperature_override_for_extraction():
+    llm = get_chat_model(_settings(), temperature=0)
+    assert llm.temperature == 0
