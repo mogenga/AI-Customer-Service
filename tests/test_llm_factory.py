@@ -11,6 +11,7 @@ def _settings(**over):
         "llm_base_url": "https://api.deepseek.com",
         "llm_api_key": "sk-test",
         "llm_model": "deepseek-chat",
+        "llm_temperature": 0.7,  # 钉死默认值:_env_file=None 不挡 os.environ,环境变量会盖掉字段默认值
     }
     kw.update(over)
     return Settings(**kw)
