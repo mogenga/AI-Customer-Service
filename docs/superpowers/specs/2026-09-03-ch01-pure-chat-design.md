@@ -84,6 +84,8 @@ data: {"type":"done"}
 
 失败时在已推送 delta 之后追加 `data: {"type":"error","message":"..."}` 并正常结束流。
 
+会话语义:未传 `conversation_id` → 新建会话并在 meta 事件回传新 id;传了不存在的 id → **视为新会话,沿用该 id 直接开始**(不 404,客服场景下客户端重试成本最低)。
+
 ### 4.2 POST /api/extract(结构化提取,同步)
 
 请求:`{ "text": "售后描述,非空" }`
@@ -107,7 +109,8 @@ data: {"type":"done"}
 ### 4.4 校验与状态码
 
 - `message` / `text` 为空串或缺失 → Pydantic 校验 422
-- 上游模型连接失败(请求建立阶段)→ HTTP 502,`{"detail":"上游模型不可用:..."}`
+- **上游不可达的 502 机制(对话接口)**:SSE 的 `StreamingResponse` 一旦返回,状态码即已提交,事后无法改 502。因此路由内先打开上游流并 await 第一个 chunk,拿到后再构造 `StreamingResponse` 回放首 chunk 并继续;若建连/首 chunk 阶段失败 → HTTP 502,`{"detail":"上游模型不可用:..."}`。流已开始后的中途错误 → `error` 事件(状态码无法再变)。
+- **提取接口的解析失败**:`with_structured_output` 返回无法解析/枚举非法(上游不支持或输出跑飞)→ HTTP 502,`{"detail":"结构化输出解析失败:..."}`
 
 ## 5. 核心行为设计
 
@@ -115,7 +118,7 @@ data: {"type":"done"}
 
 - 服务端按 `conversation_id` 持有 `list[BaseMessage]`(HumanMessage / AIMessage)。
 - 每轮:取全量历史 → `trim_history` 裁剪 → 拼 prompt → 流式 → 流结束后把「本轮用户消息 + 完整 AI 回复」一次性 `append` 回 store。
-- **裁剪规则**:system prompt 不占预算、始终保留;对「历史 + 本轮输入」从最新往最旧累计 tiktoken(cl100k_base)token 数,装满 `HISTORY_TOKEN_BUDGET`(默认 3000)为止,装不下的旧消息**整条**丢弃;保底至少保留最近 2 条。
+- **裁剪规则**:system prompt 不占预算、始终保留;对「历史 + 本轮输入」从最新往最旧累计 tiktoken(cl100k_base)token 数,装满 `HISTORY_TOKEN_BUDGET`(默认 3000)为止,装不下的旧消息**整条**丢弃;保底至少保留最近 2 条(计数不含 system,仅指历史/输入消息)。
 - 客户端中途断开:`finally` 中把已流出的部分回复连同用户消息落历史,保证上下文连续。
 
 ### 5.2 Prompt 设计
