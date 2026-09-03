@@ -34,9 +34,10 @@ def test_overrides():
     assert s.llm_temperature == 0.2
 
 
-def test_get_settings_reads_env_and_caches(monkeypatch):
+def test_get_settings_reads_env_and_caches(monkeypatch, tmp_path):
     import app.core.config as cfg
 
+    monkeypatch.chdir(tmp_path)  # .env 是相对 CWD 的相对路径,chdir 后畸形 .env 自然读不到
     monkeypatch.setenv("LLM_BASE_URL", "https://api.test/v1")
     monkeypatch.setenv("LLM_API_KEY", "sk-env")
     monkeypatch.setenv("LLM_MODEL", "test-model")
