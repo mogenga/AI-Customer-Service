@@ -1,0 +1,47 @@
+# tests/test_config.py
+import pytest
+from pydantic import ValidationError
+
+from app.core.config import Settings
+
+
+def _base_kwargs(**over):
+    kw = {
+        "_env_file": None,  # 屏蔽 .env:保证单测封闭,Task 10 之后仓库里存在 .env 也不会串味
+        "llm_base_url": "https://api.deepseek.com",
+        "llm_api_key": "sk-test",
+        "llm_model": "deepseek-chat",
+    }
+    kw.update(over)
+    return kw
+
+
+def test_defaults():
+    s = Settings(**_base_kwargs())
+    assert s.history_token_budget == 3000
+    assert s.llm_temperature == 0.7
+
+
+def test_required_fields_missing_raises():
+    with pytest.raises(ValidationError):
+        Settings(llm_base_url="https://x", llm_api_key="k")  # 缺 llm_model
+
+
+def test_overrides():
+    s = Settings(**_base_kwargs(history_token_budget=100, llm_temperature=0.2))
+    assert s.history_token_budget == 100
+    assert s.llm_temperature == 0.2
+
+
+def test_get_settings_reads_env_and_caches(monkeypatch):
+    import app.core.config as cfg
+
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.test/v1")
+    monkeypatch.setenv("LLM_API_KEY", "sk-env")
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    cfg.get_settings.cache_clear()
+    s1 = cfg.get_settings()
+    s2 = cfg.get_settings()
+    assert s1 is s2
+    assert s1.llm_model == "test-model"
+    cfg.get_settings.cache_clear()  # 清理缓存,避免污染其他测试
