@@ -21,3 +21,17 @@ def test_extraction_prompt_formats_without_placeholder_error():
     assert len(out) == 1
     assert "我要退款" in out[0].content
     assert "退款、退货退款、换货" in out[0].content  # 枚举值在模板里
+
+
+def test_prompt_covers_all_issue_types():
+    from app.services.schemas import IssueType
+    prompt = build_extraction_prompt()
+    out = prompt.invoke({"text": "x"}).to_messages()[0].content
+    for member in IssueType:
+        assert member.value in out  # 枚举值与模板永不漂移
+
+
+def test_extraction_prompt_has_no_brace_residue():
+    prompt = build_extraction_prompt()
+    out = prompt.invoke({"text": "我要退款"}).to_messages()
+    assert "{{" not in out[0].content and "}}" not in out[0].content
