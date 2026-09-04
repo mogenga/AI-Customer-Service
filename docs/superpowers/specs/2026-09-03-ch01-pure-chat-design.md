@@ -118,7 +118,7 @@ data: {"type":"done"}
 
 - 服务端按 `conversation_id` 持有 `list[BaseMessage]`(HumanMessage / AIMessage)。
 - 每轮:取全量历史 → `trim_history` 裁剪 → 拼 prompt → 流式 → 流结束后把「本轮用户消息 + 完整 AI 回复」一次性 `append` 回 store。
-- **裁剪规则**:system prompt 不占预算、始终保留;对「历史 + 本轮输入」从最新往最旧累计 tiktoken(cl100k_base)token 数,装满 `HISTORY_TOKEN_BUDGET`(默认 3000)为止,装不下的旧消息**整条**丢弃;保底至少保留最近 2 条(计数不含 system,仅指历史/输入消息)。
+- **裁剪规则**:system prompt 不占预算、始终保留;对「历史 + 本轮输入」从最新往最旧累计 tiktoken(cl100k_base)token 数,装满 `HISTORY_TOKEN_BUDGET`(默认 3000)为止,装不下的旧消息**整条**丢弃;保底至少保留最近 2 条(计数不含 system,仅指历史/输入消息)。已知限制:所有 system 消息会被归拢到输出开头——若未来出现对话中段插入的 system 消息,其原顺序不保(本章单一前置 system prompt,不受影响)。
 - 客户端中途断开:`finally` 中把已流出的部分回复连同用户消息落历史,保证上下文连续。
 
 ### 5.2 Prompt 设计
