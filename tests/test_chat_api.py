@@ -1,4 +1,8 @@
 # tests/test_chat_api.py
+# 注:路由层断连兜底(gen finally 中 aclose)无法经 httpx ASGITransport 模拟 ——
+# 该传输在客户端提前退出时仍把 app 跑完,断连不会到达应用。
+# 服务层断连契约已由 tests/test_chat_service.py::test_client_disconnect_saves_partial_reply 钉住;
+# 路由层兜底由 T8 规格评审以直接探针验证(弃 aclose → 历史 2 条 vs 0 条)。
 import json
 
 import httpx
@@ -78,6 +82,17 @@ async def test_upstream_down_before_first_chunk_502():
         resp = await client.post("/api/chat", json={"message": "你好"})
     assert resp.status_code == 502
     assert "上游" in resp.json()["detail"]
+
+
+async def test_empty_stream_still_emits_meta_and_done():
+    # 上游零产出(空 chunk 被服务层过滤)→ first=None 分支:仍 200,meta+done,而非 502
+    app = create_app(_settings(), chat_model=ScriptedChatModel(pieces=[""]))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        async with client.stream("POST", "/api/chat", json={"message": "你好"}) as resp:
+            assert resp.status_code == 200
+            events = await _read_sse_events(resp)
+    assert [e["type"] for e in events] == ["meta", "done"]
 
 
 async def test_midstream_error_emits_error_event_then_closes():
