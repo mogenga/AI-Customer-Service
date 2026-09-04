@@ -1,0 +1,15 @@
+{"text": "我的订单 2025081200341 都两天了还没发货,能不能帮忙催一下?", "order_id": "2025081200341", "issue_type": "物流问题", "expected_solution": "催促尽快发货"}
+{"text": "衣服买大了想换个小的,单号 2025090100777", "order_id": "2025090100777", "issue_type": "换货", "expected_solution": "换小一码"}
+{"text": "收到的东西是坏的,我要退货退款,订单号 2025083000112", "order_id": "2025083000112", "issue_type": "退货退款", "expected_solution": "退货并退款"}
+{"text": "不想要了,直接退钱吧,单号 2025081500233", "order_id": "2025081500233", "issue_type": "退款", "expected_solution": "仅退款不退货"}
+{"text": "手机屏幕用了三天就出现竖线,要求维修", "order_id": null, "issue_type": "维修", "expected_solution": "免费维修"}
+{"text": "帮忙把发票抬头改成公司抬头,写错了", "order_id": null, "issue_type": "发票", "expected_solution": "重开发票,改成公司抬头"}
+{"text": "我买的锅用了半个月涂层掉了,这算质量问题吧,想退货把钱退我,订单2025082000910", "order_id": "2025082000910", "issue_type": "退货退款", "expected_solution": "退货退款"}
+{"text": "快递显示签收了但我根本没收到货,单号 2025090200558", "order_id": "2025090200558", "issue_type": "物流问题", "expected_solution": "核实包裹去向"}
+{"text": "你们这个东西质量太差了吧,客服给我说说这怎么办", "order_id": null, "issue_type": "其他", "expected_solution": null}
+{"text": "退款什么时候到账啊,我都等三天了", "order_id": null, "issue_type": "退款", "expected_solution": null}
+{"text": "鞋子开胶了才穿两次,给我修一下或者换双新的,单号2025082500764", "order_id": "2025082500764", "issue_type": "维修", "expected_solution": "维修或换新"}
+{"text": "买的时候说好赠品没给我发,补发一下,订单号 2025082800445", "order_id": "2025082800445", "issue_type": "其他", "expected_solution": "补发赠品"}
+{"text": "空调外机不给安装,师傅说加钱才装,这合理吗", "order_id": null, "issue_type": "其他", "expected_solution": "免费安装"}
+{"text": "我要开发票,抬头是个人,电子票就行,单号 2025090300821", "order_id": "2025090300821", "issue_type": "发票", "expected_solution": "开个人电子发票"}
+{"text": "尺码不合适想退,但是吊牌剪了还能退吗,订单 2025081000127", "order_id": "2025081000127", "issue_type": "退货退款", "expected_solution": null}
