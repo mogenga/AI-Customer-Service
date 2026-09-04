@@ -44,5 +44,7 @@ def create_app(
 
 def __getattr__(name: str):
     if name == "app":
-        return create_app()
+        app = create_app()
+        globals()["app"] = app  # 记忆化:后续访问复用同一实例(惰性与 fail-fast 不变)
+        return app
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

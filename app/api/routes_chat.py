@@ -21,6 +21,7 @@ import contextlib
 import json
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -75,9 +76,10 @@ def create_chat_router(chat_service: ChatService, settings: Settings) -> APIRout
                 yield _sse({"type": "error", "message": f"生成中断:{exc}"})
             finally:
                 # 客户端断连(GeneratorExit)/任务取消时确定性关闭上游生成器:
-                # 服务的 finally 立即执行而非等 asyncgen 终结器;已完结生成器上为 no-op
+                # 服务的 finally 立即执行而非等 asyncgen 终结器;已完结生成器上为 no-op。
+                # 注:send() 在 Starlette 帧内失败时异常不经 gen,关闭退回 asyncgen 终结器(概率极低)
                 with contextlib.suppress(Exception):
-                    await aiter.aclose()
+                    await aclosing(aiter)
 
         return EventSourceResponse(
             gen(first, aiter),

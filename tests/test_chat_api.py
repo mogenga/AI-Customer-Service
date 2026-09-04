@@ -36,6 +36,8 @@ async def test_sse_event_sequence_meta_deltas_done():
         async with client.stream("POST", "/api/chat", json={"message": "你好"}) as resp:
             assert resp.status_code == 200
             assert resp.headers["content-type"].startswith("text/event-stream")
+            assert resp.headers["cache-control"] == "no-cache"
+            assert resp.headers["x-accel-buffering"] == "no"
             events = await _read_sse_events(resp)
     types = [e["type"] for e in events]
     assert types[0] == "meta" and types[-1] == "done"
