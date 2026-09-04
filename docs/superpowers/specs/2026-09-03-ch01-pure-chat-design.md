@@ -189,7 +189,7 @@ Fake 模型用 `langchain_core.language_models.fake_chat_models.GenericFakeChatM
 ### 7.3 人工验收(对应三条验收标准)
 
 1. `curl -N POST /api/chat` 可见逐 token 流式输出
-2. 同一 `conversation_id` 两轮:第一轮「帮我查订单 2026081500123 到哪了」,第二轮「上面那个单子几天能到」,第二轮回复须引用第一轮单号上下文
+2. 同一 `conversation_id` 两轮:第一轮「帮我查订单 2025081200341 到哪了」,第二轮「我上一条消息里提到的订单号是多少?直接把数字打出来」(强制回忆问法,确定性验证上下文注入;自然语言追问在 temperature 0.7 下非确定性,不作判据),第二轮回复须包含第一轮单号
 3. `curl POST /api/extract` 发售后描述,返回符合 §4.2 的 JSON
 
 ## 8. 风险与对策
