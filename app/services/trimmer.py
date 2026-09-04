@@ -23,7 +23,7 @@ def trim_history(
     budget_tokens: int,
     counter: Callable[[str], int] | None = None,
 ) -> list[BaseMessage]:
-    """裁剪历史 + 当前输入。budget 只约束非 system 消息;结果保持原顺序。"""
+    """裁剪历史 + 当前输入。budget 只约束非 system 消息;非 system 消息保持原顺序(system 归拢到输出开头);负预算时仍保底 2 条。"""
     count = counter if counter is not None else _default_counter()
     system = [m for m in messages if isinstance(m, SystemMessage)]
     rest = [m for m in messages if not isinstance(m, SystemMessage)]
