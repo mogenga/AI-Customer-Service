@@ -22,16 +22,21 @@ curl -N -X POST http://localhost:8000/api/chat \
 
 ```bash
 # 第一轮
-curl -N -X POST http://localhost:8000/api/chat \
+curl -sN -X POST http://localhost:8000/api/chat \
   -H "Content-Type: application/json" \
-  -d '{"message":"帮我看看订单 2025081200341 到哪了"}'
-# 复制输出 meta 里的 conversation_id,第二轮带上:
-curl -N -X POST http://localhost:8000/api/chat \
+  --data-binary @- <<'EOF'
+{"message":"帮我看看订单 2025081200341 到哪了"}
+EOF
+# 复制输出 meta 里的 conversation_id,第二轮带上(强制回忆问法,确定性验证上下文注入):
+curl -sN -X POST http://localhost:8000/api/chat \
   -H "Content-Type: application/json" \
-  -d '{"conversation_id":"<粘贴>","message":"上面那个单子几天能到?"}'
+  --data-binary @- <<'EOF'
+{"conversation_id":"<粘贴>","message":"我上一条消息里提到的订单号是多少?直接把数字打出来"}
+EOF
 ```
 
-预期:第二轮回复与「订单 2025081200341」相关(接住上下文)。
+预期:第二轮回复包含 `2025081200341` —— 该数字只可能来自服务端存储的第一轮历史。
+(自然语言追问如「上面那个单子几天能到」也可用,但在 temperature 0.7 下属非确定性提问,不作为验收判据。)
 
 ## 验收 3:结构化提取
 
