@@ -62,6 +62,14 @@ async def test_midstream_error_saves_partial_reply(store):
     assert [m.content for m in history] == ["你好", "部分\n"]  # 部分回复也落历史
 
 
+async def test_client_disconnect_saves_partial_reply(store):
+    service = ChatService(store=store, llm=ScriptedChatModel(pieces=["一", "二"]), token_budget=3000)
+    agen = service.stream_reply("c1", "你好")
+    assert await agen.__anext__() == {"type": "delta", "content": "一"}
+    await agen.aclose()  # 模拟客户端断开 → GeneratorExit
+    assert [m.content for m in store.get_history("c1")] == ["你好", "一"]
+
+
 async def test_upstream_down_saves_user_message_only(store):
     model = ScriptedChatModel(pieces=["x"], fail_at=0)
     service = ChatService(store=store, llm=model, token_budget=3000)
@@ -85,4 +93,5 @@ async def test_budget_trims_history_before_invoke(store):
     await _collect(service, "c1", "新问题")
     contents = [m.content for m in seen["messages"]]
     assert ("老" * 500) not in contents  # 超预算旧消息被裁掉
+    assert ("旧" * 500) in contents  # 保底条被保留(正向断言,防 floor 回归)
     assert contents[-1] == "新问题"

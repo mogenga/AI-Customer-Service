@@ -14,9 +14,9 @@ class ScriptedChatModel(BaseChatModel):
         return "scripted-fake"
 
     def _generate(self, messages: list[BaseMessage], **kwargs) -> ChatResult:
-        if self.fail_at == 0:
-            raise RuntimeError("upstream down")
-        text = "".join(p for i, p in enumerate(self.pieces) if i != self.fail_at)
+        if self.fail_at is not None:
+            raise RuntimeError("upstream down" if self.fail_at == 0 else "upstream exploded")
+        text = "".join(self.pieces)
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content=text))])
 
     async def _astream(self, messages: list[BaseMessage], **kwargs):

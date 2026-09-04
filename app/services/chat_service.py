@@ -31,9 +31,10 @@ class ChatService:
         parts: list[str] = []
         try:
             async for chunk in self.chain.astream({"history": history_msgs, "input": message}):
+                if not chunk:  # 流末空 chunk 结束标记
+                    continue
                 parts.append(chunk)
-                if chunk:  # langchain-core 1.x 流末会补一个空 chunk 作结束标记,不外发
-                    yield {"type": "delta", "content": chunk}
+                yield {"type": "delta", "content": chunk}
         finally:
             msgs: list[BaseMessage] = [HumanMessage(content=message)]
             if parts:
