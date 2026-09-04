@@ -61,3 +61,6 @@ Git Bash 自带的 curl(mingw64)会对内联中文 body 做 argv 编码转换,�
 1. 把 body 写进文件再发:`curl -sN -X POST http://localhost:8000/api/chat -H "Content-Type: application/json" --data-binary @body.json`
 2. 用 PowerShell / cmd 的 curl.exe
 3. 在 Linux / macOS 上原样执行即可
+
+另外:本机若设置了 `http_proxy` / `https_proxy`(哪怕代理已失效),curl 访问 localhost:8000 也会走代理而挂起。
+执行前先 `unset http_proxy https_proxy`(或给每条 curl 加 `--noproxy '*'`)。
