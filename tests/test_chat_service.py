@@ -50,6 +50,7 @@ async def test_second_round_receives_history(store):
     contents = [m.content for m in seen["messages"]]
     assert "第一问" in contents and "首复" in contents  # 历史(含上轮回复)被注入
     assert seen["messages"][-1].content == "第二问"  # 当前输入在最后
+    assert contents.count("第二问") == 1  # 当前输入只经 {input} 注入一次,不得混入 history
 
 
 async def test_midstream_error_saves_partial_reply(store):
