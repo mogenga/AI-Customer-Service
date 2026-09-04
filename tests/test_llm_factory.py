@@ -21,8 +21,10 @@ def test_builds_chat_openai_with_env_triple():
     llm = get_chat_model(_settings())
     assert isinstance(llm, ChatOpenAI)
     assert llm.model_name == "deepseek-chat"
-    assert llm.openai_api_base == "https://api.deepseek.com"  # type: ignore[attr-defined]
+    assert llm.openai_api_base == "https://api.deepseek.com"
     assert llm.temperature == 0.7
+    assert llm.request_timeout == 60
+    assert llm.max_retries == 2
 
 
 def test_temperature_override_for_extraction():
