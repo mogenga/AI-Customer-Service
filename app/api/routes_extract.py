@@ -27,6 +27,10 @@ def create_extract_router(extraction_service: ExtractionService, settings: Setti
             result = extraction_service.extract(req.text)
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"结构化输出解析失败:{exc}") from exc
-        return JSONResponse(content=result.model_dump(), headers={"Cache-Control": "no-store"})
+        # mode="json":python 模式会留下 Enum 成员,靠 str-Enum 巧合才能被 json 序列化;
+        # 未来加非 str 的 Enum 字段会在付费 LLM 调用后 500,这里显式归一化。
+        return JSONResponse(
+            content=result.model_dump(mode="json"), headers={"Cache-Control": "no-store"}
+        )
 
     return router
