@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "电商智能客服系统"
 requires-python = ">=3.11"
 dependencies = [
-    "fastapi>=0.129",
+    "fastapi>=0.141",
     "uvicorn[standard]>=0.34",
     "langchain>=1.0",
     "langchain-openai>=1.0",
