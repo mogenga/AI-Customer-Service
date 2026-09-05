@@ -4,7 +4,10 @@
 用 PEP 562 的模块 __getattr__ 延迟创建 `app`:import app.main 不触发配置加载,
 单测在无 .env 环境也能收集运行;只有真正启动服务时才读 .env 并 fail-fast。
 """
+from pathlib import Path
+
 from fastapi import FastAPI
+from fastapi.responses import FileResponse
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import Runnable
 
@@ -39,6 +42,12 @@ def create_app(
     app.state.store = store
     app.include_router(create_chat_router(chat_service, settings))
     app.include_router(create_extract_router(extraction_service, settings))
+
+    @app.get("/", include_in_schema=False)
+    async def index() -> FileResponse:
+        """客服对话页(自包含单文件,同源无 CORS)。"""
+        return FileResponse(Path(__file__).parent / "static" / "index.html")
+
     return app
 
 
