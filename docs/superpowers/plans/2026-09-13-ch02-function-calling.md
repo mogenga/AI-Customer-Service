@@ -569,18 +569,18 @@ def trim_history(messages, budget_tokens, counter=None):
     if not rest:
         return list(system)
 
-    kept: list[BaseMessage] = []
+    kept_units: list[list[BaseMessage]] = []
     total = 0
     floor_msgs = 0          # 已保底的消息条数(整组一起计)
     for unit in reversed(_group_units(rest)):
         cost = sum(count(m.text if isinstance(m.text, str) else str(m.text)) for m in unit)
         if floor_msgs >= FLOOR_KEEP and total + cost > budget_tokens:
             break
-        kept.extend(unit)
+        kept_units.append(unit)
         total += cost
         floor_msgs += len(unit)
-    kept.reverse()
-    return system + kept
+    kept_units.reverse()    # 只反单元序,不反组内顺序(组内 ToolMessage 必须跟在配对 AIMessage 之后)
+    return system + [m for unit in kept_units for m in unit]
 ```
 
 (文件头 docstring 同步更新保底口径;`AIMessage`/`ToolMessage` 补 import。)
@@ -593,7 +593,7 @@ Expected: 全绿(ch01 旧用例 + 新用例)
 - [ ] **Step 5: Commit**
 
 ```bash
-git add -A && git commit -m "feat: trimmer 组感知裁剪——tool_calls 成组不可拆,保底改按单元"
+git add -A && git commit -m "feat: trimmer 组感知裁剪——tool_calls 成组不可拆,保底按最新2条消息组扩展"
 ```
 
 ---
@@ -1571,7 +1571,8 @@ async def test_tool_failure_degrades_to_error_tool_message():
         raise RuntimeError("down")
 
     model = ScriptedChatModel(scripted=[
-        AIMessage(content="", tool_calls=[TOOL_CALL]),
+        # 注意用 broken 的名字申请,别复用模块级 TOOL_CALL(fake_query)——否则走 unknown_tool 分支,测不到重试耗尽
+        AIMessage(content="", tool_calls=[{"id": "call_1", "name": "broken", "args": {"query": "查一下"}}]),
         AIMessage(content="查询出了点问题,请您稍后再试"),
     ])
     store = InMemorySessionStore()
@@ -1616,7 +1617,7 @@ Expected: FAIL(ChatService 无 tools_builder 等参数)
   {"type": "tool", "name": str, "status": "done", "ok": bool}
 异常路径:finally 中把本轮产生的消息序列落历史后原样抛出,由路由层决定 502 / error 事件。
 """
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
