@@ -76,9 +76,10 @@ tests/                       # 单测 + 集成测试(§9)
 组件边界:
 
 - **ToolRegistry**:`register(tool)` / `execute(tool_call) -> ToolMessage`。execute 永不向编排层抛异常——任何失败(校验、超时、重试耗尽、未知工具名)都兜成错误 JSON 文本的 ToolMessage,由模型向用户致歉;同时产出 `ok` 布尔给 SSE 状态帧。
-- **repositories**:只暴露数据语义方法,不懂 LangChain(messages 仓的序列化映射函数除外,那是纯函数)。
-- **MysqlSessionStore**:实现 async 化的 SessionStore 协议,服务层只依赖协议。ch01 注释预留的「换数据库只加实现」在本章兑现。
-- **tools 层**:工具函数持有自己需要的 repo;mock 三件套不碰 DB。
+- **repositories**:只暴露数据语义方法,不懂 LangChain(messages 仓的序列化映射函数除外,那是纯函数)。tickets 仓的工单号来源:当日(按 created_at 日期)最大序号 + 1,主键冲突时整体重试一次。
+- **SessionStore 协议(async 化后)**:`get_or_create(cid_hint: str | None, user_id: str) -> str`(解析/创建会话,返回公共会话键)、`get_history(cid) -> list[BaseMessage]`、`append(cid, msgs)`、`exists(cid)`。InMemory 与 Mysql 两实现同签名。
+- **MysqlSessionStore**:实现上述协议,服务层只依赖协议。ch01 注释预留的「换数据库只加实现」在本章兑现。
+- **tools 层**:工具函数持有自己需要的 repo;mock 三件套不碰 DB。`create_ticket` 工具参数仅 `description`(str,必填)与 `ticket_type`(枚举 售后/投诉/咨询,必填),会话关联由工具内部取当前会话,不进模型参数。
 
 ## 4. 数据设计
 
@@ -101,6 +102,7 @@ DDL 已定稿于 `sql/ch02.sql`(用户预制,不改):faq / conversations / messa
 
 - 公共会话键改为 `conversations.id`(DB 自增主键的字符串形式)。页面存的旧 `c-xxx` 解析不出数字 → 视为新会话,meta 返回 DB 真 id,前端本就从 meta 更新,无感迁移;**不存在的数字 id 同样按新会话处理**(auto_increment 无法沿用任意 id,meta 会带新 id 返回)
 - `user_id`:页面加载时生成 `guest-xxxx` 存 sessionStorage,随请求携带;缺省值 `guest`(curl 友好)
+- 续聊**不做归属校验**:访客无登录,知道会话 id 即续聊,与 ch01「沿用 id」语义一致
 - `conversations.status`:create_ticket 成功 → 置「已转人工」
 
 ### 4.4 测试数据(faq 表)
@@ -145,10 +147,11 @@ finally:本轮产生的消息序列一次性落库
 
 关键取舍:
 
-1. **两次调用都流式**:第一次 bind_tools 流式攒 chunk(`tool_call_chunks` 随流到达,工具名一到即可先推状态帧);无工具路径与 ch01 逐 token 体验完全一致,不退化成整段蹦出
-2. **第二次调用不绑工具**:单轮语义的保证——模型想再调也没得调,无需循环计数器
-3. **无工具路径的消息流**:Human + AIMessage,与 ch01 相同;工具路径完整保留申请单与结果四件套
-4. mock 工具内部 0.2–0.6s 随机延迟:模拟真实 API 延迟,让状态帧肉眼可见
+1. **两次调用都流式**:第一次 bind_tools 流式攒 chunk;无工具路径与 ch01 逐 token 体验完全一致,不退化成整段蹦出
+2. **running 状态帧的时机**:第一次调用收流完毕、开始执行该工具前推送(不用流中途的 tool_call_chunks 提前推——参数未攒完,时机也不确定);一条 tool 帧 = 一次执行,严格 running → done 成对
+3. **第二次调用不绑工具**:单轮语义的保证——模型想再调也没得调,无需循环计数器
+4. **无工具路径的消息流**:Human + AIMessage,与 ch01 相同;工具路径完整保留申请单与结果四件套
+5. mock 工具内部 0.2–0.6s 随机延迟:模拟真实 API 延迟,让状态帧肉眼可见
 
 ## 6. 错误处理
 
@@ -182,7 +185,7 @@ finally:本轮产生的消息序列一次性落库
 TDD 主线(不碰 DB 的单测,红→绿逐任务):
 
 1. 消息序列化映射(纯函数):四类消息 round-trip 等价
-2. trimmer:assistant(tool_calls)+ToolMessage 成组裁剪,预算装不下整组丢,永不产生孤儿 ToolMessage
+2. trimmer:assistant(tool_calls)+ToolMessage 成组裁剪,预算装不下整组丢;保底 2 条组感知——若保底区内落入某组的 ToolMessage,连带其配对 AIMessage 一起保留,任何情况下不产生孤儿 ToolMessage
 3. ToolRegistry 六路径:成功 / 校验失败 / 异常重试后成功 / 重试耗尽 / 超时 / 未知工具名;断言「永不抛出、总产 ToolMessage」
 4. mock 工具:随机但结构固定(断字段)
 5. 编排:扩展 ScriptedChatModel 支持按次序返回「带 tool_calls 的 AIMessage → 文本」;断言单轮收敛(第二次调用不带 tools)、事件顺序 delta→tool→delta、finally 落库序列完整(InMemory store 断言)
@@ -194,7 +197,7 @@ TDD 主线(不碰 DB 的单测,红→绿逐任务):
 - faqs 仓:「退货政策」LIKE 命中;「邮费」断言 0 命中(验收 3 写进测试,漏召回是预期)
 - tickets 仓:建单、工单号格式 `T+日期+序号`、当日序号递增、conversation 状态联动「已转人工」
 
-数据/Prompt 类产出(faq INSERT、system prompt)按工作要求以标注问法跑真实链路验证,不硬套 TDD。聊天页走 Vibe Coding,不套流程。
+数据/Prompt 类产出(faq INSERT、system prompt)按工作要求以标注问法跑真实链路验证,不硬套 TDD。聊天页走 Vibe Coding,不套流程。`integration` marker 在 pyproject.toml 的 `markers` 配置中注册。
 
 ## 10. 验收标准
 
