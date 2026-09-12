@@ -508,7 +508,7 @@ def test_tool_group_kept_whole_when_budget_tight():
     group = [AIMessage(content="", tool_calls=[{"id": "c1", "name": "t", "args": {}}]),
              ToolMessage(content="结果", tool_call_id="c1")]
     msgs = [_huge(), group[0], group[1]]
-    out = trim_history(msgs, budget_tokens=10, counter=_f_counter)
+    out = trim_history(msgs, budget_tokens=10, counter=counter)
     # 组不可拆:要么全在,要么全不在——这里保底兜住最新组
     assert group[0] in out and group[1] in out
 
@@ -516,18 +516,19 @@ def test_tool_group_dropped_whole_when_out_of_budget():
     group = [AIMessage(content="", tool_calls=[{"id": "c1", "name": "t", "args": {}}]),
              ToolMessage(content="结果", tool_call_id="c1")]
     msgs = [group[0], group[1], _huge(), HumanMessage("最新1"), AIMessage("最新2"), HumanMessage("最新3")]
-    out = trim_history(msgs, budget_tokens=10, counter=_f_counter)
+    out = trim_history(msgs, budget_tokens=10, counter=counter)
     assert group[0] not in out and group[1] not in out   # 整组丢,不留孤儿 ToolMessage
 
 def test_floor_is_group_aware():
+    # 保底口径 = 最新 2 条消息,但按组扩展:最新 2 条里含某组的成员 → 整组保留
     group = [AIMessage(content="", tool_calls=[{"id": "c1", "name": "t", "args": {}}]),
              ToolMessage(content="结果", tool_call_id="c1")]
     msgs = [_huge(), _huge(), *group]
-    out = trim_history(msgs, budget_tokens=0, counter=_f_counter)
-    assert out == group   # 预算 0 也保底最新 2 个「单元」;组算一个单元,配对 AIMessage 连带保留
+    out = trim_history(msgs, budget_tokens=0, counter=counter)
+    assert out == group   # 预算 0:最新 2 条消息正是这一组,整组保住,更旧的丢弃
 ```
 
-(`_f_counter` 是测试文件里已有的固定计数字器,若 ch01 用例没有则加 `lambda s: len(s)`。)
+(`counter` 是本文件已有的字数计数器。保底语义与 ch01 的差别仅在组跨界时连带配对消息——纯文本序列行为不变。)
 
 - [ ] **Step 2: 跑测试确认失败**
 
@@ -536,10 +537,10 @@ Expected: 新增 3 条 FAIL(现实现会把组裁散)
 
 - [ ] **Step 3: 实现组感知(app/services/trimmer.py 重写核心循环)**
 
-保底语义变化:FLOOR_KEEP 从「2 条消息」改为「2 个单元」——单元 = 单条消息,或 assistant(tool_calls)+ 其后全部 ToolMessage 成组。纯文本消息序列下行为与 ch01 完全一致。
+保底语义变化:保底仍按「最新 2 条**消息**」计,但从消息粒度改为**按单元整组保留**——单元 = 单条消息,或 assistant(tool_calls)+ 其后全部 ToolMessage 成组;保底区内碰到组的成员就连带整组。纯文本消息序列下行为与 ch01 完全一致。
 
 ```python
-FLOOR_KEEP = 2  # 保底保留的最新「单元」数(单元见 _group_units)
+FLOOR_KEEP = 2  # 保底保留的最新「消息」条数(按组扩展,见 _group_units)
 
 
 def _group_units(messages: list[BaseMessage]) -> list[list[BaseMessage]]:
@@ -570,13 +571,14 @@ def trim_history(messages, budget_tokens, counter=None):
 
     kept: list[BaseMessage] = []
     total = 0
-    units = _group_units(rest)
-    for idx, unit in enumerate(reversed(units)):
+    floor_msgs = 0          # 已保底的消息条数(整组一起计)
+    for unit in reversed(_group_units(rest)):
         cost = sum(count(m.text if isinstance(m.text, str) else str(m.text)) for m in unit)
-        if idx >= FLOOR_KEEP and total + cost > budget_tokens:
+        if floor_msgs >= FLOOR_KEEP and total + cost > budget_tokens:
             break
         kept.extend(unit)
         total += cost
+        floor_msgs += len(unit)
     kept.reverse()
     return system + kept
 ```
@@ -679,7 +681,7 @@ class InMemorySessionStore:
 - [ ] **Step 4: 更新受影响测试并全绿**
 
 - `tests/test_session_store.py`:方法调用前加 `await`;新增用例——`get_or_create(None, "u")` 返回 c- 前缀新 id;`get_or_create("c-abc", "u")` 原样返回;同 cid 的 user_id 覆盖更新
-- `tests/test_chat_service.py`:`stream_reply` 调用改 `async for`(原本就是 async for 的不用动);构造 store 无需变
+- `tests/test_chat_service.py`:`stream_reply` 调用改 `async for`(原本就是 async for 的不用动);构造 store 无需变。注意 `test_two_rounds_share_history_via_service` 里对 `store.get_history(...)` 的两处同步断言调用要补 `await`
 - `tests/test_chat_api.py`:POST 请求仍不带 conversation_id → 断言 meta.conversation_id 以 "c-" 开头(InMemory 生成)
 
 Run: `uv run pytest -q`
@@ -1278,11 +1280,12 @@ async def slow_tool(q: str) -> str:
 @tool
 async def flaky_tool(q: str) -> str:
     """第一次炸第二次成。Args: q: 任意词"""
-    if flaky_tool.calls == 0:
-        flaky_tool.calls += 1
+    if flaky_state["calls"] == 0:
+        flaky_state["calls"] += 1
         raise RuntimeError("抖动")
     return "恢复"
-flaky_tool.calls = 0
+
+flaky_state = {"calls": 0}   # 工具对象是 pydantic 模型,不能挂属性;用模块级闭包计数
 
 
 def _reg(tools, **kw) -> ToolRegistry:
@@ -1326,7 +1329,7 @@ async def test_timeout_treated_as_failure():
 
 
 async def test_flaky_recovers_on_retry():
-    flaky_tool.calls = 0
+    flaky_state["calls"] = 0
     msg, ok = await _reg([flaky_tool], max_retries=2).execute({"id": "c", "name": "flaky_tool", "args": {"q": "x"}})
     assert ok is True and msg.content == "恢复"
 
@@ -1357,6 +1360,7 @@ from collections.abc import Sequence
 
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool
+from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -1392,7 +1396,7 @@ class ToolRegistry:
             try:
                 result = await asyncio.wait_for(tool.ainvoke(args), timeout=self.timeout_seconds)
                 return ToolMessage(content=result if isinstance(result, str) else str(result), tool_call_id=call_id), True
-            except ToolInputValidationError as exc:      # 确定性错误:参数不合法,重试无意义
+            except ValidationError as exc:      # 参数 schema 校验失败(langchain-core 1.6 对非法入参重抛 pydantic ValidationError,进不了函数体):确定性错误,重试无意义
                 return self._error(call_id, "invalid_args", f"{type(exc).__name__}: {exc}"), False
             except Exception as exc:                     # asyncio.TimeoutError 也落这(TimeoutError 是其子类/别名)
                 err_code, err_detail, last_exc = "tool_failed", f"{type(exc).__name__}: {exc}", exc
@@ -1408,7 +1412,7 @@ class ToolRegistry:
         )
 ```
 
-import 处:`from langchain_core.tools.base import ToolInputValidationError`(langchain-core 1.x;若实际类名/路径不同,以 `uv run python -c "from langchain_core.tools.base import ToolInputValidationError"` 探明为准再修 import——用例语义不变:校验失败不进函数、不重试)。
+import 处说明:langchain-core 1.6 对入参校验失败的行为是重抛 pydantic 的 `ValidationError`(见 `langchain_core/tools/base.py` 中 `ainvoke` 的 except 分支),故 registry 直接捕 `pydantic.ValidationError`;已核实其语义满足「校验失败不进函数体、不重试」。
 
 - [ ] **Step 4: 跑测试确认通过**
 
@@ -1543,12 +1547,11 @@ async def test_tool_path_event_order_and_convergence():
     # 落库:完整四件套
     history = await store.get_history(cid)
     assert [type(m) for m in history] == [HumanMessage, AIMessage, ToolMessage, AIMessage]
-    assert history[1].tool_calls == [TOOL_CALL]
+    # tool_calls 落库还原后带 langchain 补的 "type" 键,按业务三元组比较
+    assert [(tc["id"], tc["name"]) for tc in history[1].tool_calls] == [("call_1", "fake_query")]
 
 
 async def test_no_tool_path_streams_deltas():
-    model = ScriptedChatModel(scripted=[AIMessage(content="您"), AIMessage(content="好")])
-    # 两条 scripted 会触发两次模型调用;无工具时第一次就该收敛——用单条验证:
     model2 = ScriptedChatModel(scripted=[AIMessage(content="您好呀")])
     store = InMemorySessionStore()
     service = ChatService(store=store, llm=model2, token_budget=3000,
@@ -1658,6 +1661,10 @@ class ChatService:
             human,
         ]
         turn: list[BaseMessage] = [human]
+        first_parts: list[str] = []     # 第一次调用的正文(工具路径通常为空)
+        second_parts: list[str] = []    # 第二次调用(最终回答)的正文
+        first_saved = False             # 第一段正文是否已作为消息进 turn(防止 finally 重复)
+        second_saved = False
 
         try:
             tools = self.tools_builder(conversation_id) if self.tools_builder else []
@@ -1667,19 +1674,22 @@ class ChatService:
             first_acc: AIMessageChunk | None = None
             async for chunk in caller.astream(messages):
                 if chunk.text:
+                    first_parts.append(chunk.text)
                     yield {"type": "delta", "content": chunk.text}
                 first_acc = chunk if first_acc is None else first_acc + chunk
 
             tool_calls = list(first_acc.tool_calls or []) if first_acc is not None else []
             if not tool_calls:
-                if first_acc is not None and first_acc.text:
-                    turn.append(AIMessage(content=first_acc.text))
+                if first_parts:
+                    turn.append(AIMessage(content="".join(first_parts)))
+                first_saved = True       # 即使为空也标记:没有可兜底的正文
                 return
 
             # ── 执行工具:状态帧 + 回灌;错误兜底成文本,不中断对话 ──
-            assistant = AIMessage(content=(first_acc.text if first_acc else "") or "", tool_calls=tool_calls)
+            assistant = AIMessage(content="".join(first_parts), tool_calls=tool_calls)
             messages.append(assistant)
             turn.append(assistant)
+            first_saved = True           # 正文已随 assistant 进 turn
             registry = ToolRegistry(tools, self.tool_timeout_seconds,
                                     self.tool_max_retries, self.tool_retry_delay_seconds)
             for tc in tool_calls:
@@ -1690,14 +1700,19 @@ class ChatService:
                 turn.append(tmsg)
 
             # ── 第二次调用:不绑工具,单轮强制收敛,流式出最终回答 ──
-            parts: list[str] = []
             async for chunk in self.llm.astream(messages):
                 if chunk.text:
-                    parts.append(chunk.text)
+                    second_parts.append(chunk.text)
                     yield {"type": "delta", "content": chunk.text}
-            if parts:
-                turn.append(AIMessage(content="".join(parts)))
+            if second_parts:
+                turn.append(AIMessage(content="".join(second_parts)))
+            second_saved = True
         finally:
+            # ch01 部分保存契约:中途异常时,已生成的文本兜底入历史,不丢已说话的部分
+            if not first_saved and first_parts:
+                turn.append(AIMessage(content="".join(first_parts)))
+            if not second_saved and second_parts:
+                turn.append(AIMessage(content="".join(second_parts)))
             await self.store.append(conversation_id, turn)
 ```
 
@@ -1811,7 +1826,15 @@ git add -A && git commit -m "feat: 单轮工具编排——bind_tools 流式/回
 
 - [ ] **Step 1: 追加失败测试(tests/test_chat_api.py)**
 
-沿用本文件既有 fixture 风格(注入 chat_model),追加:
+沿用本文件既有 fixture 风格(注入 chat_model),追加。注意:此时(Task 11)生产 store 还没接(Task 12 才接),API 测试注入的是 InMemory——它生成的 id 是 `c-` 前缀;要断言「meta 为纯数字 id」需一个三行桩:
+
+```python
+class NumericIdStore(InMemorySessionStore):
+    async def get_or_create(self, cid_hint, user_id):
+        return await super().get_or_create(cid_hint or str(abs(hash("x")) % 10 ** 6), user_id)
+```
+
+(或直接断言 meta 存在 + tool 帧序列,数字 id 断言留给 Task 12 后的冒烟。二选一,别卡在桩上。)
 
 ```python
 async def test_chat_with_tool_frames(client_factory):
