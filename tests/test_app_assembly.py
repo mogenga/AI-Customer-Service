@@ -33,8 +33,13 @@ def _closed_port() -> int:
         return s.getsockname()[1]
 
 
-async def test_injected_store_skips_db_entirely():
-    # 注入 store(单测形态):不建引擎、lifespan 不 ping——无 DB 也能进出 lifespan
+async def test_injected_store_skips_db_entirely(monkeypatch):
+    # 注入 store(单测形态):不建引擎、lifespan 不 ping——无 DB 也能进出 lifespan。
+    # 用 boom 自证:装配路径若敢建引擎,测试当场炸
+    def boom(*args, **kwargs):
+        raise RuntimeError("注入 store 后装配不应建引擎")
+
+    monkeypatch.setattr("app.main.create_db_engine", boom)
     store = InMemorySessionStore()
     app = create_app(_settings(), chat_model=ScriptedChatModel(pieces=["ok"]), store=store)
     assert app.state.store is store  # 原样使用注入实例,不另包一层

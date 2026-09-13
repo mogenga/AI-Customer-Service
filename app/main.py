@@ -11,6 +11,10 @@
 - session_factory 注入而 store 缺省 → 用注入工厂建 MysqlSessionStore(引擎仍由本函数建,仍 ping)
 - tools_builder 注入 → 覆盖默认工具集(单测假工具);缺省时有 session_factory 则
   partial(build_tools, session_factory) 五件套,否则(InMemory 单测形态)空工具集退回纯文本行为
+
+组合语义:store 与 session_factory 同时注入时,session_factory 被忽略(以 store 为准);
+仅注入 session_factory 时 store 缺省,会另建引擎——lifespan 探的是这个新引擎,
+而非注入 factory 所绑的那个(该路径当前无调用方,仅留作扩展)。
 """
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
