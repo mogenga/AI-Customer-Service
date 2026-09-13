@@ -4,10 +4,12 @@ import json
 from collections.abc import Iterable, Sequence
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import MessageORM
 
-__all__ = ["messages_to_rows", "rows_to_messages"]  # MessageRepo 在 Task 6 补
+__all__ = ["MessageRepo", "messages_to_rows", "rows_to_messages"]
 
 
 def _parse_tool_calls(raw) -> list[dict]:
@@ -52,3 +54,20 @@ def messages_to_rows(conversation_id: int, messages: Sequence[BaseMessage]) -> l
         else:
             raise ValueError(f"不支持持久化的消息类型: {type(m).__name__}")
     return rows
+
+
+class MessageRepo:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def append(self, conversation_id: int, messages: Sequence[BaseMessage]) -> None:
+        self.session.add_all(messages_to_rows(conversation_id, messages))
+        await self.session.commit()
+
+    async def get_history(self, conversation_id: int) -> list[BaseMessage]:
+        result = await self.session.execute(
+            select(MessageORM)
+            .where(MessageORM.conversation_id == conversation_id)
+            .order_by(MessageORM.id.asc())
+        )
+        return rows_to_messages(result.scalars().all())

@@ -6,6 +6,10 @@
 -- 建表顺序:先 conversations,再依赖它的 messages / tickets
 -- =============================================================
 
+-- 本文件是 UTF-8;docker-entrypoint 初始化时 mysql 客户端默认按 latin1 读,
+-- 不显式声明会把 ENUM 标签/注释双重编码(进行中 → è¿›è¡Œä¸­),Python 侧写入即报 Data truncated
+SET NAMES utf8mb4;
+
 -- 会话壳:一通对话的统一身份,messages / tickets 都引用它
 CREATE TABLE conversations (
   id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '会话主键',
