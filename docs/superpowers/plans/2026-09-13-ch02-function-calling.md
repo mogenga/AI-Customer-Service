@@ -413,7 +413,9 @@ def test_row_to_message_accepts_json_str_tool_calls():
     # 防御:驱动若返回字符串形式 JSON 也能解析
     row = _row("assistant", None, tool_calls='[{"id": "c1", "name": "t", "args": {}}]')
     msg = rows_to_messages([row])[0]
-    assert msg.tool_calls == [{"id": "c1", "name": "t", "args": {}}]
+    # 过滤 "type":langchain-core 构造 AIMessage 时会给 tool_calls 规范化补 type 键,非映射契约,
+    # 断言只约束契约内的三元组(id/name/args),比写死库内部形态更抗版本变化。
+    assert [{k: v for k, v in tc.items() if k != "type"} for tc in msg.tool_calls] == [{"id": "c1", "name": "t", "args": {}}]
 ```
 
 - [ ] **Step 2: 跑测试确认失败**
