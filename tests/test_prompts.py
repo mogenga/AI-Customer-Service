@@ -1,18 +1,25 @@
 # tests/test_prompts.py
-from langchain_core.messages import HumanMessage
-
-from app.prompts.chat import build_chat_prompt
+from app.prompts.chat import CUSTOMER_SERVICE_SYSTEM_PROMPT
 from app.prompts.extraction import build_extraction_prompt
 
+# ch02 工具集五件套;prompt 的工具规则与 build_tools 的产出永不漂移
+TOOL_NAMES = ("query_order", "query_product", "query_logistics", "query_faq", "create_ticket")
 
-def test_chat_prompt_structure_and_variables():
-    prompt = build_chat_prompt()
-    msgs = prompt.invoke(
-        {"history": [HumanMessage(content="之前的消息")], "input": "新问题"}
-    ).to_messages()
-    assert msgs[0].type == "system" and "电商智能客服" in msgs[0].content
-    assert msgs[1].content == "之前的消息"
-    assert msgs[-1].type == "human" and msgs[-1].content == "新问题"
+
+def test_chat_prompt_constant_exists():
+    assert isinstance(CUSTOMER_SERVICE_SYSTEM_PROMPT, str)
+    assert "电商智能客服助手" in CUSTOMER_SERVICE_SYSTEM_PROMPT
+
+
+def test_chat_prompt_mentions_all_five_tools():
+    for name in TOOL_NAMES:
+        assert name in CUSTOMER_SERVICE_SYSTEM_PROMPT
+
+
+def test_chat_prompt_forbids_fabrication_and_drops_pre_tool_wording():
+    assert "严禁编造" in CUSTOMER_SERVICE_SYSTEM_PROMPT
+    # ch01 无工具时代的旧表述:ch02 有工具后必须删,否则模型不敢调 query_order
+    assert "你无法查询实时订单" not in CUSTOMER_SERVICE_SYSTEM_PROMPT
 
 
 def test_extraction_prompt_formats_without_placeholder_error():
