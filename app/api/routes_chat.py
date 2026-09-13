@@ -6,6 +6,9 @@
 错误 → error 事件正常收流。cid 由 chat_service.ensure_conversation(存储层)产生;
 存储不可用 → 503。
 
+ch02:user_id 入参(缺省 guest);cid 来自 ensure_conversation(DB 数字串 id);
+会话存储不可用 → 503;tool 状态帧经通用透传(逐类型不加分支)。
+
 FastAPI 0.141 实现注记:装饰器上声明 `response_class=EventSourceResponse` 会启用
 「生成器端点」SSE 模式——框架要求端点本身是 async 生成器,且响应在生成器首事件
 之前就已提交,502 无法回传。故此处不声明 response_class,直接返回 EventSourceResponse
@@ -35,6 +38,7 @@ from app.services.chat_service import ChatService
 class ChatRequest(BaseModel):
     conversation_id: str | None = Field(default=None, description="缺省则新建会话")
     message: str = Field(min_length=1, description="用户消息,非空")
+    user_id: str | None = Field(default=None, description="访客标识,缺省 guest")
 
 
 def _sse(event: dict[str, Any]) -> bytes:
@@ -48,8 +52,8 @@ def create_chat_router(chat_service: ChatService, settings: Settings) -> APIRout
     @router.post("/api/chat")
     async def chat(req: ChatRequest) -> EventSourceResponse:
         try:
-            # cid 由存储层产生:不存在的 cid 视为新会话,沿用该 id(spec §4.1);user_id Task 11 接入
-            cid = await chat_service.ensure_conversation(req.conversation_id, "guest")
+            # cid 由存储层产生:不存在的 cid 视为新会话,沿用该 id(spec §4.1);user_id 缺省 guest
+            cid = await chat_service.ensure_conversation(req.conversation_id, req.user_id or "guest")
         except Exception as exc:
             raise HTTPException(status_code=503, detail=f"会话存储不可用:{exc}") from exc
 

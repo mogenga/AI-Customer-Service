@@ -6,9 +6,15 @@
 import json
 
 import httpx
+from fastapi import FastAPI
+from langchain_core.messages import AIMessage
+from langchain_core.tools import tool
 
+from app.api.routes_chat import create_chat_router
 from app.core.config import Settings
 from app.main import create_app
+from app.services.chat_service import ChatService
+from app.services.session_store import InMemorySessionStore
 from tests.fakes import ScriptedChatModel
 
 
@@ -19,6 +25,47 @@ def _settings():
         llm_api_key="sk-test",
         llm_model="deepseek-chat",
     )
+
+
+@tool
+async def fake_query(query: str) -> str:
+    """假查询。Args: query: 任意词"""
+    return "查询结果:顺丰已发货"
+
+
+class RecordingUserStore(InMemorySessionStore):
+    """记录 get_or_create 收到的 user_id:验证路由层入参透传(不窥 _users 私有结构)。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen_user_ids: list[str] = []
+
+    async def get_or_create(self, cid_hint: str | None, user_id: str) -> str:
+        self.seen_user_ids.append(user_id)
+        return await super().get_or_create(cid_hint, user_id)
+
+
+class NumericIdStore(InMemorySessionStore):
+    """模拟 ch02 真实形态:cid 来自 DB 自增主键(数字串),非 InMemory 的 c- + hex。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._next_id = 1001
+
+    async def get_or_create(self, cid_hint: str | None, user_id: str) -> str:
+        # 仅 cid_hint 为空时发数字;带非数字 id 续聊仍原样回显——本组用例不测续聊
+        if not cid_hint:
+            cid_hint = str(self._next_id)
+            self._next_id += 1
+        return await super().get_or_create(cid_hint, user_id)
+
+
+def _manual_app(model, store, tools_builder=None):
+    """手搭最小装配:create_app 尚不支持注入 store/tools_builder(T12 才接)。"""
+    service = ChatService(store=store, llm=model, token_budget=3000, tools_builder=tools_builder)
+    app = FastAPI()
+    app.include_router(create_chat_router(service, _settings()))
+    return app
 
 
 async def _read_sse_events(resp: httpx.Response) -> list[dict]:
@@ -126,3 +173,72 @@ async def test_two_rounds_share_history_via_service():
         ) as resp:
             await _read_sse_events(resp)
         assert len(await store_holder["store"].get_history("c-x")) == 4  # 4 条 = 两轮 Human+AI
+
+
+# ── ch02 T11:user_id 入参、tool 状态帧透传、cid 来自存储层 ──────────────────────────
+
+
+async def test_tool_path_sse_frame_order_and_user_id_passthrough():
+    model = ScriptedChatModel(scripted=[
+        AIMessage(content="", tool_calls=[{"id": "call_1", "name": "fake_query", "args": {"query": "订单 1001"}}]),
+        AIMessage(content="您的订单已由顺丰发出"),
+    ])
+    store = RecordingUserStore()
+    app = _manual_app(model, store, tools_builder=lambda cid: [fake_query])
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        async with client.stream(
+            "POST", "/api/chat", json={"message": "订单 1001 到哪了", "user_id": "guest-abc"}
+        ) as resp:
+            assert resp.status_code == 200
+            assert resp.headers["content-type"].startswith("text/event-stream")
+            events = await _read_sse_events(resp)
+
+    meta = events[0]
+    assert meta["type"] == "meta"
+    assert meta["model"] == "deepseek-chat"
+    assert meta["conversation_id"]                     # 由存储层产生,路由原样回传
+    assert [e["type"] for e in events] == ["meta", "tool", "tool", "delta", "done"]
+    assert events[1] == {"type": "tool", "name": "fake_query", "status": "running"}
+    assert events[2] == {"type": "tool", "name": "fake_query", "status": "done", "ok": True}
+    assert [e["content"] for e in events if e["type"] == "delta"] == ["您的订单已由顺丰发出"]
+    assert store.seen_user_ids == ["guest-abc"]        # user_id 经路由透传到存储层
+
+
+async def test_meta_conversation_id_is_numeric_when_store_generates_numbers():
+    # cid 形态由存储层决定:路由不该假设 c- 前缀(DB 自增主键的数字串同样原样回传)
+    app = _manual_app(ScriptedChatModel(pieces=["ok"]), NumericIdStore())
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        async with client.stream("POST", "/api/chat", json={"message": "你好"}) as resp:
+            events = await _read_sse_events(resp)
+    assert events[0]["type"] == "meta"
+    assert events[0]["conversation_id"] == "1001"  # 数字串原样回传,路由不假设 c- 前缀
+
+
+async def test_missing_user_id_defaults_to_guest():
+    store = RecordingUserStore()
+    app = _manual_app(ScriptedChatModel(pieces=["ok"]), store)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        async with client.stream("POST", "/api/chat", json={"message": "你好"}) as resp:
+            assert resp.status_code == 200
+            events = await _read_sse_events(resp)
+    assert events[0]["type"] == "meta"
+    assert events[0]["conversation_id"]
+    assert store.seen_user_ids == ["guest"]
+
+
+async def test_store_unavailable_returns_503(monkeypatch):
+    # T5 评审挂账:ensure_conversation 抛错 → 503(而非未处理 500);patch 类方法,实例查找走类
+    async def boom(self, cid_hint, user_id):
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(InMemorySessionStore, "get_or_create", boom)
+    app = create_app(_settings(), chat_model=ScriptedChatModel(pieces=["ok"]))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        resp = await client.post("/api/chat", json={"message": "你好"})
+    assert resp.status_code == 503
+    assert "会话存储不可用" in resp.json()["detail"]
+    assert "connection refused" in resp.json()["detail"]

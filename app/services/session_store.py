@@ -20,7 +20,7 @@ class SessionStore(Protocol):
 
 
 class InMemorySessionStore:
-    """单测用。cid 语义与 ch01 一致:给了 hint 就沿用(哪怕没见过),None 才生成新 id。"""
+    """单测用。cid 语义与 ch01 一致:给了 hint 就沿用(哪怕没见过),None/空串才生成新 id。"""
 
     def __init__(self) -> None:
         self._data: dict[str, list[BaseMessage]] = {}
