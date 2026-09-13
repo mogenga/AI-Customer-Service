@@ -183,6 +183,20 @@
   .row.user .tag { color: #FFF6EE; }
   .row.ai .tag { color: var(--ink-soft); }
 
+  /* ── 工具轨迹徽章(ch02)────────────────── */
+  .tool-badge {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--orange-deep);
+    background: var(--orange-soft);
+    border: 2px solid var(--orange);
+    padding: 2px 6px;
+    margin: 2px 0 6px;
+  }
+  .tool-badge.running { animation: blink 1s steps(2) infinite; }
+
   /* ── 欢迎快速提问 ────────────────────────── */
   .chips {
     display: flex;
@@ -276,7 +290,7 @@
       <svg id="catSprite" class="sprite-cat" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"></svg>
       <div class="title-block">
         <h1>智能客服</h1>
-        <div class="sub">SMART&nbsp;CUSTOMER&nbsp;SERVICE&nbsp;·&nbsp;CH-01</div>
+        <div class="sub">SMART&nbsp;CUSTOMER&nbsp;SERVICE&nbsp;·&nbsp;CH-02</div>
       </div>
       <div class="live"><span class="dot"></span>SSE&nbsp;LIVE</div>
     </header>
@@ -307,9 +321,17 @@
   const modelEl = document.getElementById("model");
   const chipsEl = document.getElementById("chips");
 
-  // 会话 id 跨刷新保留(章内最简持久化)
-  let conversationId = sessionStorage.getItem("cs_cid") || null;
+  // 会话 id 跨刷新保留;ch02 起 cid 是 DB 数字串,丢弃 ch01 的 c- 前缀旧值(视为新会话)
+  const storedCid = sessionStorage.getItem("cs_cid");
+  let conversationId = storedCid && !storedCid.startsWith("c-") ? storedCid : null;
   if (conversationId) cidEl.textContent = conversationId;
+
+  // 访客标识:进页生成一次,跨刷新复用(ch02 随请求携带,落 conversations.user_id)
+  let guestId = sessionStorage.getItem("cs_guest");
+  if (!guestId) {
+    guestId = "guest-" + Math.random().toString(16).slice(2, 6);
+    sessionStorage.setItem("cs_guest", guestId);
+  }
 
   let streaming = false;
 
@@ -379,7 +401,7 @@
   /* ── 欢迎语 + 快捷提问 ────────────────────── */
   addBubble("ai", "您好,我是智能客服,售前咨询、售后受理都可以找我。请问有什么可以帮您?");
 
-  const starters = ["你们退货政策是什么?", "发票抬头开错了怎么改?", "快递显示签收但没收到货"];
+  const starters = ["订单 1001 的物流到哪了", "退货政策是什么", "发票抬头开错了怎么改?"];
   for (const s of starters) {
     const b = document.createElement("button");
     b.className = "chip";
@@ -406,6 +428,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message: text,
+          user_id: guestId,
           ...(conversationId ? { conversation_id: conversationId } : {}),
         }),
       });
@@ -438,6 +461,23 @@
               sessionStorage.setItem("cs_cid", conversationId);
               cidEl.textContent = conversationId;
               if (ev.model) modelEl.textContent = ev.model;
+            } else if (ev.type === "tool") {
+              received = true;                       // 工具有动静就不算「上游无返回」
+              let badge = ai.box.querySelector(".tool-badge[data-name='" + ev.name + "']");
+              if (!badge) {
+                badge = document.createElement("div");
+                badge.className = "tool-badge";
+                badge.dataset.name = ev.name;
+                ai.box.insertBefore(badge, ai.body); // 徽章在 tag 下方、正文上方
+                scrollBottom(false);
+              }
+              if (ev.status === "running") {
+                badge.classList.add("running");
+                badge.textContent = "▶ " + ev.name + " 执行中…";
+              } else if (ev.status === "done") {
+                badge.classList.remove("running");
+                badge.textContent = (ev.ok ? "✔ " : "✘ ") + ev.name;
+              }
             } else if (ev.type === "delta") {
               received = true;
               ai.body.textContent += ev.content;   // 逐字渲染
