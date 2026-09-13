@@ -53,6 +53,16 @@ async def test_default_assembly_owns_db():
     assert isinstance(app.state.store, MysqlSessionStore)
 
 
+def test_build_tools_names_match_prompt():
+    # prompt 宣告的工具名 ↔ build_tools 实际装配一致:一边加了工具另一边没跟上就红
+    # (构造期不触库,session_factory 仅进闭包,传占位对象即可)
+    from app.tools import build_tools
+    from tests.test_prompts import TOOL_NAMES
+
+    tools = build_tools(object(), "1")
+    assert [t.name for t in tools] == list(TOOL_NAMES)
+
+
 async def test_lifespan_ping_fails_fast_when_db_unreachable():
     # fail-fast:启动探活连不上 → 拒启(而非让第一个请求吃 503)
     app = create_app(_settings(db_port=_closed_port()))

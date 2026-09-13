@@ -12,9 +12,10 @@
 - tools_builder 注入 → 覆盖默认工具集(单测假工具);缺省时有 session_factory 则
   partial(build_tools, session_factory) 五件套,否则(InMemory 单测形态)空工具集退回纯文本行为
 
-组合语义:store 与 session_factory 同时注入时,session_factory 被忽略(以 store 为准);
-仅注入 session_factory 时 store 缺省,会另建引擎——lifespan 探的是这个新引擎,
-而非注入 factory 所绑的那个(该路径当前无调用方,仅留作扩展)。
+组合语义:store 注入时以 store 为准(不建引擎、不 ping),且默认工具集为空——build_tools
+的数字串 cid 契约只有自建引擎的生产路径能满足;注入 session_factory 又要真工具,请同时
+显式注入 tools_builder。仅注入 session_factory 时 store 缺省,会另建引擎——lifespan 探的
+是这个新引擎,而非注入 factory 所绑的那个(该路径当前无调用方,仅留作扩展)。
 """
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
@@ -59,10 +60,11 @@ def create_app(
         store = MysqlSessionStore(session_factory)
 
     if tools_builder is None:
-        # build_tools 要求数字串 cid(DB store 产物,见其注释):无 session_factory
-        # (InMemory 单测形态)时给空工具集,退回 ch01 纯文本行为
+        # build_tools 要求数字串 cid(DB store 产物,见其注释):只有自建引擎的生产路径
+        # 给默认五件套;注入 store(可能是 InMemory 的 c- 前缀 id)时一律空工具集,
+        # 退回 ch01 纯文本行为——要真工具请显式注入 tools_builder
         tools_builder = (
-            partial(build_tools, session_factory) if session_factory is not None else lambda cid: []
+            partial(build_tools, session_factory) if engine is not None else lambda cid: []
         )
 
     @asynccontextmanager
