@@ -38,10 +38,12 @@ def random_logistics(order_id: str) -> dict:
     stage = random.randint(2, len(EVENT_STAGES))
     reached = EVENT_STAGES[:stage]
     base = datetime.now()
-    events = [
-        {"time": (base - timedelta(hours=i * random.randint(3, 12))).strftime("%m-%d %H:%M"), "status": s, "desc": f"包裹已{s}"}
-        for i, s in enumerate(reversed(reached))
-    ]
+    events = []
+    offset = 0.0
+    for s in reversed(reached):
+        events.append({"time": (base - timedelta(hours=offset)).strftime("%Y-%m-%d %H:%M"),
+                       "status": s, "desc": f"包裹已{s}"})
+        offset += random.randint(3, 12)
     return {
         "order_id": order_id,
         "carrier": random.choice(CARRIERS),

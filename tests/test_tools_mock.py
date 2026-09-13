@@ -34,7 +34,7 @@ async def test_query_logistics_structure():
     assert data["tracking_no"].isdigit()
     events = data["events"]
     assert 2 <= len(events) <= 5
-    assert events[0]["time"] >= events[-1]["time"]      # 时间倒序
+    assert all(events[i]["time"] >= events[i + 1]["time"] for i in range(len(events) - 1))  # 逐对递减
     assert {e["status"] for e in events} <= set(mock_data.EVENT_STAGES)
 
 
