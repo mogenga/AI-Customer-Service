@@ -10,14 +10,13 @@
     --orange-bright: #FF8A3D;
     --orange-deep: #D64C00;
     --orange-soft: #FFE8D6;
-    --paper: #FBF7EF;
-    --card: #FFFFFF;
+    --paper: #FFF9F2;
     --ink: #2B1A0E;
-    --ink-soft: #8A7663;
-    --line: #E7DCC9;
-    --line-soft: #EFE7D8;
-    --shadow-user: 0 6px 16px rgba(214, 76, 0, 0.18);
-    --shadow-ai: 0 6px 18px rgba(43, 26, 14, 0.07);
+    --ink-soft: #6B5240;
+    --line: #E8D5C0;
+    --white: #FFFFFF;
+    --shadow-user: 4px 4px 0 var(--orange-deep);
+    --shadow-ai: 4px 4px 0 rgba(43, 26, 14, 0.18);
     --font: "PingFang SC", "Microsoft YaHei", "Source Han Sans SC", "Noto Sans CJK SC", sans-serif;
     --mono: "Cascadia Mono", "Consolas", "Courier New", monospace;
   }
@@ -30,8 +29,7 @@
     font-family: var(--font);
     color: var(--ink);
     background:
-      radial-gradient(1200px 600px at 20% -10%, #FFFDF8 0%, transparent 60%),
-      #F1EAE0;
+      repeating-conic-gradient(var(--orange-soft) 0% 25%, var(--paper) 0% 50%) 0 0 / 24px 24px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -44,13 +42,12 @@
     height: min(860px, calc(100vh - 48px));
     min-height: 540px;
     background: var(--paper);
-    border: 1px solid var(--line);
-    border-radius: 18px;
-    box-shadow: 0 24px 60px rgba(43, 26, 14, 0.14);
+    border: 3px solid var(--ink);
+    box-shadow: 8px 8px 0 rgba(43, 26, 14, 0.25);
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    animation: console-in 0.4s ease both;
+    animation: console-in 0.35s steps(6) both;
   }
   @keyframes console-in {
     from { transform: translateY(14px); opacity: 0; }
@@ -65,6 +62,7 @@
     display: flex;
     align-items: center;
     gap: 14px;
+    border-bottom: 3px solid var(--ink);
     flex-shrink: 0;
   }
   .sprite-cat {
@@ -104,46 +102,46 @@
   .chat {
     flex: 1;
     overflow-y: auto;
-    padding: 22px 18px 14px;
+    padding: 20px 18px 12px;
     display: flex;
     flex-direction: column;
     gap: 14px;
-    background: var(--paper);
+    background:
+      repeating-linear-gradient(0deg, rgba(43, 26, 14, 0.025) 0 1px, transparent 1px 4px),
+      var(--paper);
     scrollbar-width: thin;
-    scrollbar-color: var(--line) var(--line-soft);
+    scrollbar-color: var(--orange) var(--orange-soft);
   }
   .chat::-webkit-scrollbar { width: 10px; }
-  .chat::-webkit-scrollbar-track { background: var(--line-soft); }
-  .chat::-webkit-scrollbar-thumb { background: var(--line); border: 2px solid var(--line-soft); border-radius: 6px; }
+  .chat::-webkit-scrollbar-track { background: var(--orange-soft); }
+  .chat::-webkit-scrollbar-thumb { background: var(--orange); border: 2px solid var(--orange-soft); }
 
-  .row { display: flex; animation: pop 0.22s ease both; }
+  .row { display: flex; animation: pop 0.18s steps(3) both; }
   @keyframes pop {
-    from { transform: translateY(8px); opacity: 0; }
+    from { transform: translateY(6px); opacity: 0; }
     to   { transform: translateY(0);    opacity: 1; }
   }
   .row.user  { justify-content: flex-end; }
   .row.ai    { justify-content: flex-start; }
 
   .bubble {
-    max-width: 82%;
-    padding: 12px 16px;
-    font-size: 15px;
-    line-height: 1.8;
+    max-width: 78%;
+    padding: 10px 14px;
+    font-size: 14.5px;
+    line-height: 1.75;
     word-break: break-word;
     position: relative;
   }
   .row.user .bubble {
-    background: linear-gradient(135deg, var(--orange) 0%, var(--orange-bright) 100%);
+    background: var(--orange);
     color: #FFF6EE;
-    border-radius: 16px 16px 4px 16px;
+    border: 2px solid var(--orange-deep);
     box-shadow: var(--shadow-user);
-    white-space: pre-wrap;
   }
   .row.ai .bubble {
-    background: var(--card);
+    background: var(--white);
     color: var(--ink);
-    border: 1px solid var(--line);
-    border-radius: 16px 16px 16px 4px;
+    border: 2px solid var(--ink);
     box-shadow: var(--shadow-ai);
   }
   .row.ai .bubble.error {
@@ -152,6 +150,17 @@
     color: var(--orange-deep);
     font-weight: 600;
   }
+
+  /* 角标像素耳 */
+  .row.user  .bubble::before,
+  .row.ai .bubble::before {
+    content: "";
+    position: absolute;
+    top: -2px;
+    width: 6px; height: 6px;
+  }
+  .row.user .bubble::before { right: -6px; background: var(--orange); border: 2px solid var(--orange-deep); }
+  .row.ai   .bubble::before { left: -6px;  background: var(--white);  border: 2px solid var(--ink); }
 
   /* 打字光标(流式中) */
   .cursor {
@@ -173,31 +182,29 @@
   .row.user .tag { color: #FFF6EE; }
   .row.ai .tag { color: var(--ink-soft); }
 
-  /* ── 工具轨迹徽章(ch02,参考图药丸款)────── */
+  /* ── 工具轨迹徽章(ch02)────────────────── */
   .tool-badge {
     display: inline-block;
-    font-size: 12px;
-    color: var(--ink-soft);
-    background: #F4EFE5;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    padding: 4px 12px;
-    margin: 0 0 10px;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--orange-deep);
+    background: var(--orange-soft);
+    border: 2px solid var(--orange);
+    padding: 2px 6px;
+    margin: 2px 0 6px;
   }
-  .tool-badge.running {
-    animation: badge-pulse 1.2s ease-in-out infinite;
-  }
-  @keyframes badge-pulse { 50% { opacity: 0.55; } }
+  .tool-badge.running { animation: blink 1s steps(2) infinite; }
 
-  /* ── AI 正文 Markdown(ch02)──────────────── */
+  /* ── AI 正文 Markdown(ch02,仅 AI 气泡)──── */
   .row.ai .md p { margin: 0 0 10px; }
   .row.ai .md p:last-child { margin-bottom: 0; }
   .row.ai .md strong { color: #3E2C1B; }
   .row.ai .md code {
     font-family: var(--mono);
     font-size: 13px;
-    background: #F4EFE5;
-    border: 1px solid var(--line-soft);
+    background: var(--orange-soft);
+    border: 1px solid var(--line);
     border-radius: 5px;
     padding: 1px 5px;
   }
@@ -216,8 +223,8 @@
     padding: 6px 14px;
     text-align: left;
   }
-  .row.ai .md th { background: #F4EEE1; font-weight: 700; }
-  .row.ai .md tr:nth-child(even) td { background: #FBF8F1; }
+  .row.ai .md th { background: var(--orange-soft); font-weight: 700; }
+  .row.ai .md tr:nth-child(even) td { background: #FFF9F2; }
 
   /* ── 欢迎快速提问 ────────────────────────── */
   .chips {
@@ -230,23 +237,22 @@
   .chip {
     font-family: inherit;
     font-size: 12.5px;
-    padding: 7px 14px;
-    background: var(--card);
+    padding: 6px 10px;
+    background: var(--paper);
     color: var(--orange-deep);
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    box-shadow: 0 2px 6px rgba(43, 26, 14, 0.05);
+    border: 2px solid var(--orange);
+    box-shadow: 3px 3px 0 var(--orange-soft);
     cursor: pointer;
-    transition: background 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
+    transition: transform 0.06s steps(2), box-shadow 0.06s steps(2);
   }
-  .chip:hover { background: var(--orange-soft); border-color: var(--orange-bright); }
-  .chip:active { transform: translateY(1px); }
+  .chip:hover { background: var(--orange-soft); }
+  .chip:active { transform: translate(3px, 3px); box-shadow: 0 0 0 var(--orange-soft); }
 
   /* ── 输入坞 ──────────────────────────────── */
   .dock {
     flex-shrink: 0;
-    border-top: 1px solid var(--line);
-    background: var(--card);
+    border-top: 3px solid var(--ink);
+    background: var(--orange-soft);
     padding: 12px 14px;
     display: flex;
     gap: 10px;
@@ -256,18 +262,16 @@
     flex: 1;
     resize: none;
     height: 52px;
-    padding: 11px 14px;
+    padding: 10px 12px;
     font-family: inherit;
     font-size: 14.5px;
     line-height: 1.5;
     color: var(--ink);
-    background: var(--paper);
-    border: 1.5px solid var(--line);
-    border-radius: 12px;
+    background: var(--white);
+    border: 2px solid var(--ink);
     outline: none;
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
-  .dock textarea:focus { border-color: var(--orange-bright); box-shadow: 0 0 0 3px rgba(255, 138, 61, 0.15); }
+  .dock textarea:focus { border-color: var(--orange-deep); box-shadow: inset 0 0 0 1px var(--orange); }
   .dock textarea::placeholder { color: var(--ink-soft); opacity: 0.5; }
   .send {
     width: 76px;
@@ -277,20 +281,20 @@
     letter-spacing: 4px;
     text-indent: 4px;
     color: #FFF6EE;
-    background: linear-gradient(135deg, var(--orange) 0%, var(--orange-bright) 100%);
-    border: none;
-    border-radius: 12px;
-    box-shadow: 0 4px 12px rgba(214, 76, 0, 0.28);
+    background: var(--orange);
+    border: 2px solid var(--orange-deep);
+    box-shadow: 4px 4px 0 var(--orange-deep);
     cursor: pointer;
-    transition: transform 0.08s ease, box-shadow 0.15s ease, background 0.1s;
+    transition: transform 0.06s steps(2), box-shadow 0.06s steps(2), background 0.1s;
   }
-  .send:hover:not(:disabled) { background: linear-gradient(135deg, var(--orange-bright) 0%, var(--orange) 100%); }
-  .send:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 2px 6px rgba(214, 76, 0, 0.25); }
+  .send:hover:not(:disabled) { background: var(--orange-bright); }
+  .send:active:not(:disabled) { transform: translate(4px, 4px); box-shadow: 0 0 0 var(--orange-deep); }
   .send:disabled {
     background: var(--line);
-    box-shadow: none;
+    border-color: var(--ink-soft);
+    box-shadow: 4px 4px 0 rgba(43, 26, 14, 0.15);
     cursor: not-allowed;
-    color: #FFFDF8;
+    color: var(--ink-soft);
   }
 
   /* ── 底部状态条 ──────────────────────────── */
@@ -400,7 +404,7 @@
     });
   });
 
-  /* ── 迷你 Markdown(AI 正文):先整体转义再解析,输出可信 HTML ── */
+  /* ── 迷你 Markdown(仅 AI 正文):先整体转义再解析,输出可信 HTML ── */
   function esc(s) {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
@@ -481,7 +485,7 @@
       body = document.createElement("div");
       body.className = "md";
       raw = text;
-      body.innerHTML = renderMD(raw);        // AI 正文走 Markdown;内容先经 esc(),防注入
+      body.innerHTML = renderMD(raw);        // 仅 AI 正文走 Markdown;内容先经 esc(),防注入
     } else {
       body = document.createElement("span");
       body.style.whiteSpace = "pre-wrap";
@@ -574,10 +578,10 @@
               }
               if (ev.status === "running") {
                 badge.classList.add("running");
-                badge.textContent = "🔧 调用了 " + ev.name + " …";
+                badge.textContent = "▶ " + ev.name + " 执行中…";
               } else if (ev.status === "done") {
                 badge.classList.remove("running");
-                badge.textContent = "🔧 调用了 " + ev.name + (ev.ok ? "" : " ⚠ 失败");
+                badge.textContent = (ev.ok ? "✔ " : "✘ ") + ev.name;
               }
             } else if (ev.type === "delta") {
               received = true;
