@@ -13,7 +13,8 @@ class ConversationRepo:
 
     async def get_or_create(self, cid_hint: str | None, user_id: str) -> int:
         """hint 可解析为数字且行存在 → 返回;否则新建。auto_increment 无法沿用任意 id。"""
-        if cid_hint and cid_hint.isdigit():
+        # isdecimal 而非 isdigit:上标数字("²")过 isdigit 却过不了 int(),会 500
+        if cid_hint and cid_hint.isdecimal():
             row = await self.session.get(ConversationORM, int(cid_hint))
             if row is not None:
                 return row.id

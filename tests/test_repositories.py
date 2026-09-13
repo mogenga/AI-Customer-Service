@@ -77,6 +77,9 @@ async def test_faq_search_like_hits_and_escapes(session_factory):
         assert await repo.search_like("") == []
         # 转义:把 % 当字面量查,种子数据不含「%%」→ 必须 0 命中(不转义则会全表命中)
         assert await repo.search_like("%%") == []
+        # _ 与 \ 同样走 ESCAPE 子句,种子数据无这些字面序列 → 0 命中
+        assert await repo.search_like("退_货") == []
+        assert await repo.search_like("退\\货") == []
 
 
 @pytest.mark.usefixtures("faq_seeded")
