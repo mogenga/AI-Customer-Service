@@ -34,7 +34,7 @@ class ToolRegistry:
 
     async def execute(self, tool_call: dict) -> tuple[ToolMessage, bool]:
         name = tool_call.get("name", "")
-        call_id = tool_call.get("id", "")
+        call_id = tool_call.get("id") or ""     # provider 可能给 id=None(本地后端/ToolCallChunk 合并):兜成空串,ToolMessage 校验必炸
         args = tool_call.get("args") or {}
 
         tool = self._tools.get(name)

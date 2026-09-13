@@ -88,3 +88,10 @@ async def test_flaky_recovers_on_retry():
 async def test_unknown_tool():
     msg, ok = await _reg([ok_tool]).execute({"id": "c", "name": "no_such_tool", "args": {}})
     assert ok is False and json.loads(msg.content)["error"] == "unknown_tool"
+    assert "不存在" in json.loads(msg.content)["detail"]     # ensure_ascii=False:中文原样可读
+
+
+async def test_none_id_does_not_raise():
+    # provider(本地/vLLM/Ollama、ToolCallChunk 合并)可能给 id=None;ToolMessage(tool_call_id=None) 会炸穿"永不抛出"
+    msg, ok = await _reg([ok_tool]).execute({"name": "ok_tool", "args": {"q": "hi"}, "id": None})
+    assert ok is True and msg.tool_call_id == ""
