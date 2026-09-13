@@ -5,10 +5,10 @@ import uuid
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-pytestmark = pytest.mark.integration
-
 from app.services.session_store import SessionStore
 from app.services.session_store_mysql import MysqlSessionStore
+
+pytestmark = pytest.mark.integration
 
 
 async def test_implements_protocol(session_factory):
@@ -38,11 +38,13 @@ async def test_history_survives_new_engine(session_factory):
     from app.db.engine import create_db_engine, create_session_factory
 
     store = MysqlSessionStore(session_factory)
-    cid = await store.get_or_create(None, "u-restart")
+    cid = await store.get_or_create(None, f"u-{uuid.uuid4().hex[:6]}")
     await store.append(cid, [HumanMessage(content="还在吗")])
 
     engine2 = create_db_engine(get_settings())
-    store2 = MysqlSessionStore(create_session_factory(engine2))
-    history = await store2.get_history(cid)
-    await engine2.dispose()
+    try:
+        store2 = MysqlSessionStore(create_session_factory(engine2))
+        history = await store2.get_history(cid)
+    finally:
+        await engine2.dispose()
     assert history == [HumanMessage(content="还在吗")]

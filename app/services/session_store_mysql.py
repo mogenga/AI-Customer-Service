@@ -31,7 +31,8 @@ class MysqlSessionStore:
             await MessageRepo(session).append(int(conversation_id), messages)
 
     async def exists(self, conversation_id: str) -> bool:
-        if not conversation_id.isdigit():
+        # isdecimal 而非 isdigit:上标数字("²")过 isdigit 却过不了 int(),会 500
+        if not conversation_id.isdecimal():
             return False
         async with self._sf() as session:
             return await session.get(ConversationORM, int(conversation_id)) is not None
