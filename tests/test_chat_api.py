@@ -6,14 +6,11 @@
 import json
 
 import httpx
-from fastapi import FastAPI
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 
-from app.api.routes_chat import create_chat_router
 from app.core.config import Settings
 from app.main import create_app
-from app.services.chat_service import ChatService
 from app.services.session_store import InMemorySessionStore
 from tests.fakes import ScriptedChatModel
 
@@ -60,12 +57,14 @@ class NumericIdStore(InMemorySessionStore):
         return await super().get_or_create(cid_hint, user_id)
 
 
-def _manual_app(model, store, tools_builder=None):
-    """手搭最小装配:create_app 尚不支持注入 store/tools_builder(T12 才接)。"""
-    service = ChatService(store=store, llm=model, token_budget=3000, tools_builder=tools_builder)
-    app = FastAPI()
-    app.include_router(create_chat_router(service, _settings()))
-    return app
+def _app(model, store=None, tools_builder=None):
+    """create_app 注入形态:store 缺省 InMemory(不建引擎、lifespan 不 ping,DB 零依赖)。"""
+    return create_app(
+        _settings(),
+        chat_model=model,
+        store=store or InMemorySessionStore(),
+        tools_builder=tools_builder,
+    )
 
 
 async def _read_sse_events(resp: httpx.Response) -> list[dict]:
@@ -77,7 +76,7 @@ async def _read_sse_events(resp: httpx.Response) -> list[dict]:
 
 
 async def test_sse_event_sequence_meta_deltas_done():
-    app = create_app(_settings(), chat_model=ScriptedChatModel(pieces=["您", "\n好"]))
+    app = _app(ScriptedChatModel(pieces=["您", "\n好"]))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream("POST", "/api/chat", json={"message": "你好"}) as resp:
@@ -96,7 +95,7 @@ async def test_sse_event_sequence_meta_deltas_done():
 
 async def test_new_conversation_gets_generated_id():
     # 不带 conversation_id → cid 由存储层 get_or_create(None, "guest") 生成(InMemory:c- + 12 位 hex)
-    app = create_app(_settings(), chat_model=ScriptedChatModel(pieces=["ok"]))
+    app = _app(ScriptedChatModel(pieces=["ok"]))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream("POST", "/api/chat", json={"message": "你好"}) as resp:
@@ -107,7 +106,7 @@ async def test_new_conversation_gets_generated_id():
 
 
 async def test_unknown_conversation_id_treated_as_new_session():
-    app = create_app(_settings(), chat_model=ScriptedChatModel(pieces=["ok"]))
+    app = _app(ScriptedChatModel(pieces=["ok"]))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream(
@@ -118,7 +117,7 @@ async def test_unknown_conversation_id_treated_as_new_session():
 
 
 async def test_empty_message_422():
-    app = create_app(_settings(), chat_model=ScriptedChatModel(pieces=["ok"]))
+    app = _app(ScriptedChatModel(pieces=["ok"]))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         resp = await client.post("/api/chat", json={"message": ""})
@@ -126,7 +125,7 @@ async def test_empty_message_422():
 
 
 async def test_upstream_down_before_first_chunk_502():
-    app = create_app(_settings(), chat_model=ScriptedChatModel(pieces=["x"], fail_at=0))
+    app = _app(ScriptedChatModel(pieces=["x"], fail_at=0))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         resp = await client.post("/api/chat", json={"message": "你好"})
@@ -136,7 +135,7 @@ async def test_upstream_down_before_first_chunk_502():
 
 async def test_empty_stream_still_emits_meta_and_done():
     # 上游零产出(空 chunk 被服务层过滤)→ first=None 分支:仍 200,meta+done,而非 502
-    app = create_app(_settings(), chat_model=ScriptedChatModel(pieces=[""]))
+    app = _app(ScriptedChatModel(pieces=[""]))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream("POST", "/api/chat", json={"message": "你好"}) as resp:
@@ -146,7 +145,7 @@ async def test_empty_stream_still_emits_meta_and_done():
 
 
 async def test_midstream_error_emits_error_event_then_closes():
-    app = create_app(_settings(), chat_model=ScriptedChatModel(pieces=["部", "\n分", "爆"], fail_at=2))
+    app = _app(ScriptedChatModel(pieces=["部", "\n分", "爆"], fail_at=2))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream("POST", "/api/chat", json={"message": "你好"}) as resp:
@@ -159,7 +158,7 @@ async def test_midstream_error_emits_error_event_then_closes():
 async def test_two_rounds_share_history_via_service():
     store_holder: dict = {}
 
-    app = create_app(_settings(), chat_model=ScriptedChatModel(pieces=["一"]))
+    app = _app(ScriptedChatModel(pieces=["一"]))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream(
@@ -184,7 +183,7 @@ async def test_tool_path_sse_frame_order_and_user_id_passthrough():
         AIMessage(content="您的订单已由顺丰发出"),
     ])
     store = RecordingUserStore()
-    app = _manual_app(model, store, tools_builder=lambda cid: [fake_query])
+    app = _app(model, store, tools_builder=lambda cid: [fake_query])
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream(
@@ -207,7 +206,7 @@ async def test_tool_path_sse_frame_order_and_user_id_passthrough():
 
 async def test_meta_conversation_id_is_numeric_when_store_generates_numbers():
     # cid 形态由存储层决定:路由不该假设 c- 前缀(DB 自增主键的数字串同样原样回传)
-    app = _manual_app(ScriptedChatModel(pieces=["ok"]), NumericIdStore())
+    app = _app(ScriptedChatModel(pieces=["ok"]), NumericIdStore())
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream("POST", "/api/chat", json={"message": "你好"}) as resp:
@@ -218,7 +217,7 @@ async def test_meta_conversation_id_is_numeric_when_store_generates_numbers():
 
 async def test_missing_user_id_defaults_to_guest():
     store = RecordingUserStore()
-    app = _manual_app(ScriptedChatModel(pieces=["ok"]), store)
+    app = _app(ScriptedChatModel(pieces=["ok"]), store)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream("POST", "/api/chat", json={"message": "你好"}) as resp:
@@ -235,10 +234,28 @@ async def test_store_unavailable_returns_503(monkeypatch):
         raise RuntimeError("connection refused")
 
     monkeypatch.setattr(InMemorySessionStore, "get_or_create", boom)
-    app = create_app(_settings(), chat_model=ScriptedChatModel(pieces=["ok"]))
+    app = _app(ScriptedChatModel(pieces=["ok"]))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         resp = await client.post("/api/chat", json={"message": "你好"})
     assert resp.status_code == 503
     assert "会话存储不可用" in resp.json()["detail"]
     assert "connection refused" in resp.json()["detail"]
+
+
+# ── ch02 T12:应用装配(DB 事实源)+ user_id 长度上限 ─────────────────────────────────
+
+
+async def test_oversized_user_id_422():
+    # user_id 上限 64(conversations.user_id 列宽 String(64)):超长在入口 422,
+    # 而不是漏到存储层炸成误导性 503「会话存储不可用」
+    app = _app(ScriptedChatModel(pieces=["ok"]))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        resp = await client.post("/api/chat", json={"message": "你好", "user_id": "u" * 65})
+        assert resp.status_code == 422
+        assert "user_id" in resp.text
+
+        boundary = await client.post("/api/chat", json={"message": "你好", "user_id": "u" * 64})
+        assert boundary.status_code == 200  # 64 字符恰好卡线,放行
+

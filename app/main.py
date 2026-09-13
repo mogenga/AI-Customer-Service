@@ -1,21 +1,38 @@
 # app/main.py
-"""应用装配。测试经 create_app 注入假模型;生产入口 `uvicorn app.main:app`。
+"""应用装配。DB 是会话历史的事实源(ch02);测试经 create_app 注入假模型/假存储;生产入口 `uvicorn app.main:app`。
 
 用 PEP 562 的模块 __getattr__ 延迟创建 `app`:import app.main 不触发配置加载,
 单测在无 .env 环境也能收集运行;只有真正启动服务时才读 .env 并 fail-fast。
+
+装配规则(注入面,单测 hermetic 的关键):
+- store 注入 → 全程不碰 DB:不建引擎,lifespan 也不 ping(InMemory 存储的单测零 DB 依赖)
+- store 缺省(生产)→ 建 engine + MysqlSessionStore,并在 lifespan 里 `SELECT 1` 探活:
+  DB 连不上启动即拒,而不是让第一个请求吃 503
+- session_factory 注入而 store 缺省 → 用注入工厂建 MysqlSessionStore(引擎仍由本函数建,仍 ping)
+- tools_builder 注入 → 覆盖默认工具集(单测假工具);缺省时有 session_factory 则
+  partial(build_tools, session_factory) 五件套,否则(InMemory 单测形态)空工具集退回纯文本行为
 """
+from collections.abc import Callable, Sequence
+from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import Runnable
+from langchain_core.tools import BaseTool
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.core.llm import get_chat_model
+from app.db.engine import create_db_engine, create_session_factory
 from app.services.chat_service import ChatService
 from app.services.extraction_service import ExtractionService
-from app.services.session_store import InMemorySessionStore
+from app.services.session_store import SessionStore
+from app.services.session_store_mysql import MysqlSessionStore
+from app.tools import build_tools
 from app.api.routes_chat import create_chat_router
 from app.api.routes_extract import create_extract_router
 
@@ -24,12 +41,43 @@ def create_app(
     settings: Settings | None = None,
     chat_model: BaseChatModel | None = None,
     extraction_runnable: Runnable | None = None,
+    store: SessionStore | None = None,       # 注入则跳过 DB(单测 hermetic)
+    session_factory: async_sessionmaker[AsyncSession] | None = None,  # 注入则用之;与 store 同缺省才建引擎
+    tools_builder: Callable[[str], Sequence[BaseTool]] | None = None,  # 注入则覆盖默认工具集(单测假工具)
 ):
     settings = settings or get_settings()
     llm = chat_model or get_chat_model(settings)
 
-    store = InMemorySessionStore()
-    chat_service = ChatService(store=store, llm=llm, token_budget=settings.history_token_budget)
+    # DB 事实源:store 注入(单测)则不建引擎,lifespan 是否 ping 也随引擎而定
+    engine = None if store is not None else create_db_engine(settings)
+    if engine is not None:
+        session_factory = session_factory or create_session_factory(engine)
+        store = MysqlSessionStore(session_factory)
+
+    if tools_builder is None:
+        # build_tools 要求数字串 cid(DB store 产物,见其注释):无 session_factory
+        # (InMemory 单测形态)时给空工具集,退回 ch01 纯文本行为
+        tools_builder = (
+            partial(build_tools, session_factory) if session_factory is not None else lambda cid: []
+        )
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        # fail-fast:启动即探活,DB 连不上直接拒启;注入 store 的路径无引擎、自然不 ping
+        if engine is not None:
+            async with engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+        yield
+
+    chat_service = ChatService(
+        store=store,
+        llm=llm,
+        token_budget=settings.history_token_budget,
+        tools_builder=tools_builder,
+        tool_timeout_seconds=settings.tool_timeout_seconds,
+        tool_max_retries=settings.tool_max_retries,
+        tool_retry_delay_seconds=settings.tool_retry_delay_seconds,
+    )
     # 提取链按 spec §5.3 用 temperature=0:生产路径单独建低温实例(与对话模型互不影响);
     # 注入 chat_model(测试)时直接复用注入对象;注入 extraction_runnable(路由测试)时无需模型
     extraction_service = ExtractionService(
@@ -38,7 +86,7 @@ def create_app(
         override_runnable=extraction_runnable,
     )
 
-    app = FastAPI(title="AI 客服")
+    app = FastAPI(title="AI 客服", lifespan=lifespan)
     app.state.store = store
     app.include_router(create_chat_router(chat_service, settings))
     app.include_router(create_extract_router(extraction_service, settings))

@@ -38,7 +38,9 @@ from app.services.chat_service import ChatService
 class ChatRequest(BaseModel):
     conversation_id: str | None = Field(default=None, description="缺省则新建会话")
     message: str = Field(min_length=1, description="用户消息,非空")
-    user_id: str | None = Field(default=None, description="访客标识,缺省 guest")
+    # max_length 对齐 conversations.user_id 列宽 String(64):超长在入口 422,
+    # 否则会漏到存储层炸成误导性的 503「会话存储不可用」
+    user_id: str | None = Field(default=None, max_length=64, description="访客标识,缺省 guest")
 
 
 def _sse(event: dict[str, Any]) -> bytes:
