@@ -10,6 +10,8 @@ dependencies = [
     "langchain-openai>=1.0",
     "pydantic-settings>=2.7",
     "tiktoken>=0.9",
+    "sqlalchemy>=2.0",
+    "asyncmy>=0.2.9",
 ]
 
 [dependency-groups]

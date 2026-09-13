@@ -49,3 +49,16 @@ def test_get_settings_reads_env_and_caches(monkeypatch, tmp_path):
     assert s1 is s2
     assert s1.llm_model == "test-model"
     cfg.get_settings.cache_clear()  # 清理缓存,避免污染其他测试
+
+
+def test_db_url_defaults():
+    s = Settings(**_base_kwargs())
+    assert s.db_host == "127.0.0.1"
+    assert s.db_port == 3307
+    assert s.db_name == "ai_customer_service"
+    assert s.db_url == "mysql+asyncmy://root:cs_root_2026@127.0.0.1:3307/ai_customer_service?charset=utf8mb4"
+
+
+def test_db_url_driver_fallback():
+    s = Settings(**_base_kwargs(db_driver="aiomysql", db_password="p"))
+    assert s.db_url.startswith("mysql+aiomysql://root:p@")

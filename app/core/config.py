@@ -15,6 +15,24 @@ class Settings(BaseSettings):
     history_token_budget: int = 3000
     llm_temperature: float = 0.7
 
+    # ── ch02:数据库与工具 ──
+    db_host: str = "127.0.0.1"
+    db_port: int = 3307          # 3306 被本机 MySQL 服务占用,Docker 映射 3307
+    db_user: str = "root"
+    db_password: str = "cs_root_2026"
+    db_name: str = "ai_customer_service"
+    db_driver: str = "asyncmy"   # asyncmy 装不上时 .env 改 aiomysql,代码不动
+    tool_timeout_seconds: float = 5.0
+    tool_max_retries: int = 2
+    tool_retry_delay_seconds: float = 0.3
+
+    @property
+    def db_url(self) -> str:
+        return (
+            f"mysql+{self.db_driver}://{self.db_user}:{self.db_password}"
+            f"@{self.db_host}:{self.db_port}/{self.db_name}?charset=utf8mb4"
+        )
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
