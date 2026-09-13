@@ -10,6 +10,7 @@ __all__ = ["build_tools"]
 
 
 def build_tools(session_factory: async_sessionmaker[AsyncSession], conversation_id: str) -> list:
+    # 要求数字串 cid(DB store 产物);InMemory 的 c- 前缀 id 会在此抛 ValueError,T12 接 DB 后才安全
     cid = int(conversation_id)
     return [
         query_order,

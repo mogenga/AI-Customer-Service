@@ -8,16 +8,38 @@
 异常路径:finally 中把本轮产生的消息序列落历史后原样抛出,由路由层决定 502 / error 事件。
 ch01 契约保留:中途异常也把已生成的部分文本落历史,不丢已说话的部分。
 """
-from collections.abc import AsyncIterator
+import json
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import BaseTool
 
 from app.prompts.chat import CUSTOMER_SERVICE_SYSTEM_PROMPT
 from app.services.session_store import SessionStore
 from app.services.trimmer import trim_history
 from app.tools.registry import ToolRegistry
+
+_CANCELLED_RESULT = json.dumps({"error": "cancelled"}, ensure_ascii=False)
+
+
+def _orphan_tool_call_ids(turn: list[BaseMessage]) -> list[str]:
+    """turn 里 AIMessage(tool_calls) 申请了、却没有对应 ToolMessage 的 call id。
+
+    断连/异常落在工具环中段(状态帧已吐、工具结果尚未入 turn)就是这个形态;
+    不补合成结果,下一轮把残缺序列回灌给上游会 400。
+    """
+    answered = {m.tool_call_id for m in turn if isinstance(m, ToolMessage)}
+    orphans: list[str] = []
+    for m in turn:
+        if not isinstance(m, AIMessage):
+            continue
+        for tc in m.tool_calls or []:
+            call_id = tc.get("id")
+            if call_id and call_id not in answered and call_id not in orphans:
+                orphans.append(call_id)
+    return orphans
 
 
 class ChatService:
@@ -26,7 +48,7 @@ class ChatService:
         store: SessionStore,
         llm: BaseChatModel,
         token_budget: int,
-        tools_builder: Any = None,          # Callable[[str], list[BaseTool]];None → 无工具(纯 ch01 行为)
+        tools_builder: Callable[[str], Sequence[BaseTool]] | None = None,  # None → 无工具(纯 ch01 行为)
         tool_timeout_seconds: float = 5.0,
         tool_max_retries: int = 2,
         tool_retry_delay_seconds: float = 0.3,
@@ -55,8 +77,8 @@ class ChatService:
         turn: list[BaseMessage] = [human]
         first_parts: list[str] = []     # 第一次调用的正文(工具路径通常为空)
         second_parts: list[str] = []    # 第二次调用(最终回答)的正文
-        first_saved = False             # 第一段正文是否已作为消息进 turn(防止 finally 重复)
-        second_saved = False
+        first_recorded = False          # 第一段正文是否已作为消息进 turn(防止 finally 重复)
+        second_recorded = False
 
         try:
             tools = self.tools_builder(conversation_id) if self.tools_builder else []
@@ -74,14 +96,14 @@ class ChatService:
             if not tool_calls:
                 if first_parts:
                     turn.append(AIMessage(content="".join(first_parts)))
-                first_saved = True       # 即使为空也标记:没有可兜底的正文
+                first_recorded = True       # 即使为空也标记:没有可兜底的正文
                 return
 
             # ── 执行工具:状态帧 + 回灌;错误兜底成文本,不中断对话 ──
             assistant = AIMessage(content="".join(first_parts), tool_calls=tool_calls)
             messages.append(assistant)
             turn.append(assistant)
-            first_saved = True           # 正文已随 assistant 进 turn
+            first_recorded = True           # 正文已随 assistant 进 turn
             registry = ToolRegistry(tools, self.tool_timeout_seconds,
                                     self.tool_max_retries, self.tool_retry_delay_seconds)
             for tc in tool_calls:
@@ -98,11 +120,14 @@ class ChatService:
                     yield {"type": "delta", "content": chunk.text}
             if second_parts:
                 turn.append(AIMessage(content="".join(second_parts)))
-            second_saved = True
+            second_recorded = True
         finally:
             # ch01 部分保存契约:中途异常时,已生成的文本兜底入历史,不丢已说话的部分
-            if not first_saved and first_parts:
+            if not first_recorded and first_parts:
                 turn.append(AIMessage(content="".join(first_parts)))
-            if not second_saved and second_parts:
+            if not second_recorded and second_parts:
                 turn.append(AIMessage(content="".join(second_parts)))
+            # 孤儿修复:申请单没有回灌结果时补合成 ToolMessage,落库序列永远是合法回灌协议
+            for call_id in _orphan_tool_call_ids(turn):
+                turn.append(ToolMessage(content=_CANCELLED_RESULT, tool_call_id=call_id))
             await self.store.append(conversation_id, turn)

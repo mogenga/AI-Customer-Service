@@ -2,7 +2,6 @@
 """单轮编排:事件序列、二次调用不绑工具、回灌与落库、失败兜底。"""
 import json
 
-import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 
@@ -18,11 +17,6 @@ TOOL_CALL = {"id": "call_1", "name": "fake_query", "args": {"query": "订单 100
 async def fake_query(query: str) -> str:
     """假查询。Args: query: 任意词"""
     return "查询结果:顺丰已发货"
-
-
-def _service(model, tools) -> ChatService:
-    return ChatService(store=InMemorySessionStore(), llm=model, token_budget=3000,
-                       tools_builder=lambda cid: tools)
 
 
 async def _drain(service, cid, msg):
@@ -91,6 +85,46 @@ async def test_tool_failure_degrades_to_error_tool_message():
     history = await store.get_history(cid)
     err = json.loads(history[2].content)
     assert err["error"] == "tool_failed"
+
+
+async def test_disconnect_mid_tool_loop_repairs_orphan():
+    model = ScriptedChatModel(scripted=[
+        AIMessage(content="", tool_calls=[TOOL_CALL]),
+        AIMessage(content="不该出现"),
+    ])
+    store = InMemorySessionStore()
+    service = ChatService(store=store, llm=model, token_budget=3000,
+                          tools_builder=lambda cid: [fake_query])
+    cid = await service.ensure_conversation(None, "guest")
+    gen = service.stream_reply(cid, "查一下")
+    assert await gen.__anext__() == {"type": "tool", "name": "fake_query", "status": "running"}
+    await gen.aclose()
+    history = await store.get_history(cid)
+    assert [type(m) for m in history] == [HumanMessage, AIMessage, ToolMessage]
+    assert history[2].tool_call_id == "call_1"
+    assert json.loads(history[2].content)["error"] == "cancelled"
+
+
+async def test_tool_path_with_leading_text_keeps_content_in_assistant():
+    model = ScriptedChatModel(scripted=[
+        AIMessage(content="我先查一下", tool_calls=[TOOL_CALL]),
+        AIMessage(content="查到了,顺丰已发货"),
+    ])
+    store = InMemorySessionStore()
+    service = ChatService(store=store, llm=model, token_budget=3000,
+                          tools_builder=lambda cid: [fake_query])
+    cid = await service.ensure_conversation(None, "guest")
+    events = await _drain(service, cid, "订单 1001 到哪了")
+    assert events == [
+        {"type": "delta", "content": "我先查一下"},
+        {"type": "tool", "name": "fake_query", "status": "running"},
+        {"type": "tool", "name": "fake_query", "status": "done", "ok": True},
+        {"type": "delta", "content": "查到了,顺丰已发货"},
+    ]
+    history = await store.get_history(cid)
+    assert [type(m) for m in history] == [HumanMessage, AIMessage, ToolMessage, AIMessage]
+    assert history[1].content == "我先查一下"       # 正文与申请单同条落库,不另起 AIMessage
+    assert [(tc["id"], tc["name"]) for tc in history[1].tool_calls] == [("call_1", "fake_query")]
 
 
 async def test_history_included_in_first_call():
