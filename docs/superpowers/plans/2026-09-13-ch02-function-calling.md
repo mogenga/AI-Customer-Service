@@ -99,11 +99,11 @@ def test_db_url_defaults():
     assert s.db_host == "127.0.0.1"
     assert s.db_port == 3307
     assert s.db_name == "ai_customer_service"
-    assert s.db_url == "mysql+asyncmy://root:cs_root_2026@127.0.0.1:3307/ai_customer_service?charset=utf8mb4"
+    assert s.db_url.render_as_string(hide_password=False) == "mysql+asyncmy://root:cs_root_2026@127.0.0.1:3307/ai_customer_service?charset=utf8mb4"
 
 def test_db_url_driver_fallback():
     s = Settings(llm_base_url="http://x", llm_api_key="k", llm_model="m", db_driver="aiomysql", db_password="p")
-    assert s.db_url.startswith("mysql+aiomysql://root:p@")
+    assert s.db_url.render_as_string(hide_password=False).startswith("mysql+aiomysql://root:p@")
 ```
 
 - [ ] **Step 3: 跑测试确认失败**
@@ -128,10 +128,16 @@ Expected: FAIL(无 db_* 字段)
     tool_retry_delay_seconds: float = 0.3
 
     @property
-    def db_url(self) -> str:
-        return (
-            f"mysql+{self.db_driver}://{self.db_user}:{self.db_password}"
-            f"@{self.db_host}:{self.db_port}/{self.db_name}?charset=utf8mb4"
+    def db_url(self) -> URL:
+        # URL.create 而非字符串拼接:密码含 @ / : 等特殊字符时不会被截断错位
+        return URL.create(
+            drivername=f"mysql+{self.db_driver}",
+            username=self.db_user,
+            password=self.db_password,
+            host=self.db_host,
+            port=self.db_port,
+            database=self.db_name,
+            query={"charset": "utf8mb4"},
         )
 ```
 
@@ -162,7 +168,7 @@ class ConversationORM(Base):
     __tablename__ = "conversations"
 
     id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
-    user_id: Mapped[str] = mapped_column(String(64))
+    user_id: Mapped[str] = mapped_column(String(64), index=True)
     status: Mapped[str] = mapped_column(ENUM("进行中", "已转人工", "已结束"), default="进行中")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())

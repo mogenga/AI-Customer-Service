@@ -15,7 +15,7 @@ class ConversationORM(Base):
     __tablename__ = "conversations"
 
     id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
-    user_id: Mapped[str] = mapped_column(String(64))
+    user_id: Mapped[str] = mapped_column(String(64), index=True)
     status: Mapped[str] = mapped_column(ENUM("进行中", "已转人工", "已结束"), default="进行中")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())

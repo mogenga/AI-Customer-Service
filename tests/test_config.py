@@ -56,9 +56,12 @@ def test_db_url_defaults():
     assert s.db_host == "127.0.0.1"
     assert s.db_port == 3307
     assert s.db_name == "ai_customer_service"
-    assert s.db_url == "mysql+asyncmy://root:cs_root_2026@127.0.0.1:3307/ai_customer_service?charset=utf8mb4"
+    # db_url 是 sqlalchemy URL 对象(URL.create 构造,防密码特殊字符),断言取渲染串
+    assert s.db_url.render_as_string(hide_password=False) == (
+        "mysql+asyncmy://root:cs_root_2026@127.0.0.1:3307/ai_customer_service?charset=utf8mb4"
+    )
 
 
 def test_db_url_driver_fallback():
     s = Settings(**_base_kwargs(db_driver="aiomysql", db_password="p"))
-    assert s.db_url.startswith("mysql+aiomysql://root:p@")
+    assert s.db_url.render_as_string(hide_password=False).startswith("mysql+aiomysql://root:p@")

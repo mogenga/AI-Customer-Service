@@ -2,6 +2,7 @@
 from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy import URL
 
 
 class Settings(BaseSettings):
@@ -27,10 +28,16 @@ class Settings(BaseSettings):
     tool_retry_delay_seconds: float = 0.3
 
     @property
-    def db_url(self) -> str:
-        return (
-            f"mysql+{self.db_driver}://{self.db_user}:{self.db_password}"
-            f"@{self.db_host}:{self.db_port}/{self.db_name}?charset=utf8mb4"
+    def db_url(self) -> URL:
+        # URL.create 而非字符串拼接:密码含 @ / : 等特殊字符时不会被截断错位
+        return URL.create(
+            drivername=f"mysql+{self.db_driver}",
+            username=self.db_user,
+            password=self.db_password,
+            host=self.db_host,
+            port=self.db_port,
+            database=self.db_name,
+            query={"charset": "utf8mb4"},
         )
 
 
