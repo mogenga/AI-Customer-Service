@@ -24,3 +24,4 @@ dev = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = ["integration: 需要真 MySQL(docker compose up -d),连不上自动 skip"]
