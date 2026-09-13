@@ -1,4 +1,4 @@
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from app.services.trimmer import trim_history
 
@@ -70,3 +70,45 @@ def test_drops_all_messages_past_break_point_even_if_tiny():
     msgs = _hist("u", "a" + "y" * 49, "u" + "p" * 9, "a" + "q" * 9)
     out = trim_history(msgs, budget_tokens=21, counter=counter)
     assert out == msgs[-2:]
+
+
+def _huge(n=200):
+    return HumanMessage(content="字" * n)
+
+
+# ── ch02:组感知 ──
+
+def test_tool_group_kept_whole_when_budget_tight():
+    group = [AIMessage(content="", tool_calls=[{"id": "c1", "name": "t", "args": {}}]),
+             ToolMessage(content="结果", tool_call_id="c1")]
+    msgs = [_huge(), group[0], group[1]]
+    out = trim_history(msgs, budget_tokens=10, counter=counter)
+    # 组不可拆:要么全在,要么全不在——这里保底兜住最新组
+    assert group[0] in out and group[1] in out
+
+
+def test_tool_group_dropped_whole_when_out_of_budget():
+    group = [AIMessage(content="", tool_calls=[{"id": "c1", "name": "t", "args": {}}]),
+             ToolMessage(content="结果", tool_call_id="c1")]
+    msgs = [group[0], group[1], _huge(), HumanMessage("最新1"), AIMessage("最新2"), HumanMessage("最新3")]
+    out = trim_history(msgs, budget_tokens=10, counter=counter)
+    assert group[0] not in out and group[1] not in out   # 整组丢,不留孤儿 ToolMessage
+
+
+def test_floor_is_group_aware():
+    # 保底口径 = 最新 2 条消息,但按组扩展:最新 2 条里含某组的成员 → 整组保留
+    group = [AIMessage(content="", tool_calls=[{"id": "c1", "name": "t", "args": {}}]),
+             ToolMessage(content="结果", tool_call_id="c1")]
+    msgs = [_huge(), _huge(), *group]
+    out = trim_history(msgs, budget_tokens=0, counter=counter)
+    assert out == group   # 预算 0:最新 2 条消息正是这一组,整组保住,更旧的丢弃
+
+
+def test_group_straddling_floor_boundary_kept_whole():
+    # 保底=最新 2 条消息,但最新组横跨保底边界 → 按组扩展整组保住,不裁出孤儿 ToolMessage
+    group = [AIMessage(content="", tool_calls=[{"id": "c1", "name": "t", "args": {}}]),
+             ToolMessage(content="结果", tool_call_id="c1")]
+    msgs = [*group, HumanMessage("最新")]
+    out = trim_history(msgs, budget_tokens=0, counter=counter)
+    # 组内顺序不反:ToolMessage 仍跟在配对 AIMessage 之后
+    assert out == [group[0], group[1], msgs[2]]
