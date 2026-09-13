@@ -3,7 +3,8 @@
 
 502 机制(spec §4.4):StreamingResponse 返回后状态码不可再改,所以在路由内先
 打开上游流并 await 第一个事件;建连/首事件阶段失败 → HTTP 502;流开始后的中途
-错误 → error 事件正常收流。
+错误 → error 事件正常收流。cid 由 chat_service.ensure_conversation(存储层)产生;
+存储不可用 → 503。
 
 FastAPI 0.141 实现注记:装饰器上声明 `response_class=EventSourceResponse` 会启用
 「生成器端点」SSE 模式——框架要求端点本身是 async 生成器,且响应在生成器首事件
@@ -19,7 +20,6 @@ asyncio 的 asyncgen 终结器只在未来某刻运行,须显式 aclose() 才能
 """
 import contextlib
 import json
-import uuid
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from typing import Any
@@ -42,16 +42,16 @@ def _sse(event: dict[str, Any]) -> bytes:
     return format_sse_event(data_str=json.dumps(event, ensure_ascii=False))
 
 
-def new_conversation_id() -> str:
-    return f"c-{uuid.uuid4().hex[:12]}"
-
-
 def create_chat_router(chat_service: ChatService, settings: Settings) -> APIRouter:
     router = APIRouter()
 
     @router.post("/api/chat")
     async def chat(req: ChatRequest) -> EventSourceResponse:
-        cid = req.conversation_id or new_conversation_id()  # 不存在的 cid 视为新会话,沿用该 id(spec §4.1)
+        try:
+            # cid 由存储层产生:不存在的 cid 视为新会话,沿用该 id(spec §4.1);user_id Task 11 接入
+            cid = await chat_service.ensure_conversation(req.conversation_id, "guest")
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"会话存储不可用:{exc}") from exc
 
         aiter = chat_service.stream_reply(cid, req.message).__aiter__()
         try:

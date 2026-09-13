@@ -25,7 +25,7 @@ async def test_stream_yields_deltas_and_saves_history(store):
         {"type": "delta", "content": "\n"},
         {"type": "delta", "content": "在的呢"},
     ]
-    history = store.get_history("c1")
+    history = await store.get_history("c1")
     assert [type(m) for m in history] == [HumanMessage, AIMessage]
     assert history[1].content == "您好\n在的呢"  # 完整回复落历史
 
@@ -58,7 +58,7 @@ async def test_midstream_error_saves_partial_reply(store):
     service = ChatService(store=store, llm=model, token_budget=3000)
     with pytest.raises(RuntimeError):
         await _collect(service, "c1", "你好")
-    history = store.get_history("c1")
+    history = await store.get_history("c1")
     assert [m.content for m in history] == ["你好", "部分\n"]  # 部分回复也落历史
 
 
@@ -67,7 +67,7 @@ async def test_client_disconnect_saves_partial_reply(store):
     agen = service.stream_reply("c1", "你好")
     assert await agen.__anext__() == {"type": "delta", "content": "一"}
     await agen.aclose()  # 模拟客户端断开 → GeneratorExit
-    assert [m.content for m in store.get_history("c1")] == ["你好", "一"]
+    assert [m.content for m in await store.get_history("c1")] == ["你好", "一"]
 
 
 async def test_upstream_down_saves_user_message_only(store):
@@ -75,12 +75,12 @@ async def test_upstream_down_saves_user_message_only(store):
     service = ChatService(store=store, llm=model, token_budget=3000)
     with pytest.raises(RuntimeError):
         await _collect(service, "c1", "你好")
-    assert [m.content for m in store.get_history("c1")] == ["你好"]
+    assert [m.content for m in await store.get_history("c1")] == ["你好"]
 
 
 async def test_budget_trims_history_before_invoke(store):
     # 造一条很长很旧的历史
-    store.append("c1", [HumanMessage(content="老" * 500), AIMessage(content="旧" * 500)])
+    await store.append("c1", [HumanMessage(content="老" * 500), AIMessage(content="旧" * 500)])
     seen: dict = {}
 
     class SpyModel(ScriptedChatModel):

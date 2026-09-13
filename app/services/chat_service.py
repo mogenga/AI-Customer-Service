@@ -23,8 +23,11 @@ class ChatService:
         self.chain = build_chat_prompt() | llm | StrOutputParser()
         self.token_budget = token_budget
 
+    async def ensure_conversation(self, cid_hint: str | None, user_id: str) -> str:
+        return await self.store.get_or_create(cid_hint, user_id)
+
     async def stream_reply(self, conversation_id: str, message: str) -> AsyncIterator[dict[str, Any]]:
-        history = self.store.get_history(conversation_id)
+        history = await self.store.get_history(conversation_id)
         trimmed = trim_history(history + [HumanMessage(content=message)], self.token_budget)
         history_msgs: list[BaseMessage] = trimmed[:-1]  # 最后一条是本轮输入,单独走 {input}
 
@@ -39,4 +42,4 @@ class ChatService:
             msgs: list[BaseMessage] = [HumanMessage(content=message)]
             if parts:
                 msgs.append(AIMessage(content="".join(parts)))
-            self.store.append(conversation_id, msgs)
+            await self.store.append(conversation_id, msgs)

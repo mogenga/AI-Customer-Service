@@ -48,6 +48,7 @@ async def test_sse_event_sequence_meta_deltas_done():
 
 
 async def test_new_conversation_gets_generated_id():
+    # 不带 conversation_id → cid 由存储层 get_or_create(None, "guest") 生成(InMemory:c- + 12 位 hex)
     app = create_app(_settings(), chat_model=ScriptedChatModel(pieces=["ok"]))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
@@ -119,9 +120,9 @@ async def test_two_rounds_share_history_via_service():
         ) as resp:
             await _read_sse_events(resp)
         store_holder["store"] = app.state.store
-        assert len(store_holder["store"].get_history("c-x")) == 2
+        assert len(await store_holder["store"].get_history("c-x")) == 2
         async with client.stream(
             "POST", "/api/chat", json={"conversation_id": "c-x", "message": "第二问"}
         ) as resp:
             await _read_sse_events(resp)
-        assert len(store_holder["store"].get_history("c-x")) == 4  # 4 条 = 两轮 Human+AI
+        assert len(await store_holder["store"].get_history("c-x")) == 4  # 4 条 = 两轮 Human+AI
