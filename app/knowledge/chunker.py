@@ -57,6 +57,7 @@ def _overlap_tail(prev_chunk: str, overlap_chars: int) -> str:
 
 
 def split_with_overlap(text: str, max_chars: int, overlap_chars: int) -> list[str]:
+    """单块长可达 max_chars + overlap_chars(重叠头部上溢),下游嵌入预算按此计。"""
     pieces = [p for p in (x.strip() for x in _recursive_pieces(text, max_chars)) if p]
     # 相邻碎片合并到 ≤max,提升块密度
     merged: list[str] = []
