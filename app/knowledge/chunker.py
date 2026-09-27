@@ -47,6 +47,8 @@ def _recursive_pieces(text: str, max_chars: int) -> list[str]:
 
 def _overlap_tail(prev_chunk: str, overlap_chars: int) -> str:
     """上一块尾部做重叠段:从段内第一个句读之后开始(起点整句);无句读放弃重叠。"""
+    if overlap_chars <= 0:
+        return ""  # -0 == 0 切片会返回整块:0 配置须显式短路,否则静默变最大重叠
     tail = prev_chunk[-overlap_chars:]
     for i, ch in enumerate(tail):
         if ch in _SENTENCE_ENDS:
@@ -65,6 +67,8 @@ def split_with_overlap(text: str, max_chars: int, overlap_chars: int) -> list[st
             merged.append(p)
     if len(merged) <= 1:
         return merged
+    # 不变量:重叠段取自 merged[i-1](重叠拼接前的块),而非上一「输出」块——
+    # 输出块 = 重叠段 + 本体,再取其尾会把旧重叠再带一份,重叠逐块滚雪球增长
     return [merged[0]] + [_overlap_tail(merged[i - 1], overlap_chars) + merged[i] for i in range(1, len(merged))]
 
 

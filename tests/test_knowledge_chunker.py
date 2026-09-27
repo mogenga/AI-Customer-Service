@@ -55,9 +55,8 @@ def test_split_with_overlap_respects_sentence_start():
     assert len(pieces) > 1
     for p in pieces:
         assert len(p) <= 50 + 20                   # 允许 max+overlap 上溢
-    # 第二块起头部来自上一块尾部且从句读后开始:不以残句中间的任意字开头无法直接断言,
-    # 但可断言重叠段确实存在(第二块开头是第一块尾部的子串)
-    assert pieces[1][:10] in pieces[0] or pieces[1][:10] in text
+    # 第二块起头部来自上一块尾部且从句读后开始:第二块开头是第一块尾部的子串(紧断言,无逃生口)
+    assert pieces[1][:10] in pieces[0]
 
 
 def test_split_short_text_no_overlap():
@@ -81,6 +80,26 @@ def test_split_respects_fullwidth_sentence_ends():
     assert pieces[0] == (
         "第一句用全角叹号！\n第二句用全角问号？\n第三句用全角分号；\n第四句正常收尾。"
     )
+
+
+def test_split_zero_overlap_means_no_overlap():
+    # 卫语句钉子:overlap_chars=0 时 prev_chunk[-0:] 切片会返回整块,静默变成最大重叠;
+    # 无重叠 ⇒ 每块必须以整句句首开头(无卫语句时 pieces[1] 以残句「一句。」开头,必红)
+    text = "第一句。第二句。第三句。" * 3
+    pieces = split_with_overlap(text, max_chars=15, overlap_chars=0)
+    assert len(pieces) == 3
+    for p in pieces:
+        assert len(p) <= 15
+    assert all(p.startswith(("第一句。", "第二句。", "第三句。")) for p in pieces)
+
+
+def test_hard_cut_long_sentence_lossless():
+    # 硬切分支:200 字无句读单句按 max_chars=50 等分;无句读 ⇒ 重叠放弃,拼接无损
+    text = "甲乙丙丁" * 50
+    pieces = split_with_overlap(text, max_chars=50, overlap_chars=20)
+    assert len(pieces) == 4
+    assert all(len(p) <= 50 for p in pieces)
+    assert "".join(pieces) == text
 
 
 def test_extract_blocks_separates_table():
