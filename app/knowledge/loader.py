@@ -21,8 +21,8 @@ class Section:
         self._path = [self.title]
 
     def path(self) -> list[str]:
-        """标题路径含自身;根在首位。"""
-        return self._path
+        """标题路径含自身;根在首位。构建时由 parse_markdown 赋值,手工拼树不会自动接线。"""
+        return list(self._path)
 
     def body(self) -> str:
         return "\n".join(self.lines).strip()

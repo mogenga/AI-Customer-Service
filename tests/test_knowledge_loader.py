@@ -55,6 +55,16 @@ def test_code_fence_hash_not_heading():
     assert [c.title for c in roots[0].children] == ["正常节"]
 
 
+def test_level_skip_attaches_to_nearest_ancestor():
+    roots = parse_markdown("# A\n\nintro\n\n### skip\n\nbody\n")
+    assert roots[0].children[0].path() == ["A", "skip"]
+
+
+def test_crlf_body_normalized():
+    roots = parse_markdown("# T\r\n\r\n正文\r\n")
+    assert roots[0].body() == "正文"
+
+
 def test_section_defaults():
     s = Section(level=1, title="t")
     assert s.lines == [] and s.children == [] and s.path() == ["t"]
