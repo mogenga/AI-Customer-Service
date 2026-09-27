@@ -1,9 +1,9 @@
 # app/db/models.py
-"""四个 ORM,严格对齐 sql/ch02.sql 的 DDL;改表先改 DDL 再改这里。"""
+"""六个 ORM,严格对齐 sql/ch02.sql、sql/ch03.sql 的 DDL;改表先改 DDL 再改这里。"""
 from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, String, Text, func
-from sqlalchemy.dialects.mysql import BIGINT, ENUM, JSON
+from sqlalchemy.dialects.mysql import BIGINT, ENUM, JSON, TINYINT
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -56,4 +56,38 @@ class TicketORM(Base):
     description: Mapped[str] = mapped_column(Text)
     ticket_type: Mapped[str] = mapped_column(ENUM("售后", "投诉", "咨询"))
     status: Mapped[str] = mapped_column(ENUM("待处理", "已处理"), default="待处理")
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class KnowledgeChunkORM(Base):
+    __tablename__ = "knowledge_chunks"
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    category: Mapped[str] = mapped_column(String(255))
+    questions: Mapped[str] = mapped_column(Text)
+    answer: Mapped[str] = mapped_column(Text)
+    section_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    content_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    is_key_clause: Mapped[int] = mapped_column(TINYINT(1), nullable=False, default=0)
+    prev_chunk_id: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("knowledge_chunks.id"), nullable=True
+    )
+    next_chunk_id: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("knowledge_chunks.id"), nullable=True
+    )
+    vector_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    vectorize_status: Mapped[str] = mapped_column(ENUM("pending", "done"), default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class QaStagingORM(Base):
+    __tablename__ = "qa_extraction_staging"
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    batch_no: Mapped[str] = mapped_column(String(64), index=True)
+    source_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    question: Mapped[str] = mapped_column(Text)
+    answer: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(ENUM("extracted", "kept", "discarded"), default="extracted")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

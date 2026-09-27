@@ -69,8 +69,15 @@ def test_db_url_driver_fallback():
 
 def test_ch03_settings_defaults():
     s = Settings(**_base_kwargs())
+    # 11 个 ch03 字段全断言,顺序对齐 config.py 字段定义
     assert s.embed_base_url == "https://api.siliconflow.cn/v1"
+    assert s.embed_api_key == ""
     assert s.embed_model == "BAAI/bge-m3"
     assert s.embed_dim == 1024
+    assert s.milvus_uri == "http://127.0.0.1:19530"
     assert s.milvus_collection == "knowledge"
+    assert s.chunk_max_chars == 500
+    assert s.chunk_overlap_chars == 80
+    assert s.embed_batch_size == 64
     assert s.faq_top_k == 3
+    assert s.mine_batch_sessions == 20
