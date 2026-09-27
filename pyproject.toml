@@ -12,6 +12,7 @@ dependencies = [
     "tiktoken>=0.9",
     "sqlalchemy>=2.0",
     "asyncmy>=0.2.9",
+    "pymilvus>=3.0.2",
 ]
 
 [dependency-groups]

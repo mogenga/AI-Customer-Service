@@ -65,3 +65,12 @@ def test_db_url_defaults():
 def test_db_url_driver_fallback():
     s = Settings(**_base_kwargs(db_driver="aiomysql", db_password="p"))
     assert s.db_url.render_as_string(hide_password=False).startswith("mysql+aiomysql://root:p@")
+
+
+def test_ch03_settings_defaults():
+    s = Settings(**_base_kwargs())
+    assert s.embed_base_url == "https://api.siliconflow.cn/v1"
+    assert s.embed_model == "BAAI/bge-m3"
+    assert s.embed_dim == 1024
+    assert s.milvus_collection == "knowledge"
+    assert s.faq_top_k == 3

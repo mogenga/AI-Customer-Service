@@ -27,6 +27,19 @@ class Settings(BaseSettings):
     tool_max_retries: int = 2
     tool_retry_delay_seconds: float = 0.3
 
+    # ── ch03:向量检索 ──
+    embed_base_url: str = "https://api.siliconflow.cn/v1"
+    embed_api_key: str = ""          # 在线路径必填,缺 key 时建库/检索会在调 API 处失败
+    embed_model: str = "BAAI/bge-m3"
+    embed_dim: int = 1024
+    milvus_uri: str = "http://127.0.0.1:19530"
+    milvus_collection: str = "knowledge"
+    chunk_max_chars: int = 500       # 单块上限(字)
+    chunk_overlap_chars: int = 80    # 相邻块重叠(字)
+    embed_batch_size: int = 64       # Phase B 每批向量化条数
+    faq_top_k: int = 3               # query_faq 召回条数,与 ch02 LIKE limit=3 对齐
+    mine_batch_sessions: int = 20    # 挖矿每批会话数
+
     @property
     def db_url(self) -> URL:
         # URL.create 而非字符串拼接:密码含 @ / : 等特殊字符时不会被截断错位
