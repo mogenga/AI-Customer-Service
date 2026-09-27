@@ -23,6 +23,7 @@ def _settings_kwargs(**over):
 def test_get_embedder_points_to_siliconflow():
     emb = get_embedder(Settings(**_settings_kwargs()))
     assert emb.model == "BAAI/bge-m3"                  # 默认模型
+    assert emb.openai_api_base == "https://api.siliconflow.cn/v1"  # base_url 断言:参数搞丢时流量会静默改道 api.openai.com
     assert emb.check_embedding_ctx_length is False     # 第三方兼容端点跳过 tiktoken 切分
 
 

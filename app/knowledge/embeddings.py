@@ -23,10 +23,12 @@ def get_embedder(settings: Settings) -> OpenAIEmbeddings:
         api_key=settings.embed_api_key,
         base_url=settings.embed_base_url,
         check_embedding_ctx_length=False,
+        timeout=60,  # 对齐 core/llm.py ChatOpenAI;缺省会落 openai SDK 默认 600s/次,在线热路径挂起风险
     )
 
 
 async def embed_texts(embedder, texts: list[str], dim: int) -> list[list[float]]:
+    """空 texts 直接返回 [] 不出网。"""
     vectors = await embedder.aembed_documents(list(texts))
     if len(vectors) != len(texts):
         raise EmbeddingInvalidError(f"向量条数不齐: 请求 {len(texts)} 得 {len(vectors)}")
