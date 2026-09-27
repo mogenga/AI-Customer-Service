@@ -49,7 +49,7 @@ loader(标题树解析)→ chunker(结构感知切分/超长递归/重叠句界/
 MySQL knowledge_chunks(vectorize_status=pending)←—— 原文权威源
      │ ② 批量向量化:SiliconFlow BAAI/bge-m3(OpenAIEmbeddings)
      ▼
-Milvus 集合 knowledge(insert,pk = MySQL chunk id)
+Milvus 集合 knowledge(upsert,pk = MySQL chunk id)
      │ ③ 回填 vector_id(= str(id))→ vectorize_status=done(每批一个事务)
      │
 在线:query_faq(问句)→ embed → Milvus Top-K(cosine)→ MySQL 按 id 回查 → 原样出参 JSON
@@ -66,7 +66,7 @@ app/
     loader.py            # Markdown → section 树(标题层级解析)
     chunker.py           # section 树 → chunk 列表(§4 算法);纯函数可单测
     embeddings.py        # get_embedder(settings):OpenAIEmbeddings 指向 SiliconFlow,唯一构造处
-    milvus_store.py      # 集合存在性/创建/insert/search/search_ids;Milvus 只懂向量不懂业务
+    milvus_store.py      # 集合存在性/创建/upsert/search_ids;Milvus 只懂向量不懂业务
     texts.py             # category+questions+answer 拼向量化文本、归一化工具(纯函数)
   repositories/
     knowledge_chunks.py  # 三元组查重、批量插、捞 pending、回填 vector_id 置 done
@@ -86,6 +86,7 @@ tests/                   # §7
 evals/
   run_retrieval_eval.py  # 标注问法集 ≥10 条(§7)
   run_extraction_eval.py # 抽取标注比对(§7)
+  run_tool_eval.py       # ch02 已有,本章改「邮费」case 预期(0 行 → ≥1 行)
 ```
 
 `app/core/config.py` 增配置段:`embed_base_url` / `embed_api_key` / `embed_model` / `milvus_uri` / `milvus_collection`(默认 knowledge)/ `chunk_max_chars`(500)/ `chunk_overlap_chars`(80)/ `embed_batch_size`(64)/ `faq_top_k`(3)/ `mine_batch_sessions`(20)。`.env.example` 同步补注释。
@@ -101,9 +102,9 @@ evals/
 
 ## 5. 双写幂等与断点续跑(已定稿)
 
-- 建库两阶段:**Phase A**(chunk 归一化三元组 `(category, questions, answer)` 匹配已有行,存在跳过,新行插 pending)/ **Phase B**(`WHERE vectorize_status='pending'` 捞批 → 批量 embed → Milvus insert(pk=id,重插同 pk 覆盖幂等)→ 每批一个 MySQL 事务回填 vector_id 并置 done)
-- 顺序不变式:**done 蕴含 Milvus 已写入**。Milvus 写完、MySQL 提交前崩 → 重跑时该批仍 pending,Milvus 重插同 pk 覆盖,闭环成立
-- Milvus 集合不存在自动创建(固定名/1024 维/COSINE);`--rebuild` 清空 knowledge_chunks + drop Milvus 集合后全量重建
+- 建库两阶段:**Phase A**(chunk 归一化三元组 `(category, questions, answer)` 匹配已有行,存在跳过,新行插 pending)/ **Phase B**(`WHERE vectorize_status='pending'` 捞批 → 批量 embed → Milvus **upsert**(pk=id;官方文档:insert 不查重 pk 会产生重复行,覆盖语义必须 upsert)→ 每批一个 MySQL 事务回填 vector_id 并置 done)
+- 顺序不变式:**done 蕴含 Milvus 已写入**。Milvus 写完、MySQL 提交前崩 → 重跑时该批仍 pending,Milvus 重 upsert 同 pk 覆盖,闭环成立
+- Milvus 集合不存在自动创建(固定名/1024 维/COSINE);`--rebuild` 清空 knowledge_chunks(**DELETE 而非 TRUNCATE——prev/next_chunk_id 自引用外键使 TRUNCATE 失败**)+ drop Milvus 集合后全量重建;注意 --rebuild 连挖矿入库的 QA 一并清掉(staging 默认保留,重跑挖矿可恢复)
 - 挖矿入库复用 Phase B;`qa_extraction_staging` 建库完成后可 `--clean` 清空,默认保留
 
 ## 6. 挖矿管道(已定稿)
@@ -111,7 +112,7 @@ evals/
 1. messages 按 conversation_id 分组、时间序拼对话文本(role user/assistant)
 2. 每批约 `mine_batch_sessions` 个会话独立调一次 LLM(temperature=0),prompt 输出 JSON 数组 `[{question, answer}]`,只抽有知识价值的问答
 3. 写 staging(extracted,batch_no 按批生成,source_ref 记会话 id)
-4. 全部 extracted 拉平:归一化(strip + 空白折叠)后①暂存内互去重 ②对 knowledge_chunks 已入库问答对去重 → kept / discarded
+4. 全部 extracted 拉平:归一化(strip + 空白折叠)后①暂存内互去重 ②对 knowledge_chunks **全部已存行**(含文档 chunk,不只 mined_qa)去重——匹配目标为已存行的 questions 字段按换行拆分后的每条问法 → kept / discarded
 5. kept 入 knowledge_chunks(category=`对话挖掘`,content_type=`mined_qa`)→ Phase B
 6. 抽取 prompt(TDD 例外):按工作要求以标注样例评估替代单测——样例对话含应抽/不应抽干扰项,比对抽取结果
 
@@ -121,7 +122,7 @@ evals/
 |---|---|---|
 | 单测 | chunker 四规则(结构感知/递归/重叠句界/表格表头)各一组用例;拼向量文本、归一化去重纯函数 | 无 |
 | 集成 | 双写状态机(pending→done、vector_id 回填)、Phase A 不重复、Phase B 中断重跑捡起(embed 批次调小,第一批后人为抛异常,重跑断言全 done 且 Milvus 无重复)、staging 去重入库、Milvus 建集合/插/查/回查 | 真 MySQL + 真 Milvus(compose),连不上自动 skip,沿用 ch02 integration marker 风格 |
-| 评估 | `run_retrieval_eval.py`:≥10 条标注问法(含「邮费是多少」及换说法变体),断言召回目标块;`run_extraction_eval.py`:抽取标注比对;**ch02 `run_tool_eval.py`「邮费」case 预期从 0 行翻正为 ≥1 行** | 真 SiliconFlow + 全链路 |
+| 评估 | `run_retrieval_eval.py`:≥10 条标注问法(含「邮费是多少」及换说法变体),断言召回目标块;`run_extraction_eval.py`:抽取标注比对;**ch02 `run_tool_eval.py`「邮费」case 预期从 0 行翻正为 ≥1 行;前置:compose 起库 + `build_knowledge` 已跑完——query_faq 不再读 faq 表,该前置对全部依赖 faq 行数的 case(含「退货政策是什么」)生效,知识库为空时必然翻红** | 真 SiliconFlow + 全链路 |
 
 手动验收:compose 起 MySQL+Milvus → 建库 → 挖矿(先灌 seed 对话)→ curl/聊天页问「邮费是多少」验证回答引用运费政策;kill 建库进程再重跑验证补齐。runbook 进 README ch03 段。
 
@@ -129,6 +130,8 @@ evals/
 
 - **Milvus Lite 不支持 Windows**:官方文档确认,已否决内嵌方案,走 compose standalone(用户确认)
 - **SiliconFlow API 可用性**:query_faq 在线路径新增外网依赖;失败由 ToolRegistry 现有「永不抛出」兜成错误 JSON,模型向用户致歉——不新增兜底机制
+- **在线检索无相似度阈值**:Top-K 直出不过滤低分——阈值过滤属重排范畴,本章不做。空结果两条路径要分清:Milvus/ embed **异常**走 ToolRegistry 既有兜底(错误 JSON,模型致歉),query_faq 内部不 try/except 吞异常;`{"results": [], "hint": ...}` 分支只在**零召回**(集合为空/回查不到行,非异常)时触发
+- **SiliconFlow bge-m3 已知偶发空/非法向量**(第三方集成报告,HTTP 200 但向量无效):embed 路径对返回向量做维度=1024/非空校验;坏向量的处置不是客户端重试(HTTP 重试管不到 200 响应的内容),而是**当批中止 → Phase B 整体失败 → 重跑从 pending 捡起**(§5 幂等闭环兜底)
 - **挖矿与文档语义重复**:精确归一化去重不拦语义重复(如挖出「运费谁出」vs 文档「邮费政策」),已声明本章接受;seed 对话刻意覆盖文档没有的主题,演示挖矿增量价值
 - **演示数据**:三份样例知识文档与 seed 历史对话由实现者撰写,运费政策是验收 1 的靶子;ch02 faq 表不迁移,query_faq 不再读 faq 表(faq 仓退居原始录入,与 ch02 预留注释一致)
 
