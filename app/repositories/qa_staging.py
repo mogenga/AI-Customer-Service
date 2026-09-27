@@ -14,6 +14,11 @@ class QaStagingRepo:
 
     async def insert_extracted(self, batch_no: str, source_ref: str, pairs: list[tuple[str, str]]) -> int:
         """一批问答对入暂存(extracted);返回写入条数。"""
+        if not pairs:  # 空输入早返回,与 insert_chunks 一致
+            return 0
+        if not isinstance(pairs[0], tuple):
+            # 项目无静态检查器,type hint 防不住 dict 裸解包成键名(add_all 会静默写成 question="question"),入口即拒。
+            raise TypeError(f"pairs 须为 (question, answer) 元组列表,收到 {type(pairs[0]).__name__};调用方先转 [(p['question'], p['answer']) for p in pairs]")
         self.session.add_all([
             QaStagingORM(batch_no=batch_no, source_ref=source_ref, question=q, answer=a)
             for q, a in pairs

@@ -30,10 +30,21 @@ async def test_insert_fetch_mark_flow(session_factory):
         assert len(kept) == 1 and "积分" in kept[0].question
 
 
+async def test_insert_extracted_rejects_dict_pairs(session_factory):
+    async with session_factory() as s:
+        repo = QaStagingRepo(s)
+        with pytest.raises(TypeError, match="元组列表"):
+            await repo.insert_extracted("b3", "c1", [{"question": "q", "answer": "a"}])
+        # 卫语句在 add_all 之前 raise,零写入(dict 裸解包会静默写成 question="question")
+        assert await repo.fetch_extracted() == []
+
+
 async def test_clear(session_factory):
     async with session_factory() as s:
         repo = QaStagingRepo(s)
-        await repo.insert_extracted("b2", "c1", [("q", "a")])
+        await repo.insert_extracted("b2", "c1", [("q1", "a1"), ("q2", "a2")])
+        rows = await repo.fetch_extracted()
+        await repo.mark([rows[0].id], "kept")
         await repo.clear()
         assert await repo.fetch_by_status("kept") == []
         assert await repo.fetch_extracted() == []
