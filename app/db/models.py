@@ -63,20 +63,20 @@ class KnowledgeChunkORM(Base):
     __tablename__ = "knowledge_chunks"
 
     id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
-    category: Mapped[str] = mapped_column(String(255))
+    category: Mapped[str] = mapped_column(String(255), index=True)
     questions: Mapped[str] = mapped_column(Text)
     answer: Mapped[str] = mapped_column(Text)
     section_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     content_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     is_key_clause: Mapped[int] = mapped_column(TINYINT(1), nullable=False, default=0)
     prev_chunk_id: Mapped[int | None] = mapped_column(
-        BIGINT(unsigned=True), ForeignKey("knowledge_chunks.id"), nullable=True
+        BIGINT(unsigned=True), ForeignKey("knowledge_chunks.id", ondelete="SET NULL"), nullable=True
     )
     next_chunk_id: Mapped[int | None] = mapped_column(
-        BIGINT(unsigned=True), ForeignKey("knowledge_chunks.id"), nullable=True
+        BIGINT(unsigned=True), ForeignKey("knowledge_chunks.id", ondelete="SET NULL"), nullable=True
     )
     vector_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    vectorize_status: Mapped[str] = mapped_column(ENUM("pending", "done"), default="pending")
+    vectorize_status: Mapped[str] = mapped_column(ENUM("pending", "done"), default="pending", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 
@@ -89,5 +89,5 @@ class QaStagingORM(Base):
     source_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
     question: Mapped[str] = mapped_column(Text)
     answer: Mapped[str] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(ENUM("extracted", "kept", "discarded"), default="extracted")
+    status: Mapped[str] = mapped_column(ENUM("extracted", "kept", "discarded"), default="extracted", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

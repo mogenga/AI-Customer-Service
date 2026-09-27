@@ -5,13 +5,14 @@
 其余字段(section_path/content_type/is_key_clause/前后指针)只存不进向量。
 """
 import re
+import unicodedata
 
 __all__ = [
     "build_vector_text", "is_key_clause", "normalize_text", "split_questions",
 ]
 
 # 硬性条款词表 + 时限句式(spec §4.5:规则打标,不做 LLM 判定)
-_KEY_CLAUSE_WORDS = ("不予", "不接受", "禁止", "必须", "仅", "无法办理")
+_KEY_CLAUSE_WORDS = ("不予", "不接受", "禁止", "必须", "仅", "不支持", "无法办理")
 _KEY_CLAUSE_RE = re.compile(r"\d+\s*天[内外]")
 
 
@@ -21,7 +22,8 @@ def build_vector_text(category: str, questions: str, answer: str) -> str:
 
 
 def normalize_text(text: str) -> str:
-    """去重比对用的归一化:去首尾、连续空白折叠成单个空格、转小写。"""
+    """去重比对用的归一化:NFKC 折叠全半角、去首尾、连续空白折叠成单个空格、转小写。"""
+    text = unicodedata.normalize("NFKC", text)
     return re.sub(r"\s+", " ", text.strip()).lower()
 
 
