@@ -38,6 +38,7 @@ async def run_phase_b_quiet(deps: VectorizeDeps) -> int:
 async def phase_a(session_factory, data_dir: Path) -> int:
     """解析全部文档入库,返回新插入条数;重复三元组跳过(spec §5 Phase A 幂等)。
 
+    编辑 .md 后未 --rebuild 的重跑:变更块旧新共存、链断裂,编辑文档后应走 --rebuild。
     已知极小窗口(T5 评审预警,接受):insert_chunks 已提交、link_neighbors 失败的话,
     重跑时这批 chunk 会被三元组查重跳过而永远失链;--rebuild 可恢复。演示级规模接受。
     """
@@ -85,6 +86,9 @@ async def main(data_dir: Path | None = None, rebuild: bool = False, deps_for_tes
     否则测试会把 8 维 fake 向量推进 1024 维生产集合、--rebuild 会误 drop 生产集合(评审修复)。"""
     settings = get_settings()
     data_dir = data_dir or Path("data/knowledge")
+    # 快失败卫语句:必须在 rebuild 清库之前——--data-dir 手滑时防「清空两库后零重建还 exit 0」
+    if not data_dir.exists() or not any(data_dir.glob("*.md")):
+        raise FileNotFoundError(f"知识目录不可用或缺 .md 文件: {data_dir.resolve()}")
     if deps_for_test is not None:
         session_factory, store = deps_for_test.session_factory, deps_for_test.store
         engine = None
@@ -106,9 +110,10 @@ async def main(data_dir: Path | None = None, rebuild: bool = False, deps_for_tes
             n_vec = await run_phase_b_quiet(deps_for_test)
         else:
             n_vec = await phase_b(session_factory, store)
-        print(f"[done] 新入库 {n} 块, 本次向量化 {n_vec} 块")
+        print(f"[done] 集合 {store.collection} 嵌入 {settings.embed_model}: 新入库 {n} 块, 本次向量化 {n_vec} 块")
     finally:
         if engine is not None:
+            await store.client.close()   # 仅生产分支:注入分支的 client 归测试 fixture 管
             await engine.dispose()
 
 

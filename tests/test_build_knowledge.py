@@ -3,7 +3,9 @@
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
 
+from app.db.models import KnowledgeChunkORM
 from app.jobs import build_knowledge
 from app.jobs.vectorize import VectorizeDeps
 from app.knowledge.milvus_store import KnowledgeVectorStore
@@ -60,11 +62,37 @@ async def test_rebuild_clears_and_rebuilds(session_factory, milvus_client):
                                    session_factory=session_factory, store=store,
                                    embedder=FakeEmbedder(), dim=8, batch_size=4))
     count_before = await store.count()
+    async with session_factory() as s:
+        # 评审指令原提 repo.pending_batch,但 main() 跑完后全表 done、pending_batch 必返 [],
+        # 故直接 select 全量 id(评审笔误,语义不变:比对 DELETE 前后的主键集合)
+        ids_before = list((await s.execute(select(KnowledgeChunkORM.id))).scalars().all())
     await build_knowledge.main(data_dir=DATA, rebuild=True,
                                deps_for_test=VectorizeDeps(
                                    session_factory=session_factory, store=store,
                                    embedder=FakeEmbedder(), dim=8, batch_size=4))
+    async with session_factory() as s:
+        ids_after = list((await s.execute(select(KnowledgeChunkORM.id))).scalars().all())
+    # DELETE 非 TRUNCATE:AUTO_INCREMENT 续号,重建后主键全新(这正是仓选 DELETE 的原因,断言稳定)
+    assert set(ids_after) != set(ids_before)
+    assert len(ids_after) == len(ids_before)
     assert await store.count() == count_before                       # 清了重建,数量一致
+
+
+async def test_rebuild_fail_fast_on_missing_data_dir(session_factory, milvus_client):
+    """评审 Important#1 钉子:--rebuild --data-dir <typo> 必须在清库之前炸,两库分毫不动。"""
+    client, collection = milvus_client
+    store = KnowledgeVectorStore(client, collection, dim=8)
+    await build_knowledge.main(data_dir=DATA, rebuild=False,
+                               deps_for_test=VectorizeDeps(
+                                   session_factory=session_factory, store=store,
+                                   embedder=FakeEmbedder(), dim=8, batch_size=4))
+    count_before = await store.count()
+    with pytest.raises(FileNotFoundError, match="知识目录"):
+        await build_knowledge.main(data_dir=Path("definitely/not/here"), rebuild=True,
+                                   deps_for_test=VectorizeDeps(
+                                       session_factory=session_factory, store=store,
+                                       embedder=FakeEmbedder(), dim=8, batch_size=4))
+    assert await store.count() == count_before   # count() 还能查且值不变 ⇒ 集合没被 drop、表没被清
 
 
 async def test_resume_after_upsert_failure_no_duplicates(session_factory, milvus_client):
@@ -73,7 +101,6 @@ async def test_resume_after_upsert_failure_no_duplicates(session_factory, milvus
     client, collection = milvus_client
     # 先正常入库 pending
     async with session_factory() as s:
-        from app.db.models import KnowledgeChunkORM
         rows = [KnowledgeChunkORM(category="退货政策", questions=f"问{i}", answer=f"答{i}。",
                                   section_path="退货政策", content_type="policy", is_key_clause=0)
                 for i in range(3)]
