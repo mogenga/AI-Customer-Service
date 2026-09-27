@@ -74,7 +74,10 @@ async def milvus_client():
 
     client = AsyncMilvusClient("http://127.0.0.1:19530")
     collection = f"t_{uuid.uuid4().hex[:12]}"
-    yield client, collection
-    if await client.has_collection(collection):
-        await client.drop_collection(collection)
-    await client.close()
+    try:
+        yield client, collection
+    finally:
+        # try/finally:测试体炸也照样 drop+close,连接与集合不留尸
+        if await client.has_collection(collection):
+            await client.drop_collection(collection)
+        await client.close()

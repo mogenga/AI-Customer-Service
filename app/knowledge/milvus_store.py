@@ -20,7 +20,8 @@ class KnowledgeVectorStore:
             # 快速路径: pk "id" + FLOAT_VECTOR "vector",COSINE,显式 id(非 auto_id)
             # consistency_level=Strong:默认 Bounded 下写入后立刻 query/search 读不到
             # 数据(实测空结果),本仓量级小,强一致换确定性读己之写(测试与 Phase B
-            # 断言、T13 rebuild 后紧接检索都依赖这一点)。
+            # 断言、T13 rebuild 后紧接检索都依赖这一点)。在线代价:T13 每次 search_ids
+            # 都付 Strong 确定性溢价,本仓量级可接受。
             await self.client.create_collection(
                 self.collection,
                 dimension=self.dim,
@@ -33,6 +34,9 @@ class KnowledgeVectorStore:
             )
 
     async def upsert(self, ids: list[int], vectors: list[list[float]]) -> None:
+        if len(ids) != len(vectors):
+            # zip 对不齐的列表会静默截断漏写:配 T9 backfill 即「done 但检索不到」的静默损坏,必须显式炸
+            raise ValueError(f"ids/vectors 长度不齐: {len(ids)} != {len(vectors)}")
         if not ids:
             return
         await self.client.upsert(self.collection, data=[

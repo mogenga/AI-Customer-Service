@@ -39,8 +39,13 @@ async def test_upsert_overwrites_same_pk(store):
 async def test_search_returns_ranked_ids(store):
     await store.upsert([1, 2, 3], [vec(0.1), vec(0.9), vec(0.5)])
     hits = await store.search_ids(vec(0.9), top_k=2)
-    assert hits[0] == 2                      # 最相似排前
-    assert len(hits) == 2
+    assert hits == [2, 3]                    # 相似度 1.0/0.78/0.22 确定,完整钉保序
+
+
+async def test_upsert_mismatched_lengths_raise(store):
+    with pytest.raises(ValueError):
+        await store.upsert([1, 2], [vec(0.1)])   # 长度不齐:zip 静默截断的前置炸点
+    assert await store.count() == 0              # raise 先于任何写入
 
 
 async def test_search_empty_collection(store):
