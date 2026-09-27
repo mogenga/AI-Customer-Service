@@ -8,7 +8,7 @@ from app.knowledge.texts import is_key_clause
 
 __all__ = ["Chunk", "chunk_document", "extract_blocks", "split_table", "split_with_overlap"]
 
-_SENTENCE_ENDS = "。!?;!?;"
+_SENTENCE_ENDS = "。！？；!?;"  # 中文全角四 + 半角三(spec §4 句读集;两类并存防「归一化丢失」复发)
 
 
 @dataclass

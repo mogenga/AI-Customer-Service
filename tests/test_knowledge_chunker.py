@@ -65,6 +65,24 @@ def test_split_short_text_no_overlap():
     assert out == ["短文本不用切。"]
 
 
+def test_split_respects_fullwidth_sentence_ends():
+    # 全角 ！？； 必须是切分点:若句读集丢失全角,9 字/句退化成 36 字/长句(仅 。 可切),
+    # 块内会出现「句读+下句首字」的跨句直连——该形态在有全角时不可能(块内句读后只跟换行合并符)
+    text = "第一句用全角叹号！第二句用全角问号？第三句用全角分号；第四句正常收尾。" * 4
+    pieces = split_with_overlap(text, max_chars=40, overlap_chars=10)
+    assert len(pieces) > 1
+    for p in pieces:
+        assert len(p) <= 40 + 10                   # 允许 max+overlap 上溢
+    assert all(
+        "！第二句" not in p and "？第三句" not in p and "；第四句" not in p
+        for p in pieces
+    )
+    # 9/9/9/8 字四句在 40 字上限下合一块:块 = 整句以换行合并符相连(丢失全角时块内无换行、整段直连)
+    assert pieces[0] == (
+        "第一句用全角叹号！\n第二句用全角问号？\n第三句用全角分号；\n第四句正常收尾。"
+    )
+
+
 def test_extract_blocks_separates_table():
     body = "引导句归文本块。\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n"
     blocks = extract_blocks(body)
