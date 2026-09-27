@@ -25,3 +25,18 @@ async def session_factory():
     factory = create_session_factory(engine)
     yield factory
     await engine.dispose()
+
+
+@pytest.fixture
+async def clean_knowledge_tables(session_factory):
+    """ch03 集成测试表隔离:每测试前清空两表(persistent DB 共享,防跨文件字母序污染)。
+
+    注意:跑过 ch03 集成测试后知识表会被清空/只剩测试残留,演示验收前需重跑 build_knowledge。
+    """
+    from sqlalchemy import text
+
+    async with session_factory() as s:
+        await s.execute(text("DELETE FROM qa_extraction_staging"))
+        await s.execute(text("DELETE FROM knowledge_chunks"))
+        await s.commit()
+    yield
