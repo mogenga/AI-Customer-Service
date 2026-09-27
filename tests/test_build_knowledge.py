@@ -26,8 +26,8 @@ async def test_phase_a_parses_and_links(session_factory):
         n = await build_knowledge.phase_a(session_factory, data_dir=DATA)
         assert n > 0
         rows = await repo.pending_batch(limit=1000)
-        # 计划原稿靶子「邮费政策」在样例数据里不存在(FAQ 节标题实为「邮费是多少?」),按真实数据钉靶
-        assert any("邮费是多少?" == r.questions for r in rows)      # 验收 1 靶子在库
+        assert any("邮费政策" == r.questions for r in rows)          # 验收 1 靶子在库(退货政策.md 邮费政策节,3 块)
+        assert any("邮费是多少?" == r.questions for r in rows)       # FAQ 侧靶子同钉(商品FAQ.md)
         assert any(r.content_type == "faq" for r in rows)
         linked = [r for r in rows if r.prev_chunk_id or r.next_chunk_id]
         assert linked, "同文档多块应串链"

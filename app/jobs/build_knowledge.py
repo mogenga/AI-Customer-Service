@@ -19,7 +19,7 @@ from app.jobs.vectorize import VectorizeDeps, run_phase_b
 from app.knowledge.chunker import chunk_document
 from app.knowledge.embeddings import get_embedder
 from app.knowledge.milvus_store import KnowledgeVectorStore
-from app.knowledge.texts import is_key_clause, normalize_text
+from app.knowledge.texts import normalize_text
 from app.repositories.knowledge_chunks import KnowledgeChunkRepo
 
 # 文件名(去扩展名)→ content_type;未列出的默认 policy
