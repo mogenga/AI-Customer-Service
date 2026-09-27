@@ -4,7 +4,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import KnowledgeChunkORM
-from app.knowledge.texts import normalize_text
+from app.knowledge.texts import normalize_text, split_questions
 
 __all__ = ["KnowledgeChunkRepo"]
 
@@ -18,7 +18,7 @@ class KnowledgeChunkRepo:
         if not rows:
             return []
         self.session.add_all(rows)
-        await self.session.flush()          # 拿 id,事务提交权留给调用方
+        await self.session.flush()          # 拿 id 后本仓提交(仓方法自带提交,与 messages/tickets 同约定;跨 session 捞 pending 依赖已提交数据)
         await self.session.commit()
         return [r.id for r in rows]
 
@@ -62,7 +62,6 @@ class KnowledgeChunkRepo:
     async def load_all_questions_lines(self) -> set[str]:
         """全部已存行的 questions 按行拆分的归一化问法集合(挖矿去重匹配目标,spec §6.4)。"""
         result = await self.session.execute(select(KnowledgeChunkORM.questions))
-        from app.knowledge.texts import split_questions
         return {
             normalize_text(q) for (questions,) in result.all() for q in split_questions(questions)
         }

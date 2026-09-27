@@ -41,7 +41,7 @@ async def test_triple_dedupe(session_factory):
         assert key in triples
 
 
-async def test_backfill_done_transactional(session_factory):
+async def test_backfill_done_sets_done_and_drops_from_pending(session_factory):
     async with session_factory() as s:
         repo = KnowledgeChunkRepo(s)
         ids = await repo.insert_chunks([row(), row(answer="第二条。")])
@@ -49,6 +49,16 @@ async def test_backfill_done_transactional(session_factory):
         got = await repo.get_by_ids(ids)
         assert all(g.vectorize_status == "done" and g.vector_id == str(g.id) for g in got)
         assert await repo.pending_batch(limit=10) == []      # done 不再被捞起
+
+
+async def test_backfill_only_pending_to_done(session_factory):
+    """卫语句钉子:二次回填异值须是 no-op——只允许 pending→done 单向迁移,防重跑覆写。"""
+    async with session_factory() as s:
+        repo = KnowledgeChunkRepo(s)
+        (chunk_id,) = await repo.insert_chunks([row()])
+        await repo.backfill_done([(chunk_id, "x")])
+        await repo.backfill_done([(chunk_id, "y")])
+        assert (await repo.get_by_ids([chunk_id]))[0].vector_id == "x"
 
 
 async def test_get_by_ids_preserves_given_order_and_missing_filtered(session_factory):
@@ -77,3 +87,4 @@ async def test_delete_all_for_rebuild(session_factory):
         await repo.link_neighbors(ids)
         await repo.delete_all()
         assert await repo.pending_batch(limit=10) == []
+        assert await repo.load_all_triples() == set()        # 无视状态全删,done/pending 一并清
