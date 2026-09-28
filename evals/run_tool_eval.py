@@ -24,7 +24,9 @@ from app.tools import build_tools
 CASES = [
     {"q": "订单 1001 的物流到哪了", "expect_tool": "query_logistics"},
     {"q": "退货政策是什么", "expect_tool": "query_faq", "expect_faq_rows_min": 1},
-    {"q": "邮费是多少", "expect_tool": "query_faq", "expect_faq_rows": 0},  # 漏召回,预期
+    # ch03 翻正:向量检索后「邮费」换说法也能召回(ch02 时此处 0 行漏召回)
+    # 前置:build_knowledge 已跑完;知识库为空时本 case 必然翻红(query_faq 不再读 faq 表)
+    {"q": "邮费是多少", "expect_tool": "query_faq", "expect_faq_rows_min": 1},
 ]
 
 
