@@ -1,5 +1,5 @@
 # app/repositories/faqs.py
-"""faq 表:关键词检索。ch03 起检索改走向量库,本仓届时退居原始录入。"""
+"""faq 表:关键词检索。ch03 起在线检索改走向量库;本仓不再被工具引用,保留作 ch02 历史与 LIKE 转义回归测试载体。"""
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 

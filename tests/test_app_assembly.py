@@ -9,6 +9,7 @@ import socket
 import pytest
 from sqlalchemy.exc import DBAPIError
 
+import app.tools
 from app.core.config import Settings
 from app.main import create_app
 from app.services.session_store import InMemorySessionStore
@@ -53,9 +54,17 @@ async def test_default_assembly_owns_db():
     assert isinstance(app.state.store, MysqlSessionStore)
 
 
-def test_build_tools_names_match_prompt():
+def test_build_tools_names_match_prompt(monkeypatch):
     # prompt 宣告的工具名 ↔ build_tools 实际装配一致:一边加了工具另一边没跟上就红
     # (构造期不触库,session_factory 仅进闭包,传占位对象即可)
+    # T13 起 build_tools 调 get_settings():patch app.tools 命名空间里 import 进来的那个名字
+    # (而非 app.core.config.get_settings 本体),单测在无 .env 环境也能收集运行(_base_kwargs 封闭模式)
+    monkeypatch.setattr(app.tools, "get_settings", lambda: Settings(
+        _env_file=None,
+        llm_base_url="https://api.deepseek.com",
+        llm_api_key="sk-test",
+        llm_model="deepseek-chat",
+    ))
     from app.tools import build_tools
     from tests.test_prompts import TOOL_NAMES
 

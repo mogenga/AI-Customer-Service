@@ -47,6 +47,8 @@ def make_query_faq(
         Args:
           keyword: 用户问题原话或核心语义,不限字数,如「邮费是多少」「退货要满足什么条件」
         """
+        if not keyword.strip():   # 空/纯空白词直接未命中,别把空串发给 embed API(对齐 ch02 search_like 空词返 [])
+            return json.dumps({"results": [], "hint": _HINT}, ensure_ascii=False)
         embedder_, store_ = _real_deps()
         vector = await embed_query(embedder_, keyword, settings.embed_dim)
         ids = await store_.search_ids(vector, settings.faq_top_k)

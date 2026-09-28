@@ -46,4 +46,5 @@ async def test_query_faq_end_to_end(session_factory, milvus_client):
 
     tool = make_query_faq(session_factory, settings, embedder=QueryAwareEmbedder(), store=store)
     out = json.loads(await tool.ainvoke({"keyword": "邮费多少钱"}))
+    assert len(out["results"]) == 2   # top_k=3 内 2 个 Milvus 命中都该在 MySQL 物化,缺行滤掉不打折
     assert out["results"] and out["results"][0]["answer"].startswith("满99包邮")
