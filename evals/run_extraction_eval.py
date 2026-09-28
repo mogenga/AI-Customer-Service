@@ -28,7 +28,7 @@ MUST_KEYWORDS = [
     {"question_contains": "支付失败", "answer_contains_any": ["限额", "支付方式", "余额"]},
     {"question_contains": "地址", "answer_contains_any": ["发货前", "修改"]},
 ]
-MUST_NOT_TOPICS = ["便宜", "折扣", "讲价", "优惠"]        # 闲聊/议价类不抽(「便宜」补规范同义词,对冲问法归一化逃逸)
+MUST_NOT_TOPICS = ["便宜", "折扣", "讲价", "优惠", "订单号"]        # 闲聊/议价类与个性化查询不抽(「便宜」补规范同义词,对冲问法归一化逃逸)
 
 
 async def main() -> int:
