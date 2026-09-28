@@ -20,8 +20,8 @@ async def _isolation(clean_knowledge_tables):
 
 async def seed_conversations(session_factory):
     async with session_factory() as s:
-        c1 = ConversationORM(user_id="seed-u1")
-        c2 = ConversationORM(user_id="seed-u2")
+        c1 = ConversationORM(user_id="it-u1")   # it- 前缀避开 seed 作业的 seed-% 命名空间(防 seed 运行误吞测试残骸)
+        c2 = ConversationORM(user_id="it-u2")
         s.add_all([c1, c2])
         await s.flush()
         s.add_all([

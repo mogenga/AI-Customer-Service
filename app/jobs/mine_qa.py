@@ -5,9 +5,12 @@
 → kept 入 knowledge_chunks(pending,category=对话挖掘,content_type=mined_qa)→ Phase B。
 去重两层:暂存内部互去重 + 对全部已存行 questions 逐行匹配;归一化精确比对,不做语义去重。
 常驻调度交给外部 cron/任务计划程序;--loop N 为进程内简化循环。
+恢复语义:重跑为全量重抽;暂存去重保证正确性(idempotent),不省 LLM 成本;
+temperature=0 下重抽问法漂移会以新行保留(spec §8 已接受)。
 """
 import argparse
 import asyncio
+import json
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -40,18 +43,23 @@ async def mine_once(session_factory, store: KnowledgeVectorStore, batch_sessions
     llm = get_chat_model(settings, temperature=0)
     async with session_factory() as s:
         convs = await load_conversations(s)
-    stats = {"conversations": len(convs), "extracted": 0, "kept": 0, "discarded": 0}
+    stats = {"conversations": len(convs), "extracted": 0, "kept": 0, "discarded": 0,
+             "inserted": 0, "vectorized": 0}
 
     for i in range(0, len(convs), batch_sessions):
         batch = convs[i : i + batch_sessions]
         batch_no = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + uuid.uuid4().hex[:6]
         transcripts = "\n\n".join(f"【会话{c['conversation_id']}】\n{c['transcript']}" for c in batch)
         pairs = await extract_qa_pairs(llm, transcripts)
+        ref = ",".join(str(c["conversation_id"]) for c in batch)
+        if len(ref) > 250:
+            # source_ref 列 VARCHAR(255):无界 join 在调大 batch_sessions 后必炸,且死在 LLM 花费之后;截断保护
+            ref = ref[:250] + "..."
         async with session_factory() as s:
             # extract_qa_pairs 返回 [{"question","answer"}] 字典列表;仓虽已带 TypeError 防御,
             # 转元组仍是契约要求(T6-fix 后传 dict 会 raise 而非静默,但别靠防御写代码)
             await QaStagingRepo(s).insert_extracted(
-                batch_no, ",".join(str(c["conversation_id"]) for c in batch),
+                batch_no, ref,
                 [(p["question"], p["answer"]) for p in pairs],
             )
         stats["extracted"] += len(pairs)
@@ -109,7 +117,7 @@ async def main(loop_minutes: int | None = None, clean: bool = False) -> None:
         await store.ensure_collection()
         while True:
             stats = await mine_once(session_factory, store, settings.mine_batch_sessions)
-            print(f"[done] {stats}")
+            print("[done] " + json.dumps(stats, ensure_ascii=False))
             if clean:
                 async with session_factory() as s:
                     await QaStagingRepo(s).clear()
@@ -126,6 +134,9 @@ def cli() -> None:
     parser.add_argument("--loop", type=int, default=None, metavar="N", help="循环间隔分钟数(缺省跑一轮退出)")
     parser.add_argument("--clean", action="store_true", help="完成后清空暂存表")
     args = parser.parse_args()
+    if args.loop is not None and args.loop < 1:
+        # --loop 0/负数会让 sleep 退化为 0 → 紧循环刷 API,入口即拒
+        parser.error("--loop 须 >= 1(分钟)")
     try:
         asyncio.run(main(loop_minutes=args.loop, clean=args.clean))
     except Exception as exc:
