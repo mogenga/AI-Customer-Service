@@ -71,3 +71,21 @@ class MessageRepo:
             .order_by(MessageORM.id.asc())
         )
         return rows_to_messages(result.scalars().all())
+
+    async def load_mining_conversations(self, min_user_turns: int = 1) -> list[dict]:
+        """挖矿取数:每个会话的 user/assistant 消息拼 transcript(tool 帧排除)。"""
+        result = await self.session.execute(
+            select(MessageORM).where(MessageORM.role.in_(("user", "assistant"))).order_by(MessageORM.id.asc())
+        )
+        rows = result.scalars().all()
+        by_conv: dict[int, list[MessageORM]] = {}
+        for r in rows:
+            by_conv.setdefault(r.conversation_id, []).append(r)
+        out = []
+        for cid, msgs in by_conv.items():
+            user_turns = sum(1 for m in msgs if m.role == "user")
+            if user_turns < min_user_turns:
+                continue
+            transcript = "\n".join(f"{'用户' if m.role == 'user' else '客服'}:{m.content or ''}" for m in msgs)
+            out.append({"conversation_id": cid, "transcript": transcript, "user_turns": user_turns})
+        return out
