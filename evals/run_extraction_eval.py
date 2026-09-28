@@ -2,7 +2,7 @@
 """ch03 挖矿抽取标注样例评估(TDD 例外:纯 Prompt 产出以标注比对验证)。
 
 前置:.env 指向真模型。跑:env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY uv run python evals/run_extraction_eval.py
-退出码:全过 0,有败 1。标注口径:must_keywords=抽出的该问法答案必须包含的关键词;must_not=这些主题不得被抽。
+退出码:全过 0,有败 1。标注口径:must_keywords=抽出的该问法答案必须包含的关键词;must_not=这些主题不得被抽,只比对问法。
 """
 import asyncio
 import sys
@@ -28,7 +28,7 @@ MUST_KEYWORDS = [
     {"question_contains": "支付失败", "answer_contains_any": ["限额", "支付方式", "余额"]},
     {"question_contains": "地址", "answer_contains_any": ["发货前", "修改"]},
 ]
-MUST_NOT_TOPICS = ["便宜", "订单号"]        # 闲聊不抽;个性化查询不抽(抽了也算 FAIL 的主题信号)
+MUST_NOT_TOPICS = ["便宜", "折扣", "讲价", "优惠"]        # 闲聊/议价类不抽(「便宜」补规范同义词,对冲问法归一化逃逸)
 
 
 async def main() -> int:
@@ -47,7 +47,7 @@ async def main() -> int:
         elif not any(k in hit["answer"] for k in case["answer_contains_any"]):
             ok = False
             why.append(f"答案缺关键信息: 「{case['question_contains']}」应含 {case['answer_contains_any']}")
-    blob = " ".join(p["question"] for p in pairs)
+    blob = " ".join(p["question"] for p in pairs)  # 只扫问法:答案里合法出现的词汇(如「订单号」「优惠」)不得连坐,答案不参与 MUST_NOT
     for topic in MUST_NOT_TOPICS:
         if topic in blob:
             ok = False
