@@ -101,3 +101,93 @@ Git Bash 自带的 curl(mingw64)会对内联中文 body 做 argv 编码转换,�
 
 另外:本机若设置了 `http_proxy` / `https_proxy`(哪怕代理已失效),curl 访问 localhost:8000 也会走代理而挂起。
 执行前先 `unset http_proxy https_proxy`(或给每条 curl 加 `--noproxy '*'`)。
+
+---
+
+# ch03 RAG 知识库(向量语义检索)
+
+> ch03 把 `query_faq` 的内部实现从 ch02 的关键词查表升级为向量语义检索:知识文档结构感知切分,
+> MySQL `knowledge_chunks` 当原文权威源、Milvus 集合 `knowledge` 存向量;历史对话 LLM 挖 QA 对沉淀入库。
+> **工具入参出参契约不变**;ch02 验收里「邮费是多少」0 命中漏召回在本章翻正。
+
+## ⚠️ 先读:集成测试会清空知识库
+
+跑 ch03 集成测试会清空共享知识表(`tests/conftest.py` 的 `clean_knowledge_tables` fixture,测前 DELETE 两表)
+——**这是共享 MySQL 测试设计的代价。任何演示/验收/评估前,先重建知识库恢复演示态:**
+
+```bash
+uv run python -m app.jobs.build_knowledge --rebuild
+```
+
+## 启动与建库
+
+```bash
+cp .env.example .env   # ch02 三件套之外必须补 EMBED_API_KEY(https://cloud.siliconflow.cn 注册,bge-m3 免费额度)
+docker compose up -d   # MySQL 8.4 @3307 + Milvus standalone @19530(etcd/minio 是 Milvus 依赖)
+# 首建数据卷:compose 自动执行 sql/ch02.sql + sql/ch03.sql,无需手工建表。
+# 存量卷(ch02 时代建的,initdb 只在首建跑)手工灌一次 ch03 表:
+docker exec -i cs-ch02-mysql mysql -uroot -pcs_root_2026 ai_customer_service < sql/ch03.sql
+
+uv run python -m app.jobs.build_knowledge            # Phase A 文档切块落库(pending)+ Phase B 向量化回填(done)
+uv run python -m app.jobs.build_knowledge --rebuild  # 编辑 .md 后全量重建:DELETE 清表 + drop Milvus 集合
+                                                     # (--rebuild 连挖矿入库的 QA 一并清,重跑 mine_qa 可恢复)
+```
+
+预期 `[done]` 行:样例三份文档(退货政策 5 + 商品FAQ 5 + 售后手册 3)共 **13 块**全量入库并向量化。
+
+## 挖矿演示(对话挖知识)
+
+```bash
+uv run python -m app.jobs.seed_conversations   # 灌 6 段 seed 多轮对话(幂等:先删 seed-* 旧会话再插)
+env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY PYTHONIOENCODING=utf-8 \
+  uv run python -m app.jobs.mine_qa            # 单轮:分批抽 QA → 暂存 → 两层去重 → 入库 pending → 共享 Phase B
+```
+
+输出可 grep:
+- `[mine]` 行:批号(UTC 时间戳-短 uuid,与 `qa_extraction_staging.batch_no` 可关联)+ 本批会话数与抽出对数(产出率);
+- `[done]` 行:JSON stats(`conversations/extracted/kept/discarded/inserted/vectorized`),`ensure_ascii=False` 直接可读。
+
+**首次挖矿 `discarded: 0` 是预期**,不是去重失灵:挖矿问法是 LLM 改写后的独立问句,与库内问法只可能语义相近、
+不会归一化相等,精确去重层对全新库无可丢;去重正确性(暂存内互重 + 对已存行逐行)由集成测试证明。
+`--loop N` 常驻循环(间隔分钟,**N 须 ≥1,传 0 会被 argparse 直接拒绝**——防 sleep 退化 0 变紧循环刷 API);
+`--clean` 单轮跑完后清空暂存表(默认保留,可追溯)。
+
+## 验收(聊天页或 curl)
+
+问「邮费是多少」:SSE 帧序 `meta` → `tool(query_faq) running` → `tool done ok:true` → 多条 `delta` → `done`,
+回答引用邮费政策(普通订单单笔实付满 99 元包邮、未满收 8 元,生鲜满 199 包邮等)。ch02 时代该问法 0 命中
+按一般规则作答,本章翻正为真召回。
+
+```bash
+curl -sN --noproxy '*' -X POST localhost:8000/api/chat -H "Content-Type: application/json" \
+  --data-binary @- <<'EOF'
+{"user_id":"ch03-demo","message":"邮费是多少"}
+EOF
+```
+
+## 测试与评估
+
+```bash
+uv run pytest -q                                  # 全量(含真 MySQL/Milvus 集成;库未起时集成用例自动 skip)
+env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY PYTHONIOENCODING=utf-8 \
+  uv run python evals/run_tool_eval.py            # 3 条真模型工具链;ch03 后「邮费是多少」期望 ≥1 行
+env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY PYTHONIOENCODING=utf-8 \
+  uv run python evals/run_retrieval_eval.py       # 12 条标注问法(含换说法),断言目标块落 top-K
+env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY PYTHONIOENCODING=utf-8 \
+  uv run python evals/run_extraction_eval.py      # 挖矿抽取标注比对(3 抽 / 2 不抽)
+```
+
+三个评估脚本共同前置:compose 起库 + `build_knowledge` 已跑完——检索评估与 tool eval 的 faq case 都吃知识库数据,
+**知识库为空(如刚跑完集成测试)必翻红**;退出码全过 0、有败 1。
+
+## 故障排查
+
+- **出站代理**:本机设了 `http_proxy`(哪怕代理已失效)→ uvicorn/评估脚本出站调模型与嵌入 API 会 502,
+  curl 访问 localhost 也走代理挂起——python 进程用 `env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY` 前缀,
+  curl 加 `--noproxy '*'`。
+- **Windows Git Bash 中文乱码**:python 控制台输出 GBK 乱码时加 `PYTHONIOENCODING=utf-8`,
+  与 env -u 并用:`env -u http_proxy -u https_proxy PYTHONIOENCODING=utf-8 uv run ...`;中文 body 走文件(见上文 Windows 注意)。
+- **SiliconFlow 401**:`EMBED_API_KEY` 未配或过期——`.env` 必填(见 `.env.example` ch03 段),在线部署缺 key 时工具调用才失败(装配期不依赖)。
+- **Milvus 连不上**:gRPC 端口 `19530`,`docker compose ps` 看 `cs-ch03-milvus` 是否 healthy(9091 只在容器内做健康检查,不映射宿主机)。
+- **实现注记(勿改坏)**:Milvus 写入必须 **upsert 不得 insert**——insert 不查重主键会产生重复行,覆盖语义的幂等
+  (Phase B 中断重跑同 pk 重写闭环)依赖 upsert;pymilvus 官方文档核实。
