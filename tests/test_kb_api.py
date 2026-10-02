@@ -1,16 +1,15 @@
 # tests/test_kb_api.py
-"""知识库录入页 /api/kb 路由集成:手工录入(pending)→ 补 Pending 向量化 → 检索自测 → 材料分组。
+"""知识库录入页 /api/kb 路由集成:预览(dry-run+查重)→ 录入(pending)→ 向量化 → 检索(score)。
 
 httpx ASGITransport 同事件循环直挂 router(真 MySQL + 真 Milvus);embed/store 注入 fake 不出网。
+挖矿的 run/seed 要调真 LLM,不在测试射程;staging/stats 只读端点纳入。
 """
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import select as sa_select
 
 from app.api.routes_kb import create_kb_router
 from app.core.config import Settings
-from app.db.models import KnowledgeChunkORM
 from app.knowledge.milvus_store import KnowledgeVectorStore
 
 pytestmark = pytest.mark.integration
@@ -28,7 +27,7 @@ def _stub_settings():
 
 
 class DirectionalEmbedder:
-    """「邮费」与「发票」方向可分,其余单位向;query 与 content 共用此分档保证可命中。"""
+    """「邮费/运费」与「发票」方向可分,其余单位向;query 与 content 共用分档保证可命中。"""
 
     async def aembed_documents(self, texts):
         out = []
@@ -40,6 +39,18 @@ class DirectionalEmbedder:
             else:
                 out.append([0.0, 0.0, 1.0] + [0.0] * 5)
         return out
+
+
+SAMPLE_MD = """# 手工知识
+
+## 邮费政策
+
+满 99 元包邮,未满收 8 元运费。
+
+## 发票说明
+
+下单时备注抬头,支持电子普票。
+"""
 
 
 @pytest.fixture
@@ -56,53 +67,63 @@ async def kb_client(session_factory, milvus_client):
         yield http, store
 
 
-async def test_manual_entry_then_vectorize_then_search(kb_client):
+async def test_preview_flags_and_duplicate_marks(kb_client):
+    http, _ = kb_client
+    body = {"text": SAMPLE_MD, "content_type": "policy"}
+    # 第一次预览:库里没有同指纹,无重复标记
+    r1 = (await http.post("/api/kb/preview", json=body)).json()
+    assert r1["flags"]["total"] == 2 and r1["flags"]["sections"] == 2
+    assert r1["flags"]["duplicates"] == 0
+    assert all(not m["duplicate"] for m in r1["chunks"])
+    # 入库(不向量化,只落指纹)
+    ins = (await http.post("/api/kb/entries", json={**body, "vectorize_after": False})).json()
+    assert ins["inserted"] == 2
+    # 同文再预览:指纹全撞,逐块标「重复」
+    r2 = (await http.post("/api/kb/preview", json=body)).json()
+    assert r2["flags"]["duplicates"] == 2
+    assert all(m["duplicate"] for m in r2["chunks"])
+    # 空正文 422
+    assert (await http.post("/api/kb/preview", json={"text": "  "})).status_code == 422
+
+
+async def test_entry_dedupe_then_vectorize_then_search_with_score(kb_client):
     http, store = kb_client
-    # ① 手工录入 → pending
-    r = await http.post("/api/kb/entries", json={
-        "category": "手工知识", "questions": "邮费是多少?\n运费怎么算?",
-        "answer": "满 99 元包邮,未满收 8 元。", "content_type": "manual",
-    })
-    assert r.status_code == 200 and r.json()["vectorize_status"] == "pending"
-    # ② 检索自测:pending 不在向量库 → 无命中(空 query 拒绝顺带钉)
+    body = {"text": SAMPLE_MD, "content_type": "policy", "vectorize_after": True}
+    r = (await http.post("/api/kb/entries", json=body)).json()
+    assert r["total"] == 2 and r["inserted"] == 2 and r["skipped"] == 0
+    assert r["vectorized"] == 2                      # 顺手向量化
+    # 同文再录:全跳过,不再向量化
+    r2 = (await http.post("/api/kb/entries", json={**body, "vectorize_after": False})).json()
+    assert r2["inserted"] == 0 and r2["skipped"] == 2 and r2["vectorized"] == 0
+    # 检索自测:命中 + score(「发票」方向命中发票块)
+    out = (await http.post("/api/kb/search", json={"query": "发票怎么开", "top_k": 3})).json()
+    assert out["hits"] >= 1
+    hit = next(h for h in out["results"] if "发票" in h["question"])
+    assert 0 < hit["score"] <= 2 and hit["content_type"] == "policy"
+    # 空查询 422
     assert (await http.post("/api/kb/search", json={"query": ""})).status_code == 422
-    r = await http.post("/api/kb/search", json={"query": "邮费是多少"})
-    assert r.status_code == 200 and r.json()["hits"] == 0
-    # ③ 补 Pending 向量化 → done + 回填
-    r = await http.post("/api/kb/vectorize")
-    assert r.status_code == 200 and r.json()["vectorized"] == 1
-    # ④ 检索自测:同问法现在命中,且回显三字段
-    r = await http.post("/api/kb/search", json={"query": "邮费是多少"})
-    body = r.json()
-    assert body["hits"] == 1
-    hit = body["results"][0]
-    assert hit["question"].startswith("邮费是多少") and "99" in hit["answer"]
-    assert hit["vectorize_status"] == "done" and hit["category"] == "手工知识"
 
 
-async def test_materials_grouping_and_chunk_filter(kb_client):
+async def test_stats_and_materials_and_mine_staging(kb_client):
     http, store = kb_client
-    for payload in (
-        {"category": "商品FAQ", "questions": "怎么开发票?", "answer": "备注抬头。", "content_type": "faq",
-         "section_path": "商品FAQ > 退换货"},
-        {"category": "商品FAQ", "questions": "多久发货?", "answer": "48 小时。", "content_type": "faq",
-         "section_path": "商品FAQ > 发货"},
-        {"category": "手工知识", "questions": "会员积分?", "answer": "1 元 1 分。", "content_type": "manual",
-         "section_path": "手工知识"},
-    ):
-        assert (await http.post("/api/kb/entries", json=payload)).status_code == 200
+    await http.post("/api/kb/entries", json={"text": SAMPLE_MD, "content_type": "policy",
+                                             "vectorize_after": True})
+    stats = (await http.get("/api/kb/stats")).json()
+    assert stats["chunks"] == 2 and stats["done"] == 2 and stats["pending"] == 0
+    assert stats["consistent"] is True and stats["milvus_count"] == 2
 
     materials = (await http.get("/api/kb/materials")).json()
-    by_key = {m["key"]: m for m in materials}
-    assert by_key["faq:商品FAQ"]["chunk_count"] == 2
-    assert by_key["manual:手工知识"]["chunk_count"] == 1
-    assert all(m["pending"] == m["chunk_count"] and m["done"] == 0 for m in materials)
+    names = {m["name"]: m for m in materials}
+    assert {"退货政策.md", "商品FAQ.md", "售后手册.md"} <= set(names)
+    for m in materials:
+        assert m["chunk_count"] > 0 and m["chars"] > 0 and m["sections"] > 0
 
-    chunks = (await http.get("/api/kb/chunks", params={"content_type": "faq", "root": "商品FAQ"})).json()
-    assert [c["questions"] for c in chunks] == ["怎么开发票?", "多久发货?"]
+    chunks = (await http.get("/api/kb/material_chunks",
+                             params={"file": "data/knowledge/退货政策.md"})).json()
+    assert chunks and all("answer" in c for c in chunks)
+    assert (await http.get("/api/kb/material_chunks",
+                           params={"file": "data/knowledge/不存在.md"})).status_code == 404
 
-
-async def test_blank_fields_rejected(kb_client):
-    http, _ = kb_client
-    r = await http.post("/api/kb/entries", json={"category": "  ", "questions": "q", "answer": "a"})
-    assert r.status_code == 422
+    assert (await http.get("/api/kb/mine/staging")).json() == []
+    mine = (await http.get("/api/kb/mine/stats")).json()
+    assert mine == {"extracted": 0, "kept": 0, "discarded": 0, "batches": 0}

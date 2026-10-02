@@ -47,6 +47,11 @@ class KnowledgeVectorStore:
         results = await self.client.search(self.collection, data=[vector], limit=top_k)
         return [int(hit["id"]) for hit in results[0]] if results else []
 
+    async def search_with_scores(self, vector: list[float], top_k: int) -> list[tuple[int, float]]:
+        """检索自测用:同 search_ids,额外带回相似度分(COSINE 下越大越相似)。"""
+        results = await self.client.search(self.collection, data=[vector], limit=top_k)
+        return [(int(hit["id"]), float(hit["distance"])) for hit in results[0]] if results else []
+
     async def count(self) -> int:
         rows = await self.client.query(self.collection, filter="id >= 0", output_fields=["id"])
         return len(rows)

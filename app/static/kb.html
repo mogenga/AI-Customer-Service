@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>知识库管理</title>
+<title>知识库录入</title>
 <style>
   :root {
     --orange: #FF6B1A;
@@ -12,12 +12,18 @@
     --orange-soft: #FFE8D6;
     --orange-mist: #FFF3E6;
     --paper: #FFF9F2;
+    --cream: #FFFDF6;
     --ink: #2B1A0E;
     --ink-soft: #6B5240;
     --line: #F2DFC9;
     --white: #FFFFFF;
     --ok: #2E8B57;
+    --ok-bg: #EFF7F1;
+    --info: #2B6CB0;
+    --info-bg: #E8F1FB;
     --warn: #C2571A;
+    --bad: #C0392B;
+    --bad-bg: #FBECEA;
     --shadow-card: 4px 4px 0 var(--orange-soft);
     --shadow-btn: 3px 3px 0 var(--orange-deep);
     --font: "PingFang SC", "Microsoft YaHei", "Source Han Sans SC", "Noto Sans CJK SC", sans-serif;
@@ -32,7 +38,7 @@
     padding: 24px 16px;
   }
   .console {
-    max-width: 1080px; margin: 0 auto; background: var(--paper);
+    max-width: 1180px; margin: 0 auto; background: var(--paper);
     border: 3px solid var(--orange); border-radius: 18px;
     box-shadow: 8px 8px 0 rgba(255, 107, 26, 0.22);
     overflow: hidden;
@@ -48,11 +54,9 @@
     to   { transform: translateY(0);   opacity: 1; }
   }
 
-  /* ── 顶栏(亮橙暖调)── */
   header {
     background: linear-gradient(180deg, var(--orange-bright), var(--orange));
-    color: var(--white);
-    padding: 14px 18px;
+    color: var(--white); padding: 14px 18px;
     display: flex; align-items: center; gap: 14px;
     border-bottom: 3px solid var(--orange-deep);
   }
@@ -61,56 +65,64 @@
   .title-block { line-height: 1.2; }
   .title-block h1 { font-size: 18px; font-weight: 700; letter-spacing: 2px; color: var(--white);
                     text-shadow: 2px 2px 0 var(--orange-deep); }
-  .title-block .sub {
-    font-family: var(--mono); font-size: 10px; letter-spacing: 3px;
-    color: var(--white); opacity: 0.8; margin-top: 2px;
-  }
+  .title-block .sub { font-family: var(--mono); font-size: 10px; letter-spacing: 2px;
+                      color: var(--white); opacity: 0.8; margin-top: 2px; }
   .header-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-  .live {
-    display: flex; align-items: center; gap: 6px;
-    font-family: var(--mono); font-size: 10px; letter-spacing: 1px;
-    color: var(--white); border: 2px solid rgba(255, 255, 255, 0.75); padding: 4px 8px;
-    border-radius: 3px;
-  }
+  .live { display: flex; align-items: center; gap: 6px;
+          font-family: var(--mono); font-size: 10px; letter-spacing: 1px;
+          color: var(--white); border: 2px solid rgba(255,255,255,0.75); padding: 4px 8px; border-radius: 3px; }
   .live .dot { width: 8px; height: 8px; background: var(--white); animation: blink 1s steps(2) infinite; }
-  .back {
-    font-family: var(--mono); font-size: 11px; letter-spacing: 1px;
-    color: var(--white); text-decoration: none;
-    border: 2px solid rgba(255, 255, 255, 0.6); padding: 5px 10px; border-radius: 3px;
-  }
-  .back:hover { background: rgba(255, 255, 255, 0.18); }
+  .back { font-family: var(--mono); font-size: 11px; letter-spacing: 1px;
+          color: var(--white); text-decoration: none;
+          border: 2px solid rgba(255,255,255,0.6); padding: 5px 10px; border-radius: 3px; }
+  .back:hover { background: rgba(255,255,255,0.18); }
 
-  /* ── 内容区(浅扫描线 + 橙色滚动条)── */
   main {
-    padding: 20px 18px 24px; display: grid; gap: 18px;
+    padding: 18px; display: grid; gap: 16px;
     background:
       repeating-linear-gradient(0deg, rgba(255, 107, 26, 0.03) 0 1px, transparent 1px 4px),
       var(--paper);
-    scrollbar-width: thin;
-    scrollbar-color: var(--orange) var(--orange-soft);
   }
-  main::-webkit-scrollbar { width: 10px; }
-  main::-webkit-scrollbar-track { background: var(--orange-soft); }
-  main::-webkit-scrollbar-thumb { background: var(--orange); border: 2px solid var(--orange-soft); border-radius: 3px; }
 
-  /* ── 卡片(浅色弹药匣:暖边 + 橙影 + 像素耳)── */
+  /* ── 统计卡行 ── */
+  .stats { display: flex; gap: 12px; flex-wrap: wrap; }
+  .stat {
+    background: var(--white); border: 2px solid var(--line); border-radius: 10px;
+    box-shadow: var(--shadow-card); padding: 10px 16px; min-width: 130px;
+  }
+  .stat .v { font-size: 24px; font-weight: bold; font-family: var(--mono); }
+  .stat .k { font-size: 11px; color: var(--ink-soft); margin-top: 2px; }
+  .stat .v.ok { color: var(--ok); }
+  .stat .v.warn { color: var(--warn); }
+  .stat.wide { flex: 1; }
+
+  /* ── 说明虚线框 ── */
+  .explainer {
+    border: 2px dashed var(--orange); border-radius: 10px;
+    background: var(--cream); padding: 10px 14px; font-size: 12.5px; line-height: 1.9;
+    color: var(--ink-soft);
+  }
+  .explainer b { color: var(--ink); }
+
+  /* ── 区块卡片 ── */
   section {
     position: relative;
-    background: var(--white); border: 2px solid var(--line);
+    background: var(--cream); border: 2px solid var(--line);
     border-radius: 10px; box-shadow: var(--shadow-card);
     padding: 16px;
     animation: pop 0.18s steps(3) both;
   }
-  section:nth-child(2) { animation-delay: 0.05s; }
-  section:nth-child(3) { animation-delay: 0.10s; }
-  section:nth-child(4) { animation-delay: 0.15s; }
+  section:nth-child(2) { animation-delay: 0.04s; }
+  section:nth-child(3) { animation-delay: 0.08s; }
+  section:nth-child(4) { animation-delay: 0.12s; }
+  section:nth-child(5) { animation-delay: 0.16s; }
   section::before {
     content: ""; position: absolute; top: -2px; left: -6px;
     width: 6px; height: 6px; background: var(--orange); border: 2px solid var(--orange-deep);
   }
-  section h2 {
-    font-size: 15px; margin-bottom: 12px;
-    display: flex; align-items: center; gap: 9px;
+  section > h2 {
+    font-size: 15px; margin-bottom: 8px;
+    display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
   }
   .num {
     font-family: var(--mono); font-size: 11px; font-weight: bold;
@@ -118,26 +130,16 @@
     padding: 3px 7px; letter-spacing: 1px; flex-shrink: 0;
     border-radius: 3px; box-shadow: 2px 2px 0 var(--orange-soft);
   }
-  section h2 .tag { font-size: 11px; color: var(--ink-soft); font-weight: normal; }
+  section > .desc { font-size: 12.5px; color: var(--ink-soft); line-height: 1.8; margin-bottom: 12px; }
 
-  /* ── 表格(素面:仅浅边框)── */
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; background: transparent; }
-  thead th {
-    color: var(--ink-soft);
-    font-family: var(--mono); font-size: 11px; letter-spacing: 1px; font-weight: normal;
-  }
-  td.num { font-family: var(--mono); }
-  tr.clickable { cursor: pointer; }
-
-  .pill {
-    display: inline-flex; align-items: center; gap: 5px;
-    padding: 1px 7px; font-family: var(--mono); font-size: 11px;
-    border: 1px solid; border-radius: 3px;
-  }
-  .pill::before { content: ""; width: 6px; height: 6px; background: currentColor; }
-  .pill.done { color: var(--ok); border-color: var(--ok); background: #EFF7F1; }
-  .pill.pending { color: var(--warn); border-color: var(--warn); background: var(--orange-soft); animation: blink 1.2s steps(2) infinite; }
+  /* ── 徽章/药丸 ── */
+  .badge { display: inline-block; font-family: var(--mono); font-size: 11px;
+           padding: 2px 8px; border-radius: 3px; border: 1px solid; letter-spacing: 1px; }
+  .badge.blue  { color: var(--info); border-color: var(--info); background: var(--info-bg); }
+  .badge.green { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
+  .badge.red   { color: var(--bad); border-color: var(--bad); background: var(--bad-bg); }
+  .badge.orange{ color: var(--orange-deep); border-color: var(--orange); background: var(--orange-soft); }
+  .badge.gray  { color: var(--ink-soft); border-color: var(--line); background: var(--paper); }
 
   /* ── 表单 ── */
   .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
@@ -147,57 +149,80 @@
     font-family: var(--font); font-size: 13px; color: var(--ink);
     border: 2px solid var(--line); border-radius: 6px; padding: 7px 10px; background: #fff;
   }
+  textarea.md { font-family: var(--mono); font-size: 12.5px; min-height: 200px; line-height: 1.7;
+                white-space: pre; }
   input:focus, textarea:focus, select:focus {
-    outline: none; border-color: var(--orange);
-    box-shadow: 3px 3px 0 var(--orange-soft);
+    outline: none; border-color: var(--orange); box-shadow: 3px 3px 0 var(--orange-soft);
   }
-  textarea { resize: vertical; min-height: 56px; }
   button {
     font-family: var(--font); font-size: 13px; font-weight: bold; color: #fff;
     background: var(--orange); border: 2px solid var(--orange-deep); border-radius: 8px;
-    padding: 8px 18px; cursor: pointer; box-shadow: var(--shadow-btn);
-    letter-spacing: 1px;
+    padding: 8px 16px; cursor: pointer; box-shadow: var(--shadow-btn); letter-spacing: 1px;
   }
   button:hover { background: var(--orange-bright); }
   button:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--orange-deep); }
   button:disabled { opacity: .5; cursor: wait; }
+  button.ghost { color: var(--ink); background: var(--white); border-color: var(--ink); box-shadow: 3px 3px 0 var(--line); }
   .msg { font-size: 12px; font-family: var(--mono); white-space: pre-wrap; margin-top: 10px; min-height: 15px; }
   .msg.ok { color: var(--ok); }
-  .msg.err { color: #C0392B; }
+  .msg.err { color: var(--bad); }
+  .hint { font-size: 11.5px; color: var(--ink-soft); }
+  .checkbox { display: flex; align-items: center; gap: 5px; font-size: 12.5px; padding-bottom: 8px; }
 
-  /* ── 切块预览 & 检索命中 ── */
-  pre.chunk {
-    background: transparent; border: 1px dashed var(--line); border-radius: 6px;
-    padding: 8px 10px; font-size: 12px; white-space: pre-wrap; word-break: break-all;
-    max-height: 220px; overflow: auto; font-family: var(--mono);
+  /* ── 质量旗标行 ── */
+  .flags { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
+
+  /* ── 表格 ── */
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; background: var(--white); }
+  th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }
+  thead th {
+    background: var(--orange); color: #fff; font-family: var(--mono);
+    font-size: 11px; letter-spacing: 1px; white-space: nowrap;
   }
+  td.num, th.num { text-align: right; font-family: var(--mono); }
+  tr.dup td { background: var(--bad-bg); }
+  td .mono { font-family: var(--mono); font-size: 11px; color: var(--ink-soft); }
+  pre.chunk {
+    background: transparent; border: none; padding: 0; margin: 0;
+    font-size: 12px; white-space: pre-wrap; word-break: break-all;
+    max-height: 130px; overflow: auto; font-family: var(--mono);
+  }
+  .marks { display: flex; gap: 4px; flex-wrap: wrap; }
+
+  /* ── 检索命中卡 ── */
   .hit {
-    position: relative;
-    background: var(--white); border: 2px solid var(--line); border-radius: 8px;
+    position: relative; background: var(--cream);
+    border: 2px solid var(--line); border-radius: 8px;
     box-shadow: var(--shadow-card); padding: 10px 12px; margin-top: 8px;
     animation: pop 0.15s steps(3) both;
   }
-  .hit::before {
-    content: ""; position: absolute; top: -2px; left: -6px;
-    width: 6px; height: 6px; background: var(--orange); border: 2px solid var(--orange-deep);
-  }
-  .hit .rank { font-family: var(--mono); font-size: 11px; color: var(--orange-deep); letter-spacing: 1px; }
-  .hit .q { font-weight: bold; font-size: 13px; margin-top: 2px; }
-  .hit .a { font-size: 12px; color: var(--ink-soft); margin-top: 4px; white-space: pre-wrap; }
+  .hit .head { display: flex; align-items: center; gap: 8px; }
+  .hit .rank { font-family: var(--mono); font-size: 11px; color: var(--white);
+               background: var(--info); padding: 1px 6px; border-radius: 3px; }
+  .hit .q { font-weight: bold; font-size: 13px; }
+  .hit .score { margin-left: auto; font-family: var(--mono); font-size: 11px;
+                color: var(--info); border: 1px solid var(--info); background: var(--info-bg);
+                padding: 1px 7px; border-radius: 3px; }
+  .hit .a { font-size: 12px; color: var(--ink-soft); margin-top: 6px; white-space: pre-wrap; }
   .hit .meta { font-size: 11px; color: var(--ink-soft); font-family: var(--mono); margin-top: 6px; }
   .empty { color: var(--ink-soft); font-size: 12px; padding: 8px 2px; }
 
-  /* ── 底部状态条(亮橙)── */
-  .statusbar {
-    background: linear-gradient(180deg, var(--orange-bright), var(--orange));
-    color: var(--white);
-    font-family: var(--mono); font-size: 11px; letter-spacing: 1px;
-    padding: 8px 18px;
-    display: flex; gap: 18px; flex-wrap: wrap;
-    border-top: 3px solid var(--orange-deep);
+  /* ── 终端面板 ── */
+  .term {
+    background: #2B2520; color: #E8DCC8; border-radius: 8px;
+    font-family: var(--mono); font-size: 12px; line-height: 1.7;
+    padding: 12px 14px; max-height: 260px; overflow: auto;
+    white-space: pre-wrap; word-break: break-all;
   }
-  .statusbar b { color: var(--white); font-weight: bold; }
-  .statusbar span[style] { opacity: 0.8; }
+  .term .t { color: #FF8A3D; }
+  .term .c { color: #9B8E7E; }
+
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .chip {
+    font-size: 12px; color: var(--ink); background: var(--white);
+    border: 2px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer;
+  }
+  .chip:hover { border-color: var(--orange); background: var(--orange-soft); }
 </style>
 </head>
 <body>
@@ -205,79 +230,144 @@
   <header>
     <div class="sprite">📚</div>
     <div class="title-block">
-      <h1>知识库管理</h1>
-      <div class="sub">KNOWLEDGE BASE CONSOLE</div>
+      <h1>知识库录入</h1>
+      <div class="sub">KB CONSOLE · 切块 → 双写 MySQL 与 Milvus → 现场检索自测</div>
     </div>
     <div class="header-right">
       <div class="live"><span class="dot"></span>KB</div>
+      <button class="ghost" id="refresh" style="padding:5px 12px">刷新</button>
       <a class="back" href="/">← 对话页</a>
     </div>
   </header>
 
   <main>
 
-    <section>
-      <h2><span class="num">01</span>材料清单与切块预览 <span class="tag">点击行展开该材料的切块</span></h2>
-      <table id="materials">
-        <thead><tr><th>材料</th><th>类型</th><th>切块数</th><th>已向量化</th><th>待向量化</th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <div id="chunks" class="empty">↑ 点击材料行查看切块预览</div>
-    </section>
+    <div class="stats">
+      <div class="stat"><div class="v" id="st-chunks">-</div><div class="k">知识块(MySQL)</div></div>
+      <div class="stat"><div class="v warn" id="st-pending">-</div><div class="k">待向量化</div></div>
+      <div class="stat"><div class="v" id="st-milvus">-</div><div class="k">Milvus 条数</div></div>
+      <div class="stat"><div class="v" id="st-key">-</div><div class="k">关键条款</div></div>
+      <div class="stat wide"><div class="v" id="st-consistent">-</div><div class="k">双写一致性(done = Milvus)</div></div>
+    </div>
+
+    <div class="explainer">
+      两条路:<b>手工录入</b> 正文贴在 ① 这一页上,预览什么样就入库什么样;<b>离线建库</b> 把
+      data/knowledge/ 那几份材料在 ② 里 dry-run 预览或一键建库。两条路共用一套切块逻辑与双写顺序——
+      先写 MySQL 记「待向量化」,再进 Milvus 回标「已向量化」,中途挂了重跑抛 pending 就能补齐。
+    </div>
 
     <section>
-      <h2><span class="num">02</span>手工录入 <span class="tag">落库为 pending,去 03 完成向量化</span></h2>
+      <h2><span class="num">①</span>手工录入 <span class="badge blue">正文贴这里</span></h2>
+      <div class="desc">
+        按标题层级切块、超长递归切、块间重叠裁到最近句号、大表格按行拆并复制表头——这四条在下面的预览里逐块标出来。
+        重复按「问法 + 正文」的指纹判定,同一份正文重复录入会全跳过。
+      </div>
       <div class="row">
-        <div class="field"><label>CATEGORY *</label><input id="e-category" placeholder="如 手工知识 / 对话挖掘"></div>
-        <div class="field" style="flex:0; min-width:150px"><label>CONTENT_TYPE</label>
-          <select id="e-type">
-            <option value="manual">manual</option>
-            <option value="faq">faq</option>
+        <div class="field" style="flex:0; min-width:150px"><label>内容类型</label>
+          <select id="p-type">
             <option value="policy">policy</option>
-            <option value="manual_doc">manual_doc</option>
+            <option value="faq">faq</option>
+            <option value="manual">manual</option>
           </select>
         </div>
+        <div class="hint" id="p-hint" style="padding-bottom:8px"></div>
+        <div style="margin-left:auto; display:flex; gap:8px; padding-bottom:6px">
+          <button class="ghost" id="p-sample">填一段示例</button>
+          <button class="ghost" id="p-clear">清空</button>
+        </div>
       </div>
-      <div class="row" style="margin-top:10px">
-        <div class="field"><label>QUESTIONS *(多条换行分隔)</label><textarea id="e-questions" placeholder="用户会怎么问?&#10;可写多个问法,一行一个"></textarea></div>
+      <textarea id="p-text" class="md" placeholder="# 一级标题(文档名)&#10;&#10;## 章节标题&#10;&#10;正文……(## 小节会各自成块;questions 填章节标题、category 填上级路径)"></textarea>
+      <div class="row" style="margin-top:12px">
+        <button id="p-preview">切块预览(不写库)</button>
+        <button id="p-insert">录入入库</button>
+        <label class="checkbox"><input type="checkbox" id="p-vec" checked> 入库后顺手向量化</label>
       </div>
-      <div class="row" style="margin-top:10px">
-        <div class="field"><label>ANSWER *</label><textarea id="e-answer" placeholder="知识正文(进向量化文本)"></textarea></div>
-      </div>
-      <div class="row" style="margin-top:12px; justify-content:flex-end">
-        <button id="e-submit">入库(pending)</button>
-      </div>
-      <div id="e-msg" class="msg"></div>
+      <div class="flags" id="p-flags"></div>
+      <div id="p-table"></div>
+      <div id="p-msg" class="msg"></div>
     </section>
 
     <section>
-      <h2><span class="num">03</span>向量化补 Pending <span class="tag">对全部 pending 跑 Phase B:embed → Milvus upsert → 回填 done</span></h2>
-      <div class="row" style="align-items:center">
-        <button id="v-run">补 Pending 向量化</button>
-        <span id="v-state" style="font-size:12px;color:var(--ink-soft)"></span>
+      <h2><span class="num">②</span>建库材料 <span class="badge blue" id="m-badge">读取中…</span></h2>
+      <div class="desc">
+        data/knowledge/ 下的文档是离线建库的输入。这里的块数是<b>就地切出来</b>的
+        (dry-run,不写库、不碰 Milvus、不调网关),点「看切块」把结果送到下方逐块看。
+      </div>
+      <div id="m-table"></div>
+      <div class="row" style="margin-top:12px">
+        <button class="ghost" id="m-rerun">再跑一次 材料清单与切块预览</button>
+        <button id="m-build">建库(文档切块 → pending → 向量化)</button>
+        <span class="hint">幂等守卫:已存在同指纹块就跳过;推倒重来用 ④ 的清库重建</span>
+      </div>
+      <div id="m-chunks"></div>
+      <pre class="term" id="term" style="margin-top:12px"><span class="c">终端输出(操作日志)</span></pre>
+    </section>
+
+    <section>
+      <h2><span class="num">③</span>对话挖知识 <span class="badge blue" id="mi-badge">读取中…</span></h2>
+      <div class="desc">
+        历史客服对话分批喂给 LLM 抽问答对,先落暂存表,再整体去重入库。
+        三个状态的落差就是去重那一刀:抽出多少、留下多少、丢了多少。
+      </div>
+      <div class="stats">
+        <div class="stat"><div class="v" id="mi-extracted">0</div><div class="k">已抽出待去重</div></div>
+        <div class="stat"><div class="v ok" id="mi-kept">0</div><div class="k">去重保留(已入库)</div></div>
+        <div class="stat"><div class="v warn" id="mi-discarded">0</div><div class="k">去重丢弃</div></div>
+        <div class="stat"><div class="v" id="mi-batches">0</div><div class="k">批次数</div></div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="ghost" id="mi-seed">灌入 历史会话种子</button>
+        <button id="mi-run">挖知识(抽 QA → 去重 → pending → 向量化)</button>
+        <button class="ghost" id="mi-staging">看暂存表逐条</button>
+      </div>
+      <div class="hint" style="margin-top:8px">挖知识要调真 LLM,分钟级;种子会清掉旧 seed-% 会话再灌</div>
+      <div id="mi-table"></div>
+      <div id="mi-msg" class="msg"></div>
+    </section>
+
+    <section>
+      <h2><span class="num">④</span>向量化与双写 <span class="badge" id="v-badge">读取中…</span></h2>
+      <div class="desc">
+        MySQL 是原文权威源,Milvus 只存向量。靠 <b>vectorize_status</b>:写 MySQL 记 pending,
+        嵌入后按主键 upsert 进 Milvus、回标 done。故意中断再点「向量化待补块」,漏掉的块会被捡起来补齐。
+      </div>
+      <div class="stats">
+        <div class="stat"><div class="v warn" id="v-pending">0</div><div class="k">pending 待补</div></div>
+        <div class="stat"><div class="v ok" id="v-done">0</div><div class="k">done 已向量化</div></div>
+        <div class="stat"><div class="v" id="v-milvus">0</div><div class="k">Milvus 条数</div></div>
+        <div class="stat"><div class="v" id="v-coll" style="font-size:15px">knowledge</div><div class="k">集合</div></div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button id="v-run">向量化待补块</button>
+        <button id="v-rebuild" class="ghost">清库重建(清两库 + drop 集合 + 全量重建)</button>
       </div>
       <div id="v-msg" class="msg"></div>
     </section>
 
     <section>
-      <h2><span class="num">04</span>检索自测 <span class="tag">与 query_faq 在线路径逐环相同(仅 done 块可被召回)</span></h2>
+      <h2><span class="num">⑤</span>检索自测 <span class="badge blue">换个说法问一句</span></h2>
+      <div class="desc">
+        问题向量化后到 Milvus 按相似度取 Top-K。「邮费是多少」这类换说法的问法,
+        靠的是与运费政策那块<b>语义相近</b>——词面查表做不到这件事(词面 LIKE 是 ch02 的旧路)。
+      </div>
       <div class="row">
-        <div class="field" style="flex:3"><label>QUERY</label><input id="s-query" placeholder="如:邮费是多少 / 运费怎么算"></div>
-        <div class="field" style="flex:0; min-width:90px"><label>TOP_K</label><input id="s-topk" type="number" min="1" max="10" value="3"></div>
+        <div class="field" style="flex:3"><label>QUERY</label><input id="s-query" placeholder="如:邮费是多少"></div>
+        <div class="field" style="flex:0; min-width:190px"><label>路线</label>
+          <select id="s-route"><option>dense 向量单路(本章)</option></select>
+        </div>
+        <div class="field" style="flex:0; min-width:80px"><label>TOP-K</label><input id="s-topk" type="number" min="1" max="10" value="5"></div>
         <button id="s-run" style="align-self:flex-end">检索</button>
       </div>
+      <div class="chips" id="s-chips"></div>
+      <div class="flags"><span class="badge orange" id="s-route-pill">路线 vector</span><span class="badge gray" id="s-count">召回 -</span></div>
       <div id="s-results"></div>
       <div id="s-msg" class="msg"></div>
     </section>
 
   </main>
 
-  <div class="statusbar">
-    <span>材料 <b id="sb-materials">0</b></span>
-    <span>切块 <b id="sb-chunks">0</b></span>
-    <span>已向量化 <b id="sb-done">0</b></span>
-    <span>待向量化 <b id="sb-pending">0</b></span>
-    <span style="margin-left:auto">KB CONSOLE v1</span>
+  <div class="statusbar" style="background:var(--orange); color:#fff; font-family:var(--mono); font-size:11px; letter-spacing:1px; padding:8px 18px; display:flex; gap:18px; border-top:3px solid var(--orange-deep)">
+    <span>KB CONSOLE</span><span style="margin-left:auto; opacity:.85">切块 → pending → upsert → done → 检索</span>
   </div>
 </div>
 
@@ -295,101 +385,254 @@ async function api(path, opts = {}) {
   if (!r.ok) throw new Error(data.detail || (typeof data === "string" ? data : r.statusText));
   return data;
 }
-
 function setMsg(id, text, ok) { const el = $(id); el.textContent = text; el.className = "msg " + (ok ? "ok" : "err"); }
 function escapeHtml(s) { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; }
-
-/* ── 材料清单 + 切块预览 + 状态条 ── */
-let MATERIALS = [];
-async function loadMaterials() {
-  MATERIALS = await api("/materials");
-  const tb = $("materials").querySelector("tbody");
-  tb.innerHTML = MATERIALS.map(m => `
-    <tr class="clickable" data-key="${m.key}">
-      <td>${m.root}</td><td>${m.content_type}</td>
-      <td class="num">${m.chunk_count}</td><td class="num">${m.done}</td>
-      <td class="num">${m.pending ? `<span class="pill pending">${m.pending}</span>` : 0}</td>
-    </tr>`).join("") || `<tr><td colspan="5" class="empty">库是空的——去「02 手工录入」或跑 build_knowledge</td></tr>`;
-  tb.querySelectorAll("tr.clickable").forEach(tr => tr.addEventListener("click", () => {
-    tb.querySelectorAll("tr").forEach(x => x.classList.remove("selected"));
-    tr.classList.add("selected");
-    loadChunks(tr.dataset.key);
-  }));
-  const sum = k => MATERIALS.reduce((a, m) => a + m[k], 0);
-  $("sb-materials").textContent = MATERIALS.length;
-  $("sb-chunks").textContent = sum("chunk_count");
-  $("sb-done").textContent = sum("done");
-  $("sb-pending").textContent = sum("pending");
+function now() { return new Date().toISOString(); }
+function term(lines) {
+  const el = $("term");
+  const stamp = `<span class="c"># ${now()} 由页面发起</span>`;
+  el.innerHTML = `${stamp}\n${lines.map(escapeHtml).join("\n")}\n` + el.innerHTML;
 }
-async function loadChunks(key) {
-  const [contentType, ...rest] = key.split(":");
-  const root = rest.join(":");
-  const rows = await api(`/chunks?content_type=${encodeURIComponent(contentType)}&root=${encodeURIComponent(root)}`);
-  $("chunks").innerHTML = rows.length
-    ? `<table><thead><tr><th>#</th><th>问法</th><th>正文切块</th><th>路径</th><th>状态</th></tr></thead><tbody>${
-        rows.map(r => `<tr>
-          <td class="num">${r.id}</td>
-          <td style="white-space:pre-wrap;max-width:220px">${escapeHtml(r.questions)}</td>
-          <td><pre class="chunk">${escapeHtml(r.answer)}</pre></td>
-          <td style="font-size:11px;color:var(--ink-soft)">${escapeHtml(r.section_path || "-")}</td>
-          <td><span class="pill ${r.vectorize_status}">${r.vectorize_status}</span></td>
-        </tr>`).join("")}</tbody></table>`
-    : `<div class="empty">该材料暂无切块</div>`;
+function pill(kind, text) { return `<span class="badge ${kind}">${text}</span>`; }
+
+/* ── 顶部统计 ── */
+async function loadStats() {
+  const s = await api("/stats");
+  $("st-chunks").textContent = s.chunks;
+  $("st-pending").textContent = s.pending;
+  $("st-milvus").textContent = s.milvus_count;
+  $("st-key").textContent = s.key_clauses;
+  const el = $("st-consistent");
+  el.textContent = s.consistent ? "一致" : `不一致(差 ${Math.abs(s.done - s.milvus_count)})`;
+  el.className = "v " + (s.consistent ? "ok" : "warn");
+  $("v-badge").textContent = s.consistent ? "两边对得上" : "两边没对上";
+  $("v-badge").className = "badge " + (s.consistent ? "green" : "red");
+  $("v-pending").textContent = s.pending;
+  $("v-done").textContent = s.done;
+  $("v-milvus").textContent = s.milvus_count;
 }
 
-/* ── 手工录入 ── */
-$("e-submit").addEventListener("click", async () => {
-  const btn = $("e-submit"); btn.disabled = true;
-  setMsg("e-msg", "入库中…", true);
+/* ── ① 手工录入 ── */
+const HINTS = {
+  policy: "政策条款:questions 填章节标题、category 填上级路径",
+  faq: "商品 FAQ:questions 填真实问法、category 填分类",
+  manual: "售后手册:questions 填小节标题、category 填上级路径",
+};
+const SAMPLE = `# 发票与开票
+
+## 开票时效
+
+订单完成后 30 天内可申请开票,平台在收到申请后 3 个工作日内开出电子发票,超过 30 天需联系客服人工处理。
+
+## 可开票类型
+
+| 类型 | 开票内容 | 说明 |
+| --- | --- | --- |
+| 电子普票 | 商品明细或办公用品 | 默认类型,开出后发送到下单邮箱 |
+| 电子专票 | 商品明细 | 需先在账户里补齐纳税人识别号 |
+| 纸质专票 | 商品明细 | 仅企业客户可申请,快递费到付 |`;
+$("p-hint").textContent = HINTS[$("p-type").value];
+$("p-type").addEventListener("change", () => { $("p-hint").textContent = HINTS[$("p-type").value]; });
+$("p-sample").addEventListener("click", () => { $("p-text").value = SAMPLE; });
+$("p-clear").addEventListener("click", () => { $("p-text").value = ""; $("p-flags").innerHTML = ""; $("p-table").innerHTML = ""; setMsg("p-msg", "", true); });
+
+function flagsToPills(f) {
+  const pills = [
+    pill("orange", `共 ${f.total} 块 / ${f.sections} 节`),
+    f.table_split_triggered ? pill("blue", "表格按行拆已触发(表头已复制)")
+                            : pill("gray", "表格按行拆未触发"),
+    f.overlap_triggered ? pill("blue", "句末重叠已触发")
+                        : pill("gray", "句末重叠未触发(单节未超限)"),
+    pill(f.key_clauses ? "red" : "gray", `关键条款 ${f.key_clauses} 块`),
+  ];
+  pills.push(f.duplicates ? pill("red", `库里有 ${f.duplicates} 块,入库会跳过`)
+                          : pill("green", "无重复,可入库"));
+  return pills.join("");
+}
+function chunksToTable(items) {
+  if (!items.length) return `<div class="empty">切不出任何块——正文可能全是标题</div>`;
+  return `<table><thead><tr><th>#</th><th>节(section_path)</th><th>问法 questions</th>
+    <th>正文 answer</th><th class="num">字数</th><th>标记</th></tr></thead><tbody>${
+    items.map((c, i) => {
+      const marks = [
+        c.key_clause ? pill("red", "关键条款") : "",
+        c.table_block ? pill("blue", "表格块") : "",
+        c.duplicate ? pill("gray", "重复") : "",
+      ].filter(Boolean).join(" ");
+      const dupCls = c.duplicate ? " class='dup'" : "";
+      return `<tr${dupCls}><td class="num">${i + 1}</td>
+        <td>${escapeHtml(c.section_path || "-")}</td>
+        <td style="white-space:pre-wrap">${escapeHtml(c.questions)}</td>
+        <td><pre class="chunk">${escapeHtml(c.answer)}</pre></td>
+        <td class="num">${c.chars}</td>
+        <td><div class="marks">${marks || "-"}</div></td></tr>`;
+    }).join("")}</tbody></table>`;
+}
+$("p-preview").addEventListener("click", async () => {
+  const btn = $("p-preview"); btn.disabled = true;
+  setMsg("p-msg", "切块中…(不写库)", true);
+  try {
+    const out = await api("/preview", { method: "POST", body: { text: $("p-text").value, content_type: $("p-type").value } });
+    $("p-flags").innerHTML = flagsToPills(out.flags);
+    $("p-table").innerHTML = chunksToTable(out.chunks);
+    setMsg("p-msg", `dry-run 完成:共 ${out.flags.total} 块,重复 ${out.flags.duplicates} 块`, true);
+  } catch (e) { setMsg("p-msg", `❌ ${e.message}`, false); }
+  btn.disabled = false;
+});
+$("p-insert").addEventListener("click", async () => {
+  const btn = $("p-insert"); btn.disabled = true;
+  const withVec = $("p-vec").checked;
+  setMsg("p-msg", withVec ? "入库 + 向量化中…" : "入库中…", true);
   try {
     const out = await api("/entries", { method: "POST", body: {
-      category: $("e-category").value, questions: $("e-questions").value,
-      answer: $("e-answer").value, content_type: $("e-type").value,
+      text: $("p-text").value, content_type: $("p-type").value, vectorize_after: withVec,
     }});
-    setMsg("e-msg", `✅ 已入库 id=${out.id}(pending)——记得点「03 补 Pending 向量化」`, true);
-    $("e-category").value = $("e-questions").value = $("e-answer").value = "";
-    await loadMaterials();
-  } catch (e) { setMsg("e-msg", `❌ ${e.message}`, false); }
+    setMsg("p-msg", `✅ 共 ${out.total} 块:入库 ${out.inserted},跳过重复 ${out.skipped}` +
+                    (withVec ? `,已向量化 ${out.vectorized}` : "(pending,去 ④ 补向量化)"), out.inserted > 0 || out.skipped > 0);
+    term([`录入入库:total=${out.total} inserted=${out.inserted} skipped=${out.skipped} vectorized=${out.vectorized}`]);
+    await loadStats(); await loadMaterials();
+  } catch (e) { setMsg("p-msg", `❌ ${e.message}`, false); }
   btn.disabled = false;
 });
 
-/* ── 向量化补 Pending ── */
+/* ── ② 建库材料 ── */
+async function loadMaterials() {
+  const files = await api("/materials");
+  const total = files.reduce((a, f) => a + f.chunk_count, 0);
+  $("m-badge").textContent = `${files.length} 份材料 / 共切 ${total} 块`;
+  $("m-table").innerHTML = `<table><thead><tr><th>文件</th><th>类型</th><th class="num">字符</th>
+    <th class="num">行</th><th class="num">切出块数</th><th class="num">关键条款</th><th>特性</th><th></th></tr></thead><tbody>${
+    files.map(f => `<tr>
+      <td class="mono">${escapeHtml(f.file)}</td><td>${f.content_type}</td>
+      <td class="num">${f.chars}</td><td class="num">${f.lines}</td>
+      <td class="num">${f.chunk_count}</td><td class="num">${f.key_clauses}</td>
+      <td>${pill("blue", `${f.sections} 节`)} ${f.table_split ? pill("blue", "拆表") : ""}</td>
+      <td><button class="ghost" data-file="${escapeHtml(f.file)}">看切块</button></td>
+    </tr>`).join("")}</tbody></table>`;
+  $("m-table").querySelectorAll("button[data-file]").forEach(b => b.addEventListener("click", async () => {
+    b.disabled = true;
+    try {
+      const chunks = await api(`/material_chunks?file=${encodeURIComponent(b.dataset.file)}`);
+      $("m-chunks").innerHTML = `<div class="hint" style="margin:10px 0 6px">${escapeHtml(b.dataset.file)} 的 ${chunks.length} 块:</div>` + chunksToTable(
+        chunks.map(c => ({ ...c, duplicate: false, key_clause: c.key_clause, table_block: c.table_block })));
+    } catch (e) { setMsg("p-msg", `❌ ${e.message}`, false); }
+    b.disabled = false;
+  }));
+}
+$("m-rerun").addEventListener("click", () => loadMaterials());
+$("m-build").addEventListener("click", async () => {
+  const btn = $("m-build"); btn.disabled = true;
+  setMsg("p-msg", "建库中…(切块 → pending → 向量化,真嵌入)", true);
+  term(["make kb-build → build_main(data/knowledge, rebuild=False)"]);
+  try {
+    const out = await api("/build", { method: "POST" });
+    term([`[done] 库内 ${out.chunks} 块,done ${out.done}`]);
+    setMsg("p-msg", `✅ 建库完成:库内 ${out.chunks} 块 / done ${out.done}`, true);
+    await loadStats(); await loadMaterials();
+  } catch (e) { setMsg("p-msg", `❌ ${e.message}`, false); }
+  btn.disabled = false;
+});
+
+/* ── ③ 对话挖知识 ── */
+async function loadMineStats() {
+  const s = await api("/mine/stats");
+  $("mi-extracted").textContent = s.extracted;
+  $("mi-kept").textContent = s.kept;
+  $("mi-discarded").textContent = s.discarded;
+  $("mi-batches").textContent = s.batches;
+  $("mi-badge").textContent = s.extracted + s.kept + s.discarded > 0 ? `暂存 ${s.extracted + s.kept + s.discarded} 条` : "还没跑过";
+  $("mi-badge").className = "badge " + (s.extracted + s.kept + s.discarded > 0 ? "blue" : "gray");
+}
+$("mi-seed").addEventListener("click", async () => {
+  const btn = $("mi-seed"); btn.disabled = true;
+  setMsg("mi-msg", "灌种子会话中…", true);
+  try { await api("/mine/seed", { method: "POST" }); setMsg("mi-msg", "✅ 种子会话已灌入", true); }
+  catch (e) { setMsg("mi-msg", `❌ ${e.message}`, false); }
+  btn.disabled = false;
+});
+$("mi-run").addEventListener("click", async () => {
+  const btn = $("mi-run"); btn.disabled = true;
+  setMsg("mi-msg", "挖矿中…(真 LLM,分钟级,别关页)", true);
+  term(["make kb-mine → mine_once(分批抽 QA → 暂存 → 去重 → pending → 向量化)"]);
+  try {
+    const s = await api("/mine/run", { method: "POST" });
+    term([`[done] ${JSON.stringify(s)}`]);
+    setMsg("mi-msg", `✅ 会话 ${s.conversations}:抽出 ${s.extracted} / 保留 ${s.kept} / 丢弃 ${s.discarded} / 入库 ${s.inserted || 0} / 向量化 ${s.vectorized}`, true);
+    await loadMineStats(); await loadStats(); await loadMaterials();
+  } catch (e) { setMsg("mi-msg", `❌ ${e.message}`, false); }
+  btn.disabled = false;
+});
+$("mi-staging").addEventListener("click", async () => {
+  const btn = $("mi-staging"); btn.disabled = true;
+  try {
+    const rows = await api("/mine/staging");
+    $("mi-table").innerHTML = rows.length
+      ? `<table><thead><tr><th>#</th><th>批次</th><th>状态</th><th>问法</th><th>答案</th></tr></thead><tbody>${
+          rows.map(r => `<tr><td class="num">${r.id}</td><td class="mono">${escapeHtml(r.batch_no)}</td>
+            <td>${pill(r.status === "kept" ? "green" : r.status === "discarded" ? "red" : "blue", r.status)}</td>
+            <td>${escapeHtml(r.question)}</td><td>${escapeHtml(r.answer.slice(0, 80))}…</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">暂存表是空的——先灌种子再挖一次</div>`;
+  } catch (e) { setMsg("mi-msg", `❌ ${e.message}`, false); }
+  btn.disabled = false;
+});
+
+/* ── ④ 向量化与双写 ── */
 $("v-run").addEventListener("click", async () => {
   const btn = $("v-run"); btn.disabled = true;
-  $("v-state").textContent = "向量化中…(embed → Milvus → 回填)";
-  setMsg("v-msg", "", true);
+  setMsg("v-msg", "向量化中…(embed → Milvus upsert → 回标 done)", true);
   try {
     const out = await api("/vectorize", { method: "POST" });
     setMsg("v-msg", `✅ 本次向量化 ${out.vectorized} 块(集合 ${out.collection})`, true);
-    $("v-state").textContent = "";
-    await loadMaterials();
-  } catch (e) {
-    setMsg("v-msg", `❌ ${e.message}`, false);
-    $("v-state").textContent = "";
-  }
+    await loadStats();
+  } catch (e) { setMsg("v-msg", `❌ ${e.message}`, false); }
+  btn.disabled = false;
+});
+$("v-rebuild").addEventListener("click", async () => {
+  if (!confirm("清库重建:清空两库 + drop 集合 + 全量重建,确定?")) return;
+  const btn = $("v-rebuild"); btn.disabled = true;
+  setMsg("v-msg", "清库重建中…", true);
+  try {
+    const out = await api("/rebuild", { method: "POST" });
+    setMsg("v-msg", `✅ 已清库重建:库内 ${out.chunks} 块 / done ${out.done}`, true);
+    await loadStats(); await loadMaterials();
+  } catch (e) { setMsg("v-msg", `❌ ${e.message}`, false); }
   btn.disabled = false;
 });
 
-/* ── 检索自测 ── */
+/* ── ⑤ 检索自测 ── */
+const QUICK = ["邮费是多少", "运费怎么算", "多久发货", "发票怎么开"];
+$("s-chips").innerHTML = QUICK.map(q => `<button class="chip">${q}</button>`).join("");
+$("s-chips").querySelectorAll(".chip").forEach(c => c.addEventListener("click", () => {
+  $("s-query").value = c.textContent; $("s-run").click();
+}));
 $("s-run").addEventListener("click", async () => {
   const btn = $("s-run"); btn.disabled = true;
   setMsg("s-msg", "检索中…(embed → Milvus top-K → MySQL 回查)", true);
   $("s-results").innerHTML = "";
   try {
     const out = await api("/search", { method: "POST", body: { query: $("s-query").value, top_k: Number($("s-topk").value) || 0 } });
+    $("s-count").textContent = `召回 ${out.hits} 条`;
     setMsg("s-msg", `「${out.query}」命中 ${out.hits}/${out.top_k}`, out.hits > 0);
     $("s-results").innerHTML = out.results.map((r, i) => `
       <div class="hit">
-        <div class="rank">HIT #${i + 1}</div>
-        <div class="q">${escapeHtml(r.question.split("\n")[0])}</div>
+        <div class="head"><span class="rank">#${i + 1}</span>
+          <span class="q">${escapeHtml(r.question.split("\n")[0])}</span>
+          <span class="score">score ${r.score.toFixed(4)}</span></div>
         <div class="a">${escapeHtml(r.answer)}</div>
-        <div class="meta">id=${r.id} · ${escapeHtml(r.category)} · ${escapeHtml(r.section_path || "-")} · ${r.content_type} · <span class="pill ${r.vectorize_status}">${r.vectorize_status}</span></div>
-      </div>`).join("") || `<div class="empty">无命中——检查该知识是否已「03 补 Pending」(pending 块不在向量库里)</div>`;
+        <div class="meta">${escapeHtml(r.category)}${r.section_path ? " / " + escapeHtml(r.section_path) : ""} · ${r.content_type} · id ${r.id}</div>
+      </div>`).join("") || `<div class="empty">无命中——检查该知识是否已入库并向量化(pending 块不在向量库里)</div>`;
   } catch (e) { setMsg("s-msg", `❌ ${e.message}`, false); }
   btn.disabled = false;
 });
 
-loadMaterials();
+/* ── 全量刷新 ── */
+async function loadAll() {
+  await loadStats();
+  await loadMaterials();
+  await loadMineStats();
+}
+$("refresh").addEventListener("click", () => loadAll());
+loadAll();
 </script>
 </body>
 </html>
