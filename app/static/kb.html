@@ -120,18 +120,15 @@
   }
   section h2 .tag { font-size: 11px; color: var(--ink-soft); font-weight: normal; }
 
-  /* ── 表格(浅暖行:悬停浅橙,数字橙深)── */
+  /* ── 表格(素面:仅浅边框)── */
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; }
+  th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; background: transparent; }
   thead th {
-    background: var(--orange-soft); color: var(--orange-deep);
-    font-family: var(--mono); font-size: 11px; letter-spacing: 1px;
+    color: var(--ink-soft);
+    font-family: var(--mono); font-size: 11px; letter-spacing: 1px; font-weight: normal;
   }
-  td.num { font-family: var(--mono); color: var(--orange-deep); }
+  td.num { font-family: var(--mono); }
   tr.clickable { cursor: pointer; }
-  tr.clickable:hover td { background: var(--orange-mist); }
-  tr.selected td { background: var(--orange-soft); }
-  tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--orange); }
 
   .pill {
     display: inline-flex; align-items: center; gap: 5px;
@@ -170,7 +167,7 @@
 
   /* ── 切块预览 & 检索命中 ── */
   pre.chunk {
-    background: var(--orange-mist); border: 1px dashed var(--line); border-radius: 6px;
+    background: transparent; border: 1px dashed var(--line); border-radius: 6px;
     padding: 8px 10px; font-size: 12px; white-space: pre-wrap; word-break: break-all;
     max-height: 220px; overflow: auto; font-family: var(--mono);
   }
