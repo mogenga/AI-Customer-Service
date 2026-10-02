@@ -519,7 +519,20 @@ async function loadMaterials() {
     b.disabled = false;
   }));
 }
-$("m-rerun").addEventListener("click", () => loadMaterials());
+$("m-rerun").addEventListener("click", async () => {
+  const btn = $("m-rerun"); btn.disabled = true;
+  const old = btn.textContent; btn.textContent = "切块中…(dry-run 不写库)";
+  term(["materials dry-run → chunk_document(data/knowledge/*.md)"]);
+  try {
+    await loadMaterials();
+    const total = MATERIALS.reduce((a, m) => a + m.chunk_count, 0);
+    term([`[done] ${MATERIALS.length} 份材料 / 共切 ${total} 块(表格拆分 ${MATERIALS.filter(m => m.table_split).length} 份)`]);
+  } catch (e) {
+    term([`[fatal] ${e.message}`]);
+    setMsg("p-msg", `❌ 材料清单失败: ${e.message}`, false);
+  }
+  btn.textContent = old; btn.disabled = false;
+});
 $("m-build").addEventListener("click", async () => {
   const btn = $("m-build"); btn.disabled = true;
   setMsg("p-msg", "建库中…(切块 → pending → 向量化,真嵌入)", true);
