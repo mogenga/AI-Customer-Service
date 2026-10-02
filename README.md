@@ -5,6 +5,10 @@
 
 ## 启动(ch02 起:先起库再起服务,否则 fail-fast 拒启)
 
+**推荐(ch03 起):`make dev`** —— 一条命令 = `docker compose up -d` + 应用 @ <http://127.0.0.1:8002>(聊天页 `/`、知识库管理页 `/kb`)。
+`make` 缺失时先装:`winget install ezwinports.make`。注意 8001 落 Windows 保留端口段(winerror 10013),应用固定走 8002。
+分步手动等价流程如下(8000 口径为 ch01 历史遗存):
+
 ```bash
 cp .env.example .env   # 填入真实 key(若已配置 .env 则跳过)
 uv sync
@@ -12,7 +16,7 @@ docker compose up -d   # MySQL 8.4 @ 宿主机 3307;首建自动执行 sql/ch02.
 uv run uvicorn app.main:app --port 8000
 ```
 
-浏览器打开 <http://localhost:8000> 即聊天页。注意:本机若设置了 `http_proxy`(哪怕代理已失效),
+浏览器打开 <http://localhost:8000> 即聊天页(ch03 起推荐直接 `make dev`,应用在 <http://127.0.0.1:8002>)。注意:本机若设置了 `http_proxy`(哪怕代理已失效),
 uvicorn 出站调模型 API 会 502 Connection error——启动前 `unset http_proxy https_proxy`
 (或 `env -u http_proxy -u https_proxy uv run uvicorn ...`)。
 
