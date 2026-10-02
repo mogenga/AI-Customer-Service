@@ -77,6 +77,13 @@ class KnowledgeChunkRepo:
             )
         await self.session.commit()
 
+    async def list_all(self, limit: int = 2000) -> list[KnowledgeChunkORM]:
+        """管理页(/kb)全量列出,按 id 升序(演示库规模,一次拿全)。"""
+        result = await self.session.execute(
+            select(KnowledgeChunkORM).order_by(KnowledgeChunkORM.id.asc()).limit(limit)
+        )
+        return list(result.scalars().all())
+
     async def delete_all(self) -> None:
         """--rebuild 用:DELETE 清空(TRUNCATE 会撞 prev/next 自引用外键)。"""
         await self.session.execute(delete(KnowledgeChunkORM))

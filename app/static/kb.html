@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>知识库管理</title>
+<style>
+  :root {
+    --orange: #FF6B1A;
+    --orange-bright: #FF8A3D;
+    --orange-deep: #D64C00;
+    --orange-soft: #FFE8D6;
+    --paper: #FFF9F2;
+    --ink: #2B1A0E;
+    --ink-soft: #6B5240;
+    --line: #E8D5C0;
+    --white: #FFFFFF;
+    --ok: #2E8B57;
+    --warn: #C2571A;
+    --font: "PingFang SC", "Microsoft YaHei", "Source Han Sans SC", "Noto Sans CJK SC", sans-serif;
+    --mono: "Cascadia Mono", "Consolas", "Courier New", monospace;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: var(--font); color: var(--ink);
+    background: repeating-conic-gradient(var(--orange-soft) 0% 25%, var(--paper) 0% 50%) 0 0 / 24px 24px;
+    padding: 24px 16px; min-height: 100vh;
+  }
+  .console {
+    max-width: 1080px; margin: 0 auto; background: var(--paper);
+    border: 3px solid var(--ink); border-radius: 18px;
+    box-shadow: 8px 8px 0 var(--orange-deep); overflow: hidden;
+  }
+  header {
+    background: var(--orange); color: #fff; padding: 14px 20px;
+    display: flex; align-items: baseline; gap: 12px;
+    border-bottom: 3px solid var(--ink);
+  }
+  header h1 { font-size: 20px; letter-spacing: 1px; }
+  header a { color: var(--orange-soft); font-size: 13px; text-decoration: none; margin-left: auto; }
+  header a:hover { color: #fff; text-decoration: underline; }
+  main { padding: 20px; display: grid; gap: 18px; }
+  section {
+    background: var(--white); border: 2px solid var(--line); border-radius: 12px; padding: 16px;
+  }
+  section h2 {
+    font-size: 15px; color: var(--orange-deep); margin-bottom: 12px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  section h2 .tag { font-size: 11px; color: var(--ink-soft); font-weight: normal; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; }
+  th { background: var(--orange-soft); color: var(--ink); white-space: nowrap; }
+  td.num { font-family: var(--mono); }
+  tr.clickable { cursor: pointer; }
+  tr.clickable:hover { background: var(--orange-soft); }
+  tr.selected { background: var(--orange-soft); }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; border: 1px solid; }
+  .pill.done { color: var(--ok); border-color: var(--ok); }
+  .pill.pending { color: var(--warn); border-color: var(--warn); }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+  .field { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 140px; }
+  .field label { font-size: 12px; color: var(--ink-soft); }
+  input, textarea, select {
+    font-family: var(--font); font-size: 13px; color: var(--ink);
+    border: 2px solid var(--line); border-radius: 8px; padding: 7px 10px; background: #fff;
+  }
+  input:focus, textarea:focus, select:focus { outline: none; border-color: var(--orange); }
+  textarea { resize: vertical; min-height: 56px; }
+  button {
+    font-family: var(--font); font-size: 13px; font-weight: bold; color: #fff;
+    background: var(--orange); border: 2px solid var(--orange-deep); border-radius: 8px;
+    padding: 8px 18px; cursor: pointer; box-shadow: 3px 3px 0 var(--orange-deep);
+  }
+  button:hover { background: var(--orange-bright); }
+  button:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--orange-deep); }
+  button:disabled { opacity: .5; cursor: wait; }
+  .msg { font-size: 12px; font-family: var(--mono); white-space: pre-wrap; margin-top: 10px; min-height: 15px; }
+  .msg.ok { color: var(--ok); }
+  .msg.err { color: #C0392B; }
+  pre.chunk {
+    background: #FFFDF8; border: 1px dashed var(--line); border-radius: 8px;
+    padding: 8px 10px; font-size: 12px; white-space: pre-wrap; word-break: break-all;
+    max-height: 220px; overflow: auto; font-family: var(--mono);
+  }
+  .hit { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-top: 8px; background: #FFFDF8; }
+  .hit .q { font-weight: bold; font-size: 13px; }
+  .hit .a { font-size: 12px; color: var(--ink-soft); margin-top: 4px; white-space: pre-wrap; }
+  .hit .meta { font-size: 11px; color: var(--ink-soft); font-family: var(--mono); margin-top: 6px; }
+  .empty { color: var(--ink-soft); font-size: 12px; padding: 8px 2px; }
+</style>
+</head>
+<body>
+<div class="console">
+  <header>
+    <h1>📚 知识库管理</h1>
+    <span style="font-size:12px;opacity:.85">录入 → 补 Pending → 检索自测</span>
+    <a href="/">← 返回对话页</a>
+  </header>
+  <main>
+
+    <section>
+      <h2>📦 材料清单与切块预览 <span class="tag">点击行展开该材料的切块</span></h2>
+      <table id="materials">
+        <thead><tr><th>材料</th><th>类型</th><th>切块数</th><th>已向量化</th><th>待向量化</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div id="chunks" class="empty">↑ 点击材料行查看切块预览</div>
+    </section>
+
+    <section>
+      <h2>✍️ 手工录入 <span class="tag">落库为 pending,去下面「补 Pending」完成向量化</span></h2>
+      <div class="row">
+        <div class="field"><label>分类 category *</label><input id="e-category" placeholder="如 手工知识 / 对话挖掘"></div>
+        <div class="field"><label>内容类型 content_type</label>
+          <select id="e-type">
+            <option value="manual">manual</option>
+            <option value="faq">faq</option>
+            <option value="policy">policy</option>
+            <option value="manual_doc">manual_doc</option>
+          </select>
+        </div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <div class="field"><label>问法 questions *(多条换行分隔)</label><textarea id="e-questions" placeholder="用户会怎么问?&#10;可写多个问法,一行一个"></textarea></div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <div class="field"><label>答案 answer *</label><textarea id="e-answer" placeholder="知识正文(进向量化文本)"></textarea></div>
+      </div>
+      <div class="row" style="margin-top:12px; justify-content:flex-end">
+        <button id="e-submit">入库(pending)</button>
+      </div>
+      <div id="e-msg" class="msg"></div>
+    </section>
+
+    <section>
+      <h2>⚡ 向量化补 Pending <span class="tag">对全部 pending 跑 Phase B:embed → Milvus upsert → 回填 done</span></h2>
+      <div class="row" style="align-items:center">
+        <button id="v-run">补 Pending 向量化</button>
+        <span id="v-state" style="font-size:12px;color:var(--ink-soft)"></span>
+      </div>
+      <div id="v-msg" class="msg"></div>
+    </section>
+
+    <section>
+      <h2>🔍 检索自测 <span class="tag">与 query_faq 在线路径逐环相同(仅 done 块可被召回)</span></h2>
+      <div class="row">
+        <div class="field" style="flex:3"><label>查询问句</label><input id="s-query" placeholder="如:邮费是多少 / 运费怎么算"></div>
+        <div class="field" style="flex:0; min-width:90px"><label>top_k</label><input id="s-topk" type="number" min="1" max="10" value="3"></div>
+        <button id="s-run" style="align-self:flex-end">检索</button>
+      </div>
+      <div id="s-results"></div>
+      <div id="s-msg" class="msg"></div>
+    </section>
+
+  </main>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const API = "/api/kb";
+
+async function api(path, opts = {}) {
+  const r = await fetch(API + path, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || (typeof data === "string" ? data : r.statusText));
+  return data;
+}
+
+function setMsg(id, text, ok) { const el = $(id); el.textContent = text; el.className = "msg " + (ok ? "ok" : "err"); }
+
+/* ── 材料清单 + 切块预览 ── */
+let MATERIALS = [];
+async function loadMaterials() {
+  MATERIALS = await api("/materials");
+  const tb = $("materials").querySelector("tbody");
+  tb.innerHTML = MATERIALS.map(m => `
+    <tr class="clickable" data-key="${m.key}">
+      <td>${m.root}</td><td>${m.content_type}</td>
+      <td class="num">${m.chunk_count}</td><td class="num">${m.done}</td>
+      <td class="num">${m.pending ? `<span class="pill pending">${m.pending}</span>` : 0}</td>
+    </tr>`).join("") || `<tr><td colspan="5" class="empty">库是空的——去「手工录入」或跑 build_knowledge</td></tr>`;
+  tb.querySelectorAll("tr.clickable").forEach(tr => tr.addEventListener("click", () => {
+    tb.querySelectorAll("tr").forEach(x => x.classList.remove("selected"));
+    tr.classList.add("selected");
+    loadChunks(tr.dataset.key);
+  }));
+}
+async function loadChunks(key) {
+  const [contentType, ...rest] = key.split(":");
+  const root = rest.join(":");
+  const rows = await api(`/chunks?content_type=${encodeURIComponent(contentType)}&root=${encodeURIComponent(root)}`);
+  $("chunks").innerHTML = rows.length
+    ? `<table><thead><tr><th>#</th><th>问法</th><th>正文切块</th><th>路径</th><th>状态</th></tr></thead><tbody>${
+        rows.map(r => `<tr>
+          <td class="num">${r.id}</td>
+          <td style="white-space:pre-wrap;max-width:220px">${escapeHtml(r.questions)}</td>
+          <td><pre class="chunk">${escapeHtml(r.answer)}</pre></td>
+          <td style="font-size:11px;color:var(--ink-soft)">${escapeHtml(r.section_path || "-")}</td>
+          <td><span class="pill ${r.vectorize_status}">${r.vectorize_status}</span></td>
+        </tr>`).join("")}</tbody></table>`
+    : `<div class="empty">该材料暂无切块</div>`;
+}
+function escapeHtml(s) { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; }
+
+/* ── 手工录入 ── */
+$("e-submit").addEventListener("click", async () => {
+  const btn = $("e-submit"); btn.disabled = true;
+  setMsg("e-msg", "入库中…", true);
+  try {
+    const out = await api("/entries", { method: "POST", body: {
+      category: $("e-category").value, questions: $("e-questions").value,
+      answer: $("e-answer").value, content_type: $("e-type").value,
+    }});
+    setMsg("e-msg", `✅ 已入库 id=${out.id}(pending)——记得点「补 Pending 向量化」`, true);
+    $("e-category").value = $("e-questions").value = $("e-answer").value = "";
+    await loadMaterials();
+  } catch (e) { setMsg("e-msg", `❌ ${e.message}`, false); }
+  btn.disabled = false;
+});
+
+/* ── 向量化补 Pending ── */
+$("v-run").addEventListener("click", async () => {
+  const btn = $("v-run"); btn.disabled = true;
+  $("v-state").textContent = "向量化中…(embed → Milvus → 回填)";
+  setMsg("v-msg", "", true);
+  try {
+    const out = await api("/vectorize", { method: "POST" });
+    setMsg("v-msg", `✅ 本次向量化 ${out.vectorized} 块(集合 ${out.collection})`, true);
+    $("v-state").textContent = "";
+    await loadMaterials();
+  } catch (e) {
+    setMsg("v-msg", `❌ ${e.message}`, false);
+    $("v-state").textContent = "";
+  }
+  btn.disabled = false;
+});
+
+/* ── 检索自测 ── */
+$("s-run").addEventListener("click", async () => {
+  const btn = $("s-run"); btn.disabled = true;
+  setMsg("s-msg", "检索中…(embed → Milvus top-K → MySQL 回查)", true);
+  $("s-results").innerHTML = "";
+  try {
+    const out = await api("/search", { method: "POST", body: { query: $("s-query").value, top_k: Number($("s-topk").value) || 0 } });
+    setMsg("s-msg", `「${out.query}」命中 ${out.hits}/${out.top_k}`, out.hits > 0);
+    $("s-results").innerHTML = out.results.map((r, i) => `
+      <div class="hit">
+        <div class="q">#${i + 1} ${escapeHtml(r.question.split("\n")[0])}</div>
+        <div class="a">${escapeHtml(r.answer)}</div>
+        <div class="meta">id=${r.id} · ${escapeHtml(r.category)} · ${escapeHtml(r.section_path || "-")} · ${r.content_type} · <span class="pill ${r.vectorize_status}">${r.vectorize_status}</span></div>
+      </div>`).join("") || `<div class="empty">无命中——检查该知识是否已「补 Pending」(pending 块不在向量库里)</div>`;
+  } catch (e) { setMsg("s-msg", `❌ ${e.message}`, false); }
+  btn.disabled = false;
+});
+
+loadMaterials();
+</script>
+</body>
+</html>

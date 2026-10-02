@@ -40,6 +40,7 @@ from app.services.session_store_mysql import MysqlSessionStore
 from app.tools import build_tools
 from app.api.routes_chat import create_chat_router
 from app.api.routes_extract import create_extract_router
+from app.api.routes_kb import create_kb_router
 
 
 def create_app(
@@ -96,11 +97,20 @@ def create_app(
     app.state.store = store
     app.include_router(create_chat_router(chat_service, settings))
     app.include_router(create_extract_router(extraction_service, settings))
+    # 知识库录入页(/kb):DB 支撑的管理页,仅在自建引擎的生产形态挂载(InMemory 单测形态无 DB 依赖)
+    if engine is not None:
+        # 懒构造 embedder/store,装配期不依赖 SiliconFlow/Milvus 在线
+        app.include_router(create_kb_router(session_factory, settings))
 
     @app.get("/", include_in_schema=False)
     async def index() -> FileResponse:
         """客服对话页(自包含单文件,同源无 CORS)。"""
         return FileResponse(Path(__file__).parent / "static" / "index.html")
+
+    @app.get("/kb", include_in_schema=False)
+    async def kb() -> FileResponse:
+        """知识库录入页(材料清单/切块预览/手工录入/向量化补 Pending/检索自测)。"""
+        return FileResponse(Path(__file__).parent / "static" / "kb.html")
 
     return app
 
