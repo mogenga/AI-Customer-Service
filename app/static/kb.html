@@ -125,10 +125,10 @@
     display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
   }
   .num {
-    font-family: var(--mono); font-size: 11px; font-weight: bold;
+    font-family: var(--mono); font-size: 14px; font-weight: bold;
     color: var(--white); background: var(--orange);
-    padding: 3px 7px; letter-spacing: 1px; flex-shrink: 0;
-    border-radius: 3px; box-shadow: 2px 2px 0 var(--orange-soft);
+    padding: 3px 10px; letter-spacing: 1px; flex-shrink: 0;
+    border-radius: 4px; box-shadow: 2px 2px 0 var(--orange-soft);
   }
   section > .desc { font-size: 12.5px; color: var(--ink-soft); line-height: 1.8; margin-bottom: 12px; }
 
@@ -257,7 +257,7 @@
     </div>
 
     <section>
-      <h2><span class="num">①</span>手工录入 <span class="badge blue">正文贴这里</span></h2>
+      <h2><span class="num">1</span>手工录入 <span class="badge blue">正文贴这里</span></h2>
       <div class="desc">
         按标题层级切块、超长递归切、块间重叠裁到最近句号、大表格按行拆并复制表头——这四条在下面的预览里逐块标出来。
         重复按「问法 + 正文」的指纹判定,同一份正文重复录入会全跳过。
@@ -288,7 +288,7 @@
     </section>
 
     <section>
-      <h2><span class="num">②</span>建库材料 <span class="badge blue" id="m-badge">读取中…</span></h2>
+      <h2><span class="num">2</span>建库材料 <span class="badge blue" id="m-badge">读取中…</span></h2>
       <div class="desc">
         data/knowledge/ 下的文档是离线建库的输入。这里的块数是<b>就地切出来</b>的
         (dry-run,不写库、不碰 Milvus、不调网关),点「看切块」把结果送到下方逐块看。
@@ -304,7 +304,7 @@
     </section>
 
     <section>
-      <h2><span class="num">③</span>对话挖知识 <span class="badge blue" id="mi-badge">读取中…</span></h2>
+      <h2><span class="num">3</span>对话挖知识 <span class="badge blue" id="mi-badge">读取中…</span></h2>
       <div class="desc">
         历史客服对话分批喂给 LLM 抽问答对,先落暂存表,再整体去重入库。
         三个状态的落差就是去重那一刀:抽出多少、留下多少、丢了多少。
@@ -326,7 +326,7 @@
     </section>
 
     <section>
-      <h2><span class="num">④</span>向量化与双写 <span class="badge" id="v-badge">读取中…</span></h2>
+      <h2><span class="num">4</span>向量化与双写 <span class="badge" id="v-badge">读取中…</span></h2>
       <div class="desc">
         MySQL 是原文权威源,Milvus 只存向量。靠 <b>vectorize_status</b>:写 MySQL 记 pending,
         嵌入后按主键 upsert 进 Milvus、回标 done。故意中断再点「向量化待补块」,漏掉的块会被捡起来补齐。
@@ -345,7 +345,7 @@
     </section>
 
     <section>
-      <h2><span class="num">⑤</span>检索自测 <span class="badge blue">换个说法问一句</span></h2>
+      <h2><span class="num">5</span>检索自测 <span class="badge blue">换个说法问一句</span></h2>
       <div class="desc">
         问题向量化后到 Milvus 按相似度取 Top-K。「邮费是多少」这类换说法的问法,
         靠的是与运费政策那块<b>语义相近</b>——词面查表做不到这件事(词面 LIKE 是 ch02 的旧路)。
