@@ -10,14 +10,15 @@
     --orange-bright: #FF8A3D;
     --orange-deep: #D64C00;
     --orange-soft: #FFE8D6;
+    --orange-mist: #FFF3E6;
     --paper: #FFF9F2;
     --ink: #2B1A0E;
     --ink-soft: #6B5240;
-    --line: #E8D5C0;
+    --line: #F2DFC9;
     --white: #FFFFFF;
     --ok: #2E8B57;
     --warn: #C2571A;
-    --shadow-card: 4px 4px 0 rgba(43, 26, 14, 0.18);
+    --shadow-card: 4px 4px 0 var(--orange-soft);
     --shadow-btn: 3px 3px 0 var(--orange-deep);
     --font: "PingFang SC", "Microsoft YaHei", "Source Han Sans SC", "Noto Sans CJK SC", sans-serif;
     --mono: "Cascadia Mono", "Consolas", "Courier New", monospace;
@@ -26,13 +27,13 @@
   body {
     font-family: var(--font); color: var(--ink); min-height: 100vh;
     background:
-      repeating-conic-gradient(var(--orange-soft) 0% 25%, var(--paper) 0% 50%) 0 0 / 24px 24px;
+      repeating-conic-gradient(var(--orange-mist) 0% 25%, var(--paper) 0% 50%) 0 0 / 24px 24px;
     padding: 24px 16px;
   }
   .console {
     max-width: 1080px; margin: 0 auto; background: var(--paper);
-    border: 3px solid var(--ink); border-radius: 18px;
-    box-shadow: 8px 8px 0 rgba(43, 26, 14, 0.25);
+    border: 3px solid var(--orange); border-radius: 18px;
+    box-shadow: 8px 8px 0 rgba(255, 107, 26, 0.22);
     overflow: hidden;
     animation: console-in 0.35s steps(6) both;
   }
@@ -46,52 +47,55 @@
     to   { transform: translateY(0);   opacity: 1; }
   }
 
-  /* ── 顶栏(与对话页同族:墨底 + 橙标题 + 像素 LIVE 灯)── */
+  /* ── 顶栏(亮橙暖调)── */
   header {
-    background: var(--ink); color: var(--paper);
+    background: linear-gradient(180deg, var(--orange-bright), var(--orange));
+    color: var(--white);
     padding: 14px 18px;
     display: flex; align-items: center; gap: 14px;
-    border-bottom: 3px solid var(--ink);
+    border-bottom: 3px solid var(--orange-deep);
   }
   .sprite { width: 40px; height: 40px; flex-shrink: 0; display: grid; place-items: center;
-            background: var(--orange); border: 2px solid var(--orange-deep); font-size: 20px; }
+            background: var(--white); border: 2px solid var(--orange-deep); border-radius: 8px; font-size: 20px; }
   .title-block { line-height: 1.2; }
-  .title-block h1 { font-size: 18px; font-weight: 700; letter-spacing: 2px; color: var(--orange-bright); }
+  .title-block h1 { font-size: 18px; font-weight: 700; letter-spacing: 2px; color: var(--white);
+                    text-shadow: 2px 2px 0 var(--orange-deep); }
   .title-block .sub {
     font-family: var(--mono); font-size: 10px; letter-spacing: 3px;
-    color: var(--paper); opacity: 0.65; margin-top: 2px;
+    color: var(--white); opacity: 0.8; margin-top: 2px;
   }
   .header-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
   .live {
     display: flex; align-items: center; gap: 6px;
     font-family: var(--mono); font-size: 10px; letter-spacing: 1px;
-    color: var(--orange-bright); border: 2px solid var(--orange); padding: 4px 8px;
+    color: var(--white); border: 2px solid rgba(255, 255, 255, 0.75); padding: 4px 8px;
+    border-radius: 3px;
   }
-  .live .dot { width: 8px; height: 8px; background: var(--orange); animation: blink 1s steps(2) infinite; }
+  .live .dot { width: 8px; height: 8px; background: var(--white); animation: blink 1s steps(2) infinite; }
   .back {
     font-family: var(--mono); font-size: 11px; letter-spacing: 1px;
-    color: var(--paper); text-decoration: none;
-    border: 2px solid var(--line); padding: 5px 10px;
+    color: var(--white); text-decoration: none;
+    border: 2px solid rgba(255, 255, 255, 0.6); padding: 5px 10px; border-radius: 3px;
   }
-  .back:hover { color: var(--orange-bright); border-color: var(--orange); }
+  .back:hover { background: rgba(255, 255, 255, 0.18); }
 
-  /* ── 内容区(扫描线底纹 + 橙色滚动条,同对话页)── */
+  /* ── 内容区(浅扫描线 + 橙色滚动条)── */
   main {
     padding: 20px 18px 24px; display: grid; gap: 18px;
     background:
-      repeating-linear-gradient(0deg, rgba(43, 26, 14, 0.025) 0 1px, transparent 1px 4px),
+      repeating-linear-gradient(0deg, rgba(255, 107, 26, 0.03) 0 1px, transparent 1px 4px),
       var(--paper);
     scrollbar-width: thin;
     scrollbar-color: var(--orange) var(--orange-soft);
   }
   main::-webkit-scrollbar { width: 10px; }
   main::-webkit-scrollbar-track { background: var(--orange-soft); }
-  main::-webkit-scrollbar-thumb { background: var(--orange); border: 2px solid var(--orange-soft); }
+  main::-webkit-scrollbar-thumb { background: var(--orange); border: 2px solid var(--orange-soft); border-radius: 3px; }
 
-  /* ── 卡片(像素弹药匣:墨边 + 硬阴影 + 像素耳)── */
+  /* ── 卡片(浅色弹药匣:暖边 + 橙影 + 像素耳)── */
   section {
     position: relative;
-    background: var(--white); border: 2px solid var(--ink);
+    background: var(--white); border: 2px solid var(--line);
     border-radius: 10px; box-shadow: var(--shadow-card);
     padding: 16px;
     animation: pop 0.18s steps(3) both;
@@ -101,7 +105,7 @@
   section:nth-child(4) { animation-delay: 0.15s; }
   section::before {
     content: ""; position: absolute; top: -2px; left: -6px;
-    width: 6px; height: 6px; background: var(--white); border: 2px solid var(--ink);
+    width: 6px; height: 6px; background: var(--orange); border: 2px solid var(--orange-deep);
   }
   section h2 {
     font-size: 15px; margin-bottom: 12px;
@@ -109,21 +113,22 @@
   }
   .num {
     font-family: var(--mono); font-size: 11px; font-weight: bold;
-    color: var(--orange-bright); background: var(--ink);
+    color: var(--white); background: var(--orange);
     padding: 3px 7px; letter-spacing: 1px; flex-shrink: 0;
+    border-radius: 3px; box-shadow: 2px 2px 0 var(--orange-soft);
   }
   section h2 .tag { font-size: 11px; color: var(--ink-soft); font-weight: normal; }
 
-  /* ── 表格(像素行:悬停位移 + 硬阴影)── */
+  /* ── 表格(浅暖行:悬停浅橙,数字橙深)── */
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; }
   thead th {
-    background: var(--ink); color: var(--orange-bright);
+    background: var(--orange-soft); color: var(--orange-deep);
     font-family: var(--mono); font-size: 11px; letter-spacing: 1px;
   }
   td.num { font-family: var(--mono); color: var(--orange-deep); }
   tr.clickable { cursor: pointer; }
-  tr.clickable:hover td { background: var(--orange-soft); }
+  tr.clickable:hover td { background: var(--orange-mist); }
   tr.selected td { background: var(--orange-soft); }
   tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--orange); }
 
@@ -164,13 +169,13 @@
 
   /* ── 切块预览 & 检索命中 ── */
   pre.chunk {
-    background: #FFFDF8; border: 1px dashed var(--line); border-radius: 6px;
+    background: var(--orange-mist); border: 1px dashed var(--line); border-radius: 6px;
     padding: 8px 10px; font-size: 12px; white-space: pre-wrap; word-break: break-all;
     max-height: 220px; overflow: auto; font-family: var(--mono);
   }
   .hit {
     position: relative;
-    background: var(--white); border: 2px solid var(--ink); border-radius: 8px;
+    background: var(--white); border: 2px solid var(--line); border-radius: 8px;
     box-shadow: var(--shadow-card); padding: 10px 12px; margin-top: 8px;
     animation: pop 0.15s steps(3) both;
   }
@@ -184,15 +189,17 @@
   .hit .meta { font-size: 11px; color: var(--ink-soft); font-family: var(--mono); margin-top: 6px; }
   .empty { color: var(--ink-soft); font-size: 12px; padding: 8px 2px; }
 
-  /* ── 底部状态条(掌机 status bar)── */
+  /* ── 底部状态条(亮橙)── */
   .statusbar {
-    background: var(--ink); color: var(--orange-bright);
+    background: linear-gradient(180deg, var(--orange-bright), var(--orange));
+    color: var(--white);
     font-family: var(--mono); font-size: 11px; letter-spacing: 1px;
     padding: 8px 18px;
     display: flex; gap: 18px; flex-wrap: wrap;
-    border-top: 3px solid var(--ink);
+    border-top: 3px solid var(--orange-deep);
   }
-  .statusbar b { color: var(--paper); font-weight: bold; }
+  .statusbar b { color: var(--white); font-weight: bold; }
+  .statusbar span[style] { opacity: 0.8; }
 </style>
 </head>
 <body>
@@ -272,7 +279,7 @@
     <span>切块 <b id="sb-chunks">0</b></span>
     <span>已向量化 <b id="sb-done">0</b></span>
     <span>待向量化 <b id="sb-pending">0</b></span>
-    <span style="margin-left:auto; opacity:.65">KB CONSOLE v1</span>
+    <span style="margin-left:auto">KB CONSOLE v1</span>
   </div>
 </div>
 
