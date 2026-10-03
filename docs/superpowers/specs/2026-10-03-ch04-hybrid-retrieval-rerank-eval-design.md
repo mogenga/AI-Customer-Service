@@ -149,7 +149,7 @@ retrieve(query_dense_vec, query_text, strategy, top_k, category=None) -> list[(c
 
 - 入口 `rewrite(query) -> {normalized: str, synonyms: list[str]}`,LLM temperature=0,JSON 出参,解析失败降级为 `{normalized: query, synonyms: []}`(改写是增益不是闸门,坏了不挡检索)
 - 上线管线(query_faq 调用路径)= 改写 → hybrid → rerank;**四策略评估用裸问法,改写不进对比**(brainstorm 定稿)
-- 用途:dense 路只用 normalized(同义词稀释向量语义);BM25 路用 normalized + synonyms 拼接(词汇扩展只在词面匹配侧获益)
+- 用途:dense 路只用 normalized(同义词稀释向量语义);BM25 路用 normalized + synonyms 拼接(词汇扩展只在词面匹配侧获益);重排 query 同 dense,用 normalized(与被检证据同一语义基准,不掺词面噪声)
 - 同义词不落库、不拆存多份——纯检索侧运行时行为
 
 ## 6. 生成质量控制规格(已定稿)
@@ -163,6 +163,7 @@ retrieve(query_dense_vec, query_text, strategy, top_k, category=None) -> list[(c
 
 ### 拒答双闸与低置信度池
 
+- **prompt 替换而非仅增**:现 System Prompt 规则 2 的「检索未命中时按平台一般规则回答(7 天/15 天)」兜底条款**删除**,query_faq 未命中 hint 文案「未命中,请按平台一般规则回答并说明仅供参考」**替换**为「未命中,请告知用户暂无对应知识,不要按一般规则编造」——ch03 的兜底行为与本章拒答要求直接矛盾,只增不删会让验收 4 不可靠
 - **检索闸(工具内)**:rerank top1 分数 < `rerank_refusal_threshold`(配置,占位 0.3,实现期拿真实分数分布校准)→ query_faq 返回 `{"results":[],"hint":"检索证据不足…"}`,并经注入的 sink 落池 `source='retrieval_low_conf'`
 - **自评闸(生成侧)**:System Prompt 要求证据不足以回答时,输出以「【无法回答】」开头的明确拒答(告知已记录并转人工补知识);ChatService 流式结束后检测标记 → 落池 `source='self_check'`(reason=拒答原因摘录);拒答文本照常流出,前端可对前缀做样式强调
 - **落池通道**:`LowConfidenceSink` 异步 callable,`create_app` 以 session_factory 构造并注入两处——`build_tools`(检索闸,closure 持 cid)与 ChatService(自评闸);测试注入 fake。表字段:原话/来源会话/入口/原因/时间(DDL 已定)
@@ -172,8 +173,9 @@ retrieve(query_dense_vec, query_text, strategy, top_k, category=None) -> list[(c
 
 - `app/core/jobs.py`:`JobRunner`——白名单 dict(名字→异步 callable);`POST /api/jobs {"name": …, "params": {}}`:名字不在白名单 404,**前端传不进任何命令片段**;全局串行(asyncio.Lock,同时只跑一个,占用时 POST 409);日志经 stdout 重定向进环形缓冲(deque maxlen=500)同时回显终端
 - `GET /api/jobs` 最近作业列表;`GET /api/jobs/{id}` → `{status: running|done|failed, log: [...], started_at, finished_at, error}`;作业实例内存态,进程重启即清(可接受:作业产物落盘/落库才是真相)
-- 注册六个作业:`eval-rag`、`build-knowledge`、`materials`、`seed-conversations`、`mine-qa`、`vectorize`;params 白名单字段按各 job 现有 CLI 旗标最小集声明
-- **/kb 五个直调端点删除**,kb.html 全部改调 /api/jobs(轮询状态+日志)——不留第二入口;ch03 验收行为(建库/材料清单/挖种子/挖知识/向量补齐)回归测试跟着迁
+- 注册五个作业:`eval-rag`、`build-knowledge`(params 含 rebuild 语义)、`seed-conversations`、`mine-qa`、`vectorize`——对应 routes_kb.py 现有五个 POST 直调端点;`vectorize` 与 `eval-rag` 无 CLI 旗标,注册为无参 callable(params 必须为空对象)
+- **`GET /api/kb/materials` 保留**——它是读端点(材料清单与切块统计的页面数据源),不是作业;kb.html 的「再跑一次材料清单」按钮维持重取该 GET,不进作业注册表
+- **/kb 五个直调 POST 端点删除**,kb.html 全部改调 /api/jobs(轮询状态+日志)——不留第二入口;ch03 验收行为(建库/挖种子/挖知识/向量补齐)回归测试跟着迁
 
 ## 8. 评估体系规格(已定稿)
 
@@ -186,7 +188,8 @@ retrieve(query_dense_vec, query_text, strategy, top_k, category=None) -> list[(c
 
 - 5 桶 × 10 题 = 50 题:`A_policy` 政策类 / `B_model` 带具体型号(对标商品规格手册 12 型号)/ `C_colloquial` 口语含糊 / `E_multi` 复合多约束(需多块证据)/ `D_oob` 库外(期望拒答)
 - ground-truth 用 section_path/questions 关键词 signals(沿用 run_retrieval_eval 惯例,不 pin 重建后会漂移的 chunk id);前 4 桶可作答,D_oob 只进生成段
-- 题面只锚定 4 份样例文档(退货政策/商品FAQ/售后手册/商品规格手册),不锚定挖矿产物(内容随会话漂移)
+- 题面只锚定 4 份样例文档(退货政策/商品FAQ/售后手册/商品规格手册),不锚定挖矿产物(内容随会话漂移);`data/knowledge/商品规格手册.md` 目前未入库版本管理,本章随分支提交,并在 `CONTENT_TYPE_BY_NAME` 补显式映射(现状 fallback 到 "policy",升为显式 content_type)
+- 评估集编号:`{桶首字母}{两位序号}`(A01–A10 … E01–E10);sql/ch04.sql 注释中的 "A43" 为预制 DDL 原文,不改表,以本编号规则为准
 
 ### 指标定义(实现为纯函数,单测覆盖)
 
@@ -223,7 +226,7 @@ retrieve(query_dense_vec, query_text, strategy, top_k, category=None) -> list[(c
     "answer_coverage": {"dense": 0.0, "bm25": 0.0, "hybrid": 0.0, "hybrid_rerank": 0.0},
     "faithfulness": {"A_policy": {"faithful": 0, "total": 10}, …×4 桶},
     "oob_refusal_rate": 0.0,
-    "faithfulness_cases": [{"eval_id": "A43", "bucket": "…", "query": "…", "answer": "…",
+    "faithfulness_cases": [{"eval_id": "B03", "bucket": "…", "query": "…", "answer": "…",
                              "reason": "…", "citations": [ … ], "judge_model": "…"}]
   },
   "kpis": {"best_mrr": …, "best_mrr_strategy": "…", "colloquial_mrr_gain": …,
@@ -236,7 +239,8 @@ retrieve(query_dense_vec, query_text, strategy, top_k, category=None) -> list[(c
 
 ### 运行形态
 
-- CLI:`uv run python evals/run_rag_eval.py`(= `make eval-rag`);作业:`/api/jobs` name=`eval-rag` 同一入口
+- CLI:`uv run python evals/run_rag_eval.py`(= `make eval-rag`,Makefile 新增该目标);作业:`/api/jobs` name=`eval-rag` 同一入口
+- 配置增量(.env.example 同步):`RERANK_MODEL=BAAI/bge-reranker-v2-m3`、`RERANK_REFUSAL_THRESHOLD=0.3`、`JUDGE_MODEL`(缺省取 `llm_model`);重排与 embed 同 base_url/key,不新增端点配置
 - 规模:检索段 40 题 × 4 策略;生成段 40×4 + 50(上线管线)次生成 + 40 次裁判;LLM 调用约 300+,分钟级
 - 前置:MySQL + Milvus 在线、新 schema 集合已 rebuild、EMBED/RERANK key 配置;裁判走 `judge_model`
 
