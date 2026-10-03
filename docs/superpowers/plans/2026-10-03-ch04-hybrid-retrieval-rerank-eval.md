@@ -1168,11 +1168,11 @@ async def test_kb_post_endpoints_removed(...):  # POST /api/kb/build 等 → 404
 {"id": "B03", "bucket": "B_model", "query": "MH-W20 饮水机容量多大", "signals": ["MH-W20", "自动饮水机"], "expect_refusal": false}
 {"id": "B04", "bucket": "B_model", "query": "MH-W60 和 MH-W40 两款饮水机有什么区别", "signals": ["MH-W60", "MH-W40"], "expect_refusal": false}
 {"id": "B05", "bucket": "B_model", "query": "大型猫爬架 MH-CT30 承重多少", "signals": ["MH-CT30", "大型猫爬架"], "expect_refusal": false}
-{"id": "B06", "bucket": "B_model", "query": "恒温加热垫 MH-HP12 多少瓦", "signals": ["MH-HP12", "恒温加热垫"], "expect_refusal": false}
+{"id": "B06", "bucket": "B_model", "query": "恒温加热垫 MH-HP12 恒温多少度", "signals": ["MH-HP12", "恒温加热垫"], "expect_refusal": false}
 {"id": "B07", "bucket": "B_model", "query": "MH-HP20 加热垫有几档温度", "signals": ["MH-HP20", "加热垫"], "expect_refusal": false}
 {"id": "B08", "bucket": "B_model", "query": "自动喂食器 MH-FD10 和摄像头版 MH-FD30 差别是什么", "signals": ["MH-FD10", "MH-FD30"], "expect_refusal": false}
 {"id": "B09", "bucket": "B_model", "query": "MH-CAM1 看护摄像头有夜视功能吗", "signals": ["MH-CAM1"], "expect_refusal": false}
-{"id": "B10", "bucket": "B_model", "query": "猫砂盆 Max MH-LP200 卖多少钱", "signals": ["MH-LP200", "智能猫砂盆 Max"], "expect_refusal": false}
+{"id": "B10", "bucket": "B_model", "query": "智能猫砂盆 Max MH-LP200 适合多重的猫", "signals": ["MH-LP200", "智能猫砂盆 Max"], "expect_refusal": false}
 {"id": "C01", "bucket": "C_colloquial", "query": "买东西还要另外出运费吗", "signals": ["运费怎么算", "邮费"], "expect_refusal": false}
 {"id": "C02", "bucket": "C_colloquial", "query": "几天能到我手上啊", "signals": ["发货时效多久", "发货"], "expect_refusal": false}
 {"id": "C03", "bucket": "C_colloquial", "query": "买贵了能退差价不", "signals": ["价格保护", "价格保护怎么申请"], "expect_refusal": false}
