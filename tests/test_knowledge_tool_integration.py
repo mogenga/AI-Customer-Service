@@ -36,9 +36,12 @@ async def test_query_faq_end_to_end(session_factory, milvus_client):
             KnowledgeChunkORM(category="商品FAQ", questions="怎么开发票?", answer="备注抬头。",
                               content_type="faq", is_key_clause=0),
         ])
-    # 手工 upsert:让「邮费」类查询向量命中第一条。
+    # 手工 upsert_full:让「邮费」类查询向量命中第一条(v2 schema 需全字段,text 进 BM25 索引)。
     # 向量方向须随条目变化(T8 教训):[0.9]*8 与 [0.1]*8 平行,COSINE 相似度恒 1.0,排序退化任意序
-    await store.upsert([ids[0], ids[1]], [[0.9, 0.1] + [0.0] * 6, [0.1, 0.9] + [0.0] * 6])
+    await store.upsert_full([ids[0], ids[1]],
+                            ["退货政策\n邮费政策\n满99包邮,未满8元。", "商品FAQ\n怎么开发票?\n备注抬头。"],
+                            [[0.9, 0.1] + [0.0] * 6, [0.1, 0.9] + [0.0] * 6],
+                            ["退货政策", "商品FAQ"])
 
     class QueryAwareEmbedder:
         async def aembed_documents(self, texts):

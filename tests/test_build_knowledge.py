@@ -119,9 +119,9 @@ async def test_resume_after_upsert_failure_no_duplicates(session_factory, milvus
             self._real = real
             self.calls = 0
 
-        async def upsert(self, ids, vectors):
+        async def upsert_full(self, ids, texts, vectors, categories):
             self.calls += 1
-            await self._real.upsert(ids, vectors)   # 先真写:向量已落 Milvus,回填未做
+            await self._real.upsert_full(ids, texts, vectors, categories)   # 先真写:向量已落 Milvus,回填未做
             raise RuntimeError("模拟回填前中断")     # 写完即崩:backfill 不执行,行仍 pending
 
         def __getattr__(self, name):

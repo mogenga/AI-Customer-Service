@@ -32,7 +32,9 @@ async def run_phase_b(deps: VectorizeDeps, progress=None) -> int:
                 break
             texts = [build_vector_text(r.category, r.questions, r.answer) for r in rows]
             vectors = await embed_texts(deps.embedder, texts, deps.dim)
-            await deps.store.upsert([r.id for r in rows], vectors)
+            # ch04 v2 schema:全字段写(id/text/vector/category),sparse 服务端 BM25 Function 从 text 生成
+            await deps.store.upsert_full([r.id for r in rows], texts, vectors,
+                                         [r.category for r in rows])
             await repo.backfill_done([(r.id, str(r.id)) for r in rows])
             total += len(rows)
             if progress:

@@ -43,15 +43,37 @@ async def seed_chunks(session_factory, n=5):
         return await repo.insert_chunks(rows)
 
 
+class RecordingStore:
+    """FakeStore 形态(记录 upsert_full 调用供断言),写入透传真 store:不绕过真 Milvus。"""
+
+    def __init__(self, real):
+        self._real = real
+        self.calls = []
+
+    async def upsert_full(self, ids, texts, vectors, categories):
+        self.calls.append({"ids": ids, "texts": texts, "vectors": vectors,
+                           "categories": categories})
+        await self._real.upsert_full(ids, texts, vectors, categories)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
 async def test_phase_b_completes_and_backfills(session_factory, milvus_client):
     client, collection = milvus_client
     ids = await seed_chunks(session_factory, 5)
     store = KnowledgeVectorStore(client, collection, dim=8)
     await store.ensure_collection()
-    deps = VectorizeDeps(session_factory=session_factory, store=store, embedder=FakeEmbedder(),
+    recorder = RecordingStore(store)
+    deps = VectorizeDeps(session_factory=session_factory, store=recorder, embedder=FakeEmbedder(),
                          dim=8, batch_size=2)
     done = await run_phase_b(deps)
     assert done == 5
+    # 写路径形态钉:upsert_full 收到的是 build_vector_text 产物 + 各 chunk 的 category
+    assert recorder.calls and all(len(c["ids"]) == len(c["texts"]) == len(c["vectors"])
+                                  == len(c["categories"]) for c in recorder.calls)
+    assert recorder.calls[0]["texts"][0] == "退货政策\n节0\n内容0。内容0补充。"
+    assert all(c == "退货政策" for c in recorder.calls[0]["categories"])
     async with session_factory() as s:
         rows = await KnowledgeChunkRepo(s).get_by_ids(ids)
         assert all(r.vectorize_status == "done" and r.vector_id == str(r.id) for r in rows)
