@@ -79,5 +79,14 @@ def test_ch03_settings_defaults():
     assert s.chunk_max_chars == 500
     assert s.chunk_overlap_chars == 80
     assert s.embed_batch_size == 64
-    assert s.faq_top_k == 3
+    assert s.faq_top_k == 10
     assert s.mine_batch_sessions == 20
+
+
+def test_ch04_settings_defaults():
+    s = Settings(**_base_kwargs())
+    assert s.rerank_model == "BAAI/bge-reranker-v2-m3"
+    assert s.rerank_refusal_threshold == 0.3
+    assert s.judge_model == ""
+    assert s.hybrid_candidates == 50
+    assert s.faq_top_k == 10

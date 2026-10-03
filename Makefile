@@ -11,3 +11,8 @@ dev:
 
 test:
 	uv run pytest -q
+
+.PHONY: eval-rag
+
+eval-rag:
+	uv run python evals/run_rag_eval.py

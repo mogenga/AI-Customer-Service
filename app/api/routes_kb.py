@@ -25,8 +25,6 @@ from app.knowledge.texts import is_key_clause, normalize_text
 from app.repositories.knowledge_chunks import KnowledgeChunkRepo
 
 DATA_DIR = Path("data/knowledge")
-# 文件名(去扩展名)→ content_type;与 app/jobs/build_knowledge.py 同一张表
-CONTENT_TYPE_BY_NAME = {"商品FAQ": "faq", "退货政策": "policy", "售后手册": "manual"}
 
 
 def _content_type_for(path: Path) -> str:

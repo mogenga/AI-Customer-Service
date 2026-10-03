@@ -23,7 +23,7 @@ from app.knowledge.texts import normalize_text
 from app.repositories.knowledge_chunks import KnowledgeChunkRepo
 
 # 文件名(去扩展名)→ content_type;未列出的默认 policy
-CONTENT_TYPE_BY_NAME = {"商品FAQ": "faq", "退货政策": "policy", "售后手册": "manual"}
+CONTENT_TYPE_BY_NAME = {"商品FAQ": "faq", "退货政策": "policy", "售后手册": "manual", "商品规格手册": "manual"}
 
 
 def content_type_for(path: Path) -> str:

@@ -37,8 +37,14 @@ class Settings(BaseSettings):
     chunk_max_chars: int = 500       # 单块上限(字)
     chunk_overlap_chars: int = 80    # 相邻块重叠(字)
     embed_batch_size: int = 64       # Phase B 每批向量化条数
-    faq_top_k: int = 3               # query_faq 召回条数,与 ch02 LIKE limit=3 对齐
+    faq_top_k: int = 10              # query_faq 召回条数(ch04 起带引用角标,Top-10)
     mine_batch_sessions: int = 20    # 挖矿每批会话数
+
+    # ── ch04:混合检索与重排 ──
+    rerank_model: str = "BAAI/bge-reranker-v2-m3"
+    rerank_refusal_threshold: float = 0.3   # 检索闸占位值,评估跑出真实分数分布后校准
+    judge_model: str = ""                   # 评估裁判模型;空 → 取 llm_model
+    hybrid_candidates: int = 50             # hybrid 两路各召回条数
 
     @property
     def db_url(self) -> URL:

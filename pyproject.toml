@@ -13,13 +13,13 @@ dependencies = [
     "sqlalchemy>=2.0",
     "asyncmy>=0.2.9",
     "pymilvus>=3.0.2",
+    "httpx>=0.28.1",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.25",
-    "httpx>=0.28",
 ]
 
 [tool.pytest.ini_options]

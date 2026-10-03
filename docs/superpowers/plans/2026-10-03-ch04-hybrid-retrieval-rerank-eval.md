@@ -114,7 +114,7 @@ class FaithCaseORM(Base):
     citations: Mapped[list | None] = mapped_column(JSON, nullable=True)
     judge_model: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(ENUM("未解决", "已解决", "无需解决"), default="未解决")
-    seen_count: Mapped[int] = mapped_column(BIGINT(unsigned=True), default=1)
+    seen_count: Mapped[int] = mapped_column(INTEGER(unsigned=True), default=1)   # DDL: INT UNSIGNED——不是 BIGINT,评审曾抓到此漂移
     first_seen_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     resolution: Mapped[str | None] = mapped_column(String(300), nullable=True)

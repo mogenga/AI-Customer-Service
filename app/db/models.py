@@ -1,9 +1,9 @@
 # app/db/models.py
-"""六个 ORM,严格对齐 sql/ch02.sql、sql/ch03.sql 的 DDL;改表先改 DDL 再改这里。"""
+"""八个 ORM,严格对齐 sql/ch02.sql、sql/ch03.sql、sql/ch04.sql 的 DDL;改表先改 DDL 再改这里。"""
 from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, String, Text, func
-from sqlalchemy.dialects.mysql import BIGINT, ENUM, JSON, TINYINT
+from sqlalchemy.dialects.mysql import BIGINT, ENUM, INTEGER, JSON, TINYINT
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -91,3 +91,36 @@ class QaStagingORM(Base):
     answer: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(ENUM("extracted", "kept", "discarded"), default="extracted", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class LowConfidenceQuestionORM(Base):
+    __tablename__ = "low_confidence_questions"
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    conversation_id: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("conversations.id"), nullable=True
+    )
+    raw_question: Mapped[str] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(ENUM("retrieval_low_conf", "self_check", "user_feedback"))
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class FaithCaseORM(Base):
+    __tablename__ = "faith_cases"
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    eval_id: Mapped[str] = mapped_column(String(16), unique=True)
+    bucket: Mapped[str] = mapped_column(String(24))
+    query: Mapped[str] = mapped_column(String(512))
+    strategy: Mapped[str] = mapped_column(String(24), default="hybrid_rerank")
+    answer: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+    citations: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    judge_model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(ENUM("未解决", "已解决", "无需解决"), default="未解决")
+    seen_count: Mapped[int] = mapped_column(INTEGER(unsigned=True), default=1)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    resolution: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
