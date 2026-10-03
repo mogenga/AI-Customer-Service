@@ -46,6 +46,8 @@ def test_get_embedder_cached_per_key(monkeypatch):
     s1 = Settings(**_settings_kwargs())
     assert mod.get_embedder(s1) is mod.get_embedder(s1)  # 同参数两次 → 同一实例
     assert len(created) == 1                             # 只构造一次
+    assert created[0]["model"] == "BAAI/bge-m3"                     # 构造参数逐项钉,防缓存键与传参脱节
+    assert created[0]["base_url"] == "https://api.siliconflow.cn/v1"
 
     s2 = Settings(**_settings_kwargs(embed_api_key="sk-other"))
     assert mod.get_embedder(s2) is not mod.get_embedder(s1)
@@ -54,6 +56,10 @@ def test_get_embedder_cached_per_key(monkeypatch):
     s3 = Settings(**_settings_kwargs(embed_model="BAAI/other-embed"))
     assert mod.get_embedder(s3) is not mod.get_embedder(s1)
     assert len(created) == 3                             # model 变 → 各建
+
+    s4 = Settings(**_settings_kwargs(embed_base_url="https://other.example/v1"))
+    assert mod.get_embedder(s4) is not mod.get_embedder(s1)
+    assert len(created) == 4                             # base_url 变 → 各建(键三元组第三元)
 
 
 class FakeEmbedder:
