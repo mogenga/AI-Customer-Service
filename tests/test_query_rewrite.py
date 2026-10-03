@@ -108,6 +108,21 @@ async def test_synonyms_not_list_degrades_to_empty(fake_llm):
     assert out == RewriteResult(normalized="标准问法", synonyms=[])
 
 
+async def test_normalized_non_string_falls_back_to_query(fake_llm):
+    # normalized 是 dict 等非字符串值 → str() 收敛不得混入,回退原话(qa_extract 严格先例)
+    text = json.dumps({"normalized": {"a": 1}, "synonyms": []}, ensure_ascii=False)
+    out = await rewrite_query(fake_llm(text=text), QUERY)
+    assert out == RewriteResult(normalized=QUERY, synonyms=[])
+
+
+async def test_synonyms_non_string_entries_dropped(fake_llm):
+    # dict/数字条目剔除而非字符串化混入(不得产出 "{'a': 1}"/"5" 当检索词)
+    text = json.dumps(
+        {"normalized": "标准问法", "synonyms": [{"a": 1}, 5, "真同义"]}, ensure_ascii=False)
+    out = await rewrite_query(fake_llm(text=text), QUERY)
+    assert out == RewriteResult(normalized="标准问法", synonyms=["真同义"])
+
+
 async def test_data_not_dict_degrades(fake_llm):
     # 顶层是 JSON 数组(非 dict)→ 整体降级为 (原话, [])
     text = json.dumps(["normalized", "synonyms"], ensure_ascii=False)

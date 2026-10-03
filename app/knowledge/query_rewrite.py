@@ -72,11 +72,13 @@ async def rewrite_query(llm: "BaseChatModel", query: str) -> RewriteResult:
         msg = await llm.ainvoke([SystemMessage(content=QUERY_REWRITE_SYSTEM_PROMPT),
                                  HumanMessage(content=query)])
         data = _parse_json(msg.text)            # 容忍代码围栏;失败抛 ValueError
-        normalized = str(data.get("normalized") or "").strip() or query
+        # 字段必须真字符串(qa_extract 严格先例):dict/数值 str() 收敛成 "{'a': 1}"/"123" 当检索词,不如回退
+        raw_normalized = data.get("normalized")
+        normalized = raw_normalized.strip() if isinstance(raw_normalized, str) and raw_normalized.strip() else query
         raw_synonyms = data.get("synonyms")
         if not isinstance(raw_synonyms, list):  # 非 list(字符串/数值/null)→ 降级 [],不按字符迭代
             raw_synonyms = []
-        synonyms = [str(s).strip() for s in raw_synonyms if str(s).strip()][:5]
+        synonyms = [s.strip() for s in raw_synonyms if isinstance(s, str) and s.strip()][:5]
         return RewriteResult(normalized, synonyms)
     except Exception:                            # noqa: BLE001 — 降级契约,见模块 docstring
         return RewriteResult(query, [])
