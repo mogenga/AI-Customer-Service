@@ -30,3 +30,10 @@ def test_builds_chat_openai_with_env_triple():
 def test_temperature_override_for_extraction():
     llm = get_chat_model(_settings(), temperature=0)
     assert llm.temperature == 0
+
+
+def test_model_override_for_judge():
+    s = _settings()
+    assert get_chat_model(s, model="judge-x").model_name == "judge-x"
+    # 裁判未配(judge_model 空串,与 model=None 同语义)→ 回退 llm_model
+    assert get_chat_model(s, model=s.judge_model).model_name == s.llm_model

@@ -114,7 +114,7 @@ async def test_stats_and_materials_and_mine_staging(kb_client):
 
     materials = (await http.get("/api/kb/materials")).json()
     names = {m["name"]: m for m in materials}
-    assert {"退货政策.md", "商品FAQ.md", "售后手册.md"} <= set(names)
+    assert {"退货政策.md", "商品FAQ.md", "售后手册.md", "商品规格手册.md"} <= set(names)
     for m in materials:
         assert m["chunk_count"] > 0 and m["chars"] > 0 and m["sections"] > 0
 

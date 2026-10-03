@@ -23,3 +23,14 @@ def test_low_confidence_columns_match_ddl():
     cols = {c.name: c for c in LowConfidenceQuestionORM.__table__.columns}
     assert set(cols) == {"id", "conversation_id", "raw_question", "source", "reason", "created_at"}
     assert list(cols["source"].type.enums) == ["retrieval_low_conf", "self_check", "user_feedback"]
+
+
+def test_indexes_match_ddl():
+    """DDL 的 KEY 逐条声明:防 ORM 漏 index=True 静默漂移(auto 索引名不稳定,断列集)。"""
+    def key_sets(orm):
+        return {tuple(c.name for c in idx.columns) for idx in orm.__table__.indexes}
+
+    # low_confidence_questions:idx_source / idx_created_at
+    assert key_sets(LowConfidenceQuestionORM) == {("source",), ("created_at",)}
+    # faith_cases:idx_status / idx_last_seen_at(uk_eval_id 是 UniqueConstraint,不在 indexes)
+    assert key_sets(FaithCaseORM) == {("status",), ("last_seen_at",)}

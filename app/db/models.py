@@ -101,9 +101,9 @@ class LowConfidenceQuestionORM(Base):
         BIGINT(unsigned=True), ForeignKey("conversations.id"), nullable=True
     )
     raw_question: Mapped[str] = mapped_column(Text)
-    source: Mapped[str] = mapped_column(ENUM("retrieval_low_conf", "self_check", "user_feedback"))
+    source: Mapped[str] = mapped_column(ENUM("retrieval_low_conf", "self_check", "user_feedback"), index=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
 
 
 class FaithCaseORM(Base):
@@ -118,9 +118,9 @@ class FaithCaseORM(Base):
     reason: Mapped[str] = mapped_column(Text)
     citations: Mapped[list | None] = mapped_column(JSON, nullable=True)
     judge_model: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    status: Mapped[str] = mapped_column(ENUM("未解决", "已解决", "无需解决"), default="未解决")
+    status: Mapped[str] = mapped_column(ENUM("未解决", "已解决", "无需解决"), default="未解决", index=True)
     seen_count: Mapped[int] = mapped_column(INTEGER(unsigned=True), default=1)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
-    last_seen_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
     resolution: Mapped[str | None] = mapped_column(String(300), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
