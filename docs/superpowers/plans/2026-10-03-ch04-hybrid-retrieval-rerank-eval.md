@@ -241,14 +241,18 @@ async def test_sink_writes_via_repo(clean_lc_tables):
 
 @pytest.mark.integration
 async def test_sink_swallows_errors(caplog, monkeypatch):
-    """sink 是 best-effort:写池失败绝不打断对话/工具主流程,只 warn。"""
+    """sink 是 best-effort:写池失败绝不打断对话/工具主流程,只 warn。
+
+    实现修正(T2 评审):计划原稿此处 `make_low_conf_sink(None)` 的错误源是「None 工厂被调用」,
+    monkeypatch 的 insert 根本不会执行——测试假绿。实际实现改用 dummy asynccontextmanager 工厂,
+    让 RuntimeError 真正来自 insert。"""
     async def boom(*a, **k):
         raise RuntimeError("db down")
-    sink = make_low_conf_sink(None)
+    sink = make_low_conf_sink(dummy_factory)        # dummy_factory:@asynccontextmanager 假工厂
     monkeypatch.setattr("app.services.low_confidence_sink.LowConfidenceRepo.insert", boom)
     with caplog.at_level(logging.WARNING):
-        await sink("5", "q", "self_check", "r")     # 不抛
-    assert any("low_confidence" in r.message.lower() or "入池失败" in r.getMessage() for r in caplog.records)
+        await sink("q", "self_check", "r")          # 不抛
+    assert any("入池失败" in r.getMessage() and "db down" in r.getMessage() for r in caplog.records)
 ```
 
 (测试文件顶部补 `import sqlalchemy as sa`、`from sqlalchemy import text`;集成 fixture 依赖 conftest 的 `session_factory`。**前置:先给存量 MySQL 卷灌 `sql/ch04.sql` 两张新表**——initdb 只在首建卷执行,存量卷手工灌:`docker exec -i cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service < sql/ch04.sql`(Git Bash latin1 坑,charset 参数必带);T3 同此前置,不赘述。)
@@ -298,12 +302,14 @@ from app.repositories.low_confidence import LowConfidenceRepo
 logger = logging.getLogger(__name__)
 
 
-def make_low_conf_sink(session_factory: async_sessionmaker[AsyncSession] | None):
+def make_low_conf_sink(session_factory: async_sessionmaker[AsyncSession]):   # 不做 | None:唯一合法的 None 是消费方传 low_conf_sink=None,装配写错应构造期炸(T2 评审 Minor#3)
     async def sink(raw_question: str, source: str, reason: str,
-                   conversation_id: str | None = None) -> None:
+                   conversation_id: int | str | None = None) -> None:
         try:
             cid: int | None = None
-            if conversation_id is not None and conversation_id.isdecimal():   # isdecimal 非 isdigit:上标数字 isdigit 通过但 int() 炸(ConversationRepo 先例)
+            if isinstance(conversation_id, int):
+                cid = conversation_id
+            elif isinstance(conversation_id, str) and conversation_id.isdecimal():   # isdecimal 非 isdigit:上标数字 isdigit 通过但 int() 炸(ConversationRepo 先例)
                 cid = int(conversation_id)
             async with session_factory() as s:
                 await LowConfidenceRepo(s).insert(
@@ -311,7 +317,7 @@ def make_low_conf_sink(session_factory: async_sessionmaker[AsyncSession] | None)
                     source=source, reason=reason,
                 )
         except Exception as exc:    # noqa: BLE001 — best-effort 契约,见模块 docstring
-            logger.warning("低置信度问题入池失败(不影响主流程): %s", exc)
+            logger.warning("低置信度问题入池失败(不影响主流程) source=%s: %s", source, exc, exc_info=True)
 
     return sink
 ```
