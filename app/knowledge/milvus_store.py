@@ -47,10 +47,14 @@ class KnowledgeVectorStore:
             return
         schema = AsyncMilvusClient.create_schema(auto_id=False, enable_dynamic_field=False)
         schema.add_field(field_name="id", datatype=DataType.INT64, is_primary=True)
-        schema.add_field(field_name="text", datatype=DataType.VARCHAR, max_length=2000,
+        # max_length 单位是 UTF-8 字节不是字符(实测 700 汉字=2100 字节被拒,MilvusException code=1100);
+        # 4000 字节 ≈ 1300+ 汉字,覆盖 chunker 最坏情况(chunk_max_chars+overlap ≈ 580 字符答案 + category
+        # + questions 行)2.2x;当前语料 build_vector_text 峰值 603 字节。超长不预写校验:服务端拒收报错可见。
+        schema.add_field(field_name="text", datatype=DataType.VARCHAR, max_length=4000,
                          enable_analyzer=True, analyzer_params={"type": "chinese"})
         schema.add_field(field_name="sparse_vector", datatype=DataType.SPARSE_FLOAT_VECTOR)
         schema.add_field(field_name="vector", datatype=DataType.FLOAT_VECTOR, dim=self.dim)
+        # category 同为字节语义:现语料最长 36 字节,255 留足余量
         schema.add_field(field_name="category", datatype=DataType.VARCHAR, max_length=255)
         # BM25 Function:输入恰 1 个 VARCHAR(text)→ 输出 1 个 SPARSE_FLOAT_VECTOR,服务端写 sparse_vector
         schema.add_function(Function(name="text_bm25", function_type=FunctionType.BM25,
@@ -116,8 +120,9 @@ class KnowledgeVectorStore:
                                 candidates: int = 50) -> list[tuple[int, float]]:
         """dense + BM25 两路各取 candidates → RRFRanker(k=60) 融合取 top_k。
 
-        category 非空时两路各带同一 expr(AnnSearchRequest 的 expr 与单路 search 的
-        filter 互不相通,每路独立过滤)。
+        候选上限 2×candidates(两路各 candidates 进 RRF):调用方须保证 top_k ≤ candidates
+        (T6/T9 均 50 ≥ faq_top_k 上限 10,安全)。category 非空时两路各带同一 expr
+        (AnnSearchRequest 的 expr 与单路 search 的 filter 互不相通,每路独立过滤)。
         """
         expr = _category_expr(category)
         reqs = [

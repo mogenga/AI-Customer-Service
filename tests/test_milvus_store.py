@@ -71,10 +71,17 @@ async def test_ensure_collection_creates_v2_schema(fake_client):
     assert names == ["id", "text", "sparse_vector", "vector", "category"]
     assert schema.functions and schema.functions[0].type == FunctionType.BM25
     assert kwargs["consistency_level"] == "Strong"
+    # CollectionSchema 无 dict(),enable_dynamic_field/auto_id 是裸属性
+    assert schema.enable_dynamic_field is False
+    assert schema.auto_id is False
     index_params = kwargs["index_params"]
-    # IndexParams 是 list 子类,元素 IndexParam 的 dict 形 repr 有迷惑性,真实属性是 field_name
-    fields_indexed = [e.field_name for e in index_params]
-    assert fields_indexed == ["vector", "sparse_vector"]
+    # IndexParams 是 list 子类,元素 IndexParam 无 metric_type 属性(dict 形 repr 也有迷惑性),
+    # 走 to_dict() 取值;逐参数钉满 field_name/index_type/metric_type(双索引的 metric 决定 BM25 路可用性)
+    assert [(d["field_name"], d["index_type"], d["metric_type"])
+            for d in (e.to_dict() for e in index_params)] == [
+        ("vector", "AUTOINDEX", "COSINE"),
+        ("sparse_vector", "SPARSE_INVERTED_INDEX", "BM25"),
+    ]
 
 
 async def test_ensure_collection_text_field_chinese_analyzer(fake_client):
@@ -83,6 +90,8 @@ async def test_ensure_collection_text_field_chinese_analyzer(fake_client):
     await store.ensure_collection()
     text_field = fake_client.calls["create_collection"]["schema"].fields[1]
     assert text_field.name == "text"
+    # max_length 是 UTF-8 字节不是字符(评审实证 700 汉字=2100 字节被拒),扩容 4000 防退回 2000
+    assert text_field.params["max_length"] == 4000
     assert text_field.params["enable_analyzer"] is True
     assert json.loads(text_field.params["analyzer_params"]) == {"type": "chinese"}
 
@@ -162,6 +171,8 @@ async def test_hybrid_search_two_requests_rrf(fake_client):
     assert [r.anns_field for r in kw["reqs"]] == ["vector", "sparse_vector"]
     assert all(r.limit == 50 for r in kw["reqs"])
     assert isinstance(kw["ranker"], RRFRanker)
+    # k 钉死:RRF k 漂移会改融合排序却无任何报错,isinstance 抓不住
+    assert kw["ranker"].dict()["params"]["k"] == 60
     assert kw["limit"] == 3
 
 
@@ -265,6 +276,23 @@ async def test_bm25_single_path_category_filter(milvus_client):
     hits = await store.search_bm25_ids("MH-LP100", 2)
     assert hits and hits[0][0] == 1
     assert await store.search_bm25_ids("MH-LP100", 2, category="退货政策") == []
+
+
+@pytest.mark.integration
+async def test_category_expr_quoted_value_hits_real_parser(milvus_client):
+    """_category_expr 的转义对真 expr 解析器闭环(单测只能钉字符串形态,解析合法性这里验):
+    值同时含双引号与反斜杠的 category 能精确命中;换普通 category 查询时该行被挡掉
+    (两行文本词项不相交,若 filter 被整个忽略,行 1 文本照样命中,==[] 断言即红)。"""
+    client, name = milvus_client
+    store = KnowledgeVectorStore(client, name, 1024)
+    await store.ensure_collection()
+    await store.upsert_full(ids=[1, 2],
+                            texts=["猫砂盆型号目录", "退货流程说明"],
+                            vectors=[[1.0] + [0.0] * 1023, [0.0] * 1023 + [1.0]],
+                            categories=['cat"eg\\ory', "退货政策"])
+    hits = await store.search_bm25_ids("猫砂盆", 2, category='cat"eg\\ory')
+    assert [i for i, _ in hits] == [1]
+    assert await store.search_bm25_ids("猫砂盆", 2, category="退货政策") == []
 
 
 @pytest.mark.integration
