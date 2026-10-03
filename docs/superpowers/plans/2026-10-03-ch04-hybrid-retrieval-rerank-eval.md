@@ -233,7 +233,7 @@ async def test_insert_returns_id_and_persists(clean_lc_tables):
 @pytest.mark.integration
 async def test_sink_writes_via_repo(clean_lc_tables):
     sink = make_low_conf_sink(clean_lc_tables)
-    await sink("c-1", "你们公司注册在哪", "retrieval_low_conf", "零召回")
+    await sink("你们公司注册在哪", "retrieval_low_conf", "零召回", "c-1")
     async with clean_lc_tables() as s:
         n = len((await s.execute(sa.select(LowConfidenceQuestionORM))).scalars().all())
     assert n == 1            # conversation_id 非 DB 数字串 → 落 NULL(测试 InMemory 形态)
@@ -303,7 +303,7 @@ def make_low_conf_sink(session_factory: async_sessionmaker[AsyncSession] | None)
                    conversation_id: str | None = None) -> None:
         try:
             cid: int | None = None
-            if conversation_id is not None and conversation_id.isdigit():
+            if conversation_id is not None and conversation_id.isdecimal():   # isdecimal 非 isdigit:上标数字 isdigit 通过但 int() 炸(ConversationRepo 先例)
                 cid = int(conversation_id)
             async with session_factory() as s:
                 await LowConfidenceRepo(s).insert(
