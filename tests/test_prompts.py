@@ -1,6 +1,7 @@
 # tests/test_prompts.py
 from app.prompts.chat import CUSTOMER_SERVICE_SYSTEM_PROMPT
 from app.prompts.extraction import build_extraction_prompt
+from app.prompts.query_rewrite import QUERY_REWRITE_SYSTEM_PROMPT
 
 # ch02 工具集五件套;prompt 的工具规则与 build_tools 的产出永不漂移
 TOOL_NAMES = ("query_order", "query_product", "query_logistics", "query_faq", "create_ticket")
@@ -20,6 +21,13 @@ def test_chat_prompt_forbids_fabrication_and_drops_pre_tool_wording():
     assert "严禁编造" in CUSTOMER_SERVICE_SYSTEM_PROMPT
     # ch01 无工具时代的旧表述:ch02 有工具后必须删,否则模型不敢调 query_order
     assert "你无法查询实时订单" not in CUSTOMER_SERVICE_SYSTEM_PROMPT
+
+
+def test_query_rewrite_prompt_constant_exists():
+    # ch04 改写 prompt 与产出 JSON 键名永不漂移(解析侧按 normalized/synonyms 取值)
+    assert isinstance(QUERY_REWRITE_SYSTEM_PROMPT, str)
+    for key in ("normalized", "synonyms", "JSON"):
+        assert key in QUERY_REWRITE_SYSTEM_PROMPT
 
 
 def test_extraction_prompt_formats_without_placeholder_error():
