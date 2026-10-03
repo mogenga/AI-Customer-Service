@@ -120,7 +120,7 @@ class KnowledgeVectorStore:
                                 candidates: int = 50) -> list[tuple[int, float]]:
         """dense + BM25 两路各取 candidates → RRFRanker(k=60) 融合取 top_k。
 
-        候选上限 2×candidates(两路各 candidates 进 RRF):调用方须保证 top_k ≤ candidates
+        候选上限 2×candidates(两路各 candidates 进 RRF):top_k ≤ candidates 时候选数有保证;超过时按实际上限降级不报错(T6 retriever 依赖此语义)
         (T6/T9 均 50 ≥ faq_top_k 上限 10,安全)。category 非空时两路各带同一 expr
         (AnnSearchRequest 的 expr 与单路 search 的 filter 互不相通,每路独立过滤)。
         """

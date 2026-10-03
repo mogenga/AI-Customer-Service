@@ -55,7 +55,8 @@ async def retrieve_with_rerank(*, store, reranker, query_text: str, query_vector
     → 按 relevance_score 降序取 top_k。返回 [(chunk_id, rerank_score)]。
 
     - 候选数:store 侧 top_k 取 max(candidates, top_k)、candidates 透传(两路各取 candidates
-      进 RRF),保证候选既不小于 top_k 也不小于声明的候选数。
+      进 RRF),尽力保证候选不小于 top_k 也不小于声明的候选数
+      (store 侧融合池上限 2×candidates,极端 top_k 超限时按实际上限降级,见 milvus_store)。
     - 降序语义(实现拍板):T4 的 rerank 按上游排名序透传、不本地重排——语义上是降序但无排序
       契约,防御起见按 score 降序自排一次再截 top_k(稳定排序,同分保上游相对序)。
     - texts_by_id 缺行(回查漏块)时该候选跳过重排(并 warn 一次)——Milvus 命中但 MySQL 缺行
