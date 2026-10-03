@@ -28,8 +28,7 @@ async def test_phase_a_parses_and_links(session_factory):
         n = await build_knowledge.phase_a(session_factory, data_dir=DATA)
         assert n > 0
         rows = await repo.pending_batch(limit=1000)
-        assert any("退换货运费承担" == r.questions for r in rows)     # 验收 1 靶子在库(退货政策.md 退换货运费承担节)
-        assert any("运费怎么算" == r.questions for r in rows)         # FAQ 侧靶子同钉(商品FAQ.md)
+        # 陆标/表格形态/43 块/content_type 映射等纯语料形态钉子已平移 tests/test_corpus_shape.py(非集成)
         assert any(r.content_type == "faq" for r in rows)
         linked = [r for r in rows if r.prev_chunk_id or r.next_chunk_id]
         assert linked, "同文档多块应串链"
@@ -139,20 +138,3 @@ async def test_resume_after_upsert_failure_no_duplicates(session_factory, milvus
     n = await build_knowledge.run_phase_b_quiet(deps2)
     assert n == 3
     assert await store.count() == 3
-
-
-async def test_manual_doc_table_chunk_shape(session_factory):
-    """真实数据形态钉子(ch04 重钉新语料):售后手册「常见问题处理时限」12 行表格——
-
-    当前 327 字 < 500,整体恰 1 块;表格切块(表头复制)的拆多块行为由 chunker 单测
-    用合成长表覆盖。这里钉文档形态:节存在 / 表头完整 / 12 行不丢,改文档动到这三点即红。
-    """
-    from app.knowledge.chunker import chunk_document
-    doc = (DATA / "售后手册.md").read_text(encoding="utf-8")
-    table_chunks = [c for c in chunk_document(doc, content_type="manual")
-                    if c.questions == "常见问题处理时限"]
-    assert len(table_chunks) == 1, "表长超 500 会拆块,形态变了须同步重钉"
-    answer = table_chunks[0].answer
-    assert answer.startswith("| 问题类型 | 首次响应 | 处理时限 |")     # 表头识别为表格块
-    assert "| 退款 | 2 小时 | 3 个工作日 |" in answer                # 首行在
-    assert "| 其他 | 4 小时 | 7 个工作日 |" in answer                # 末行在(12 行不丢)
