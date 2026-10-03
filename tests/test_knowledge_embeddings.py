@@ -27,6 +27,35 @@ def test_get_embedder_points_to_siliconflow():
     assert emb.check_embedding_ctx_length is False     # 第三方兼容端点跳过 tiktoken 切分
 
 
+def test_get_embedder_cached_per_key(monkeypatch):
+    """挂账 #1:唯一构造处按 (base_url, api_key, model) 进程级缓存;同参数两次调用同一实例。
+
+    构造计数用替身(不出网不建真 client),缓存字典换新以隔离同进程其它用例的残留。
+    """
+    import app.knowledge.embeddings as mod
+
+    created = []
+
+    class CountingEmbeddings:
+        def __init__(self, **kwargs):
+            created.append(kwargs)
+
+    monkeypatch.setattr(mod, "OpenAIEmbeddings", CountingEmbeddings)
+    monkeypatch.setattr(mod, "_EMBED_CACHE", {})
+
+    s1 = Settings(**_settings_kwargs())
+    assert mod.get_embedder(s1) is mod.get_embedder(s1)  # 同参数两次 → 同一实例
+    assert len(created) == 1                             # 只构造一次
+
+    s2 = Settings(**_settings_kwargs(embed_api_key="sk-other"))
+    assert mod.get_embedder(s2) is not mod.get_embedder(s1)
+    assert len(created) == 2                             # key 变 → 各建
+
+    s3 = Settings(**_settings_kwargs(embed_model="BAAI/other-embed"))
+    assert mod.get_embedder(s3) is not mod.get_embedder(s1)
+    assert len(created) == 3                             # model 变 → 各建
+
+
 class FakeEmbedder:
     def __init__(self, vectors):
         self._vectors = vectors
