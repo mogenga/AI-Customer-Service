@@ -6,6 +6,7 @@ SiliconFlow OpenAI 兼容 /embeddings + BAAI/bge-m3(固定 1024 维)。
 embed_texts 统一校验维度与非空,坏向量抛 EmbeddingInvalidError 让调用方当批失败走重跑闭环。
 check_embedding_ctx_length=False:第三方端点别走 tiktoken 预切分。
 get_embedder 按 (base_url, api_key, model) 进程级缓存(ch04 挂账 #1),热路径复用实例。
+测试注意:进程级缓存 dict 须 monkeypatch 置空以隔离,防跨事件循环复用(与 reranker 同款)。
 """
 from langchain_openai import OpenAIEmbeddings
 
