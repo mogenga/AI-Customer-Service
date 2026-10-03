@@ -3,6 +3,9 @@
 
 一题一行(uk_eval_id):再判不新增行,快照更新成最近一次、seen_count+1;
 已解决/无需解决又被判出 → 复发,状态退回「未解决」、resolution 清空、resolved_at 保留。
+
+upsert_case 是 SELECT-再-写,非原子;并发同 eval_id 会撞 uk_eval_id 抛 IntegrityError(可见、不损坏)。
+假设调用方串行(JobRunner 串行 + 评估脚本逐题),演示规模接受。
 """
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,7 +36,8 @@ class FaithCasesRepo:
             row.answer, row.reason, row.citations = answer, reason, citations
             row.judge_model = judge_model
             row.seen_count += 1
-            row.last_seen_at = func.now()      # DDL 无 ON UPDATE,刷新得显式写
+            # DDL 无 ON UPDATE,刷新得显式写;SQL 表达式:flush 后属性过期,同 session 直读需先 refresh
+            row.last_seen_at = func.now()
             if recurred:
                 row.status = "未解决"           # 复发退回待处理;resolved_at 保留作复发标记
                 row.resolution = None
@@ -60,6 +64,7 @@ class FaithCasesRepo:
             select(FaithCaseORM).where(FaithCaseORM.id == case_id))).scalar_one_or_none()
         if row is None:
             return False
+        # SQL 表达式:flush 后属性过期,同 session 直读需先 refresh
         row.status, row.resolution, row.resolved_at = status, resolution, func.now()
         await self.session.commit()
         return True

@@ -46,15 +46,17 @@ async def clean_faith_cases(session_factory):
 
 @pytest.fixture
 async def seen(clean_faith_cases):
-    """预置一题 A01(首判一次);last_seen_at 拨回 2020 当哨兵,供刷新断言。
+    """预置一题 A01(首判一次);两个时间列都拨回 2020 当哨兵,供「刷没刷/改没改」断言。
 
     DATETIME 秒级精度,先建后判可能同秒(刷新前后相等),"比 now 更大"式断言会假绿;
-    哨兵值让「离开 2020」等价于「被刷过」。A01 排序垫底也由此确定。
+    哨兵值让「已离开 2020」等价于「被写过」、「仍是 2020」等价于「没被动过」。
+    A01 排序垫底也由此确定。
     """
     async with clean_faith_cases() as s:
         await FaithCasesRepo(s).upsert_case(**case_kwargs("A01"))
         await s.execute(text(
-            "UPDATE faith_cases SET last_seen_at='2020-01-01 00:00:00' WHERE eval_id='A01'"))
+            "UPDATE faith_cases SET first_seen_at='2020-01-01 00:00:00', "
+            "last_seen_at='2020-01-01 00:00:00' WHERE eval_id='A01'"))
         await s.commit()
     yield clean_faith_cases
 
@@ -75,11 +77,24 @@ async def test_insert_new_case(seen):
 
 
 @pytest.mark.integration
+async def test_citations_none_lands_sql_null(seen):
+    """老数据没记证据快照 → citations 落 SQL NULL,WHERE citations IS NULL 查得到(不是 JSON 'null')。"""
+    async with seen() as s:
+        await FaithCasesRepo(s).upsert_case(**case_kwargs("A02", citations=None))
+        null_rows = (await s.execute(
+            sa.select(sa.func.count()).select_from(FaithCaseORM)
+            .where(FaithCaseORM.citations.is_(None)))).scalar_one()
+    assert null_rows == 1
+
+
+@pytest.mark.integration
 async def test_rejudge_updates_snapshot(seen):
-    """再判:不新增行,快照换成最新一次、seen_count+1、last_seen_at 刷新。"""
+    """再判:不新增行,快照(bucket/query/strategy/answer/reason/citations)全换最新、
+    seen_count+1、last_seen_at 刷新,first_seen_at 不动。"""
     async with seen() as s:
         cid, recurred = await FaithCasesRepo(s).upsert_case(**case_kwargs(
-            "A01", answer="重判答案", reason="理由也换了",
+            "A01", bucket="B_model", query="恒温多少度", strategy="dense",
+            answer="重判答案", reason="理由也换了",
             citations=CITATIONS_V2, judge_model="judge-y"))
     async with seen() as s:
         rows = (await s.execute(sa.select(FaithCaseORM))).scalars().all()
@@ -88,9 +103,11 @@ async def test_rejudge_updates_snapshot(seen):
     assert recurred is False                  # 未处置过的题不算复发
     assert (row.id, row.answer, row.reason, row.judge_model) == (
         cid, "重判答案", "理由也换了", "judge-y")
+    assert (row.bucket, row.query, row.strategy) == ("B_model", "恒温多少度", "dense")   # 快照三列换新
     assert row.seen_count == 2
     assert row.citations == CITATIONS_V2      # citations JSON 快照换成最新
     assert row.last_seen_at > datetime(2020, 1, 2)   # 离开 2020 哨兵 → 被刷新
+    assert row.first_seen_at == datetime(2020, 1, 1)  # 首次判出时间不随再判变(哨兵仍原样)
 
 
 @pytest.mark.integration

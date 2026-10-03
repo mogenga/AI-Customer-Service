@@ -116,7 +116,9 @@ class FaithCaseORM(Base):
     strategy: Mapped[str] = mapped_column(String(24), default="hybrid_rerank")
     answer: Mapped[str] = mapped_column(Text)
     reason: Mapped[str] = mapped_column(Text)
-    citations: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # none_as_null 必须传进类型构造:作列关键字会被当方言参数静默吞掉(SAWarning 也只提示不报错)。
+    # 置 True → None 落 SQL NULL(而不是 JSON 'null' 字面量),对齐 DDL「老数据没记为 NULL」的 IS NULL 语义
+    citations: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     judge_model: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(ENUM("未解决", "已解决", "无需解决"), default="未解决", index=True)
     seen_count: Mapped[int] = mapped_column(INTEGER(unsigned=True), default=1)
