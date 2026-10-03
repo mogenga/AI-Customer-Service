@@ -528,6 +528,9 @@ class SiliconFlowReranker:
         })
         resp.raise_for_status()
         return [(int(r["index"]), float(r["relevance_score"])) for r in resp.json().get("results", [])]
+        # 评审修正(T4):宽松 `.get("results", [])` 被推翻——200 坏包体会静默变空结果,
+        # 下游 T9 会落假零召回/T16 KPI 被污染;实现改为严格校验 + RerankInvalidError
+        # (镜像 EmbeddingInvalidError),空合法 results 仍返 []。详见 dev-notes T4。
 
 
 def get_reranker(settings) -> SiliconFlowReranker:
@@ -947,7 +950,9 @@ B. 第二次调用流结束、拼接 second_parts 后:
 
 `app/main.py` 装配:`low_conf_sink = make_low_conf_sink(session_factory)`(engine 非 None 时),同时传 ChatService 与 `partial(build_tools, session_factory, low_conf_sink=low_conf_sink)`;InMemory 单测形态两者皆 None。`app/tools/__init__.py::build_tools` 签名补 `low_conf_sink=None, conversation_id`(现有),make_query_faq 收 `low_conf_sink=low_conf_sink, conversation_id=conversation_id`。
 
-- [ ] **Step 4: 测试 PASS + 全单测回归**;Step 5: dev-notes + commit `feat(ch04): SSE sources 事件 + 自评闸落池 + 装配接线`
+**装配补充(T4 评审发现的超时预算,协调者决策)**:上线管线 query_faq 现在含改写 LLM + embed + hybrid + rerank 多个外呼,5s 的 `tool_timeout_seconds` 撑不住,且 ToolRegistry 重试会乘 3 倍。修法:①`app/tools/registry.py` 的 ToolRegistry 加可选 `timeouts: dict[str, float] | None`,execute 内 `timeout = (self.timeouts or {}).get(name, self.timeout_seconds)`;②`app/core/config.py` 加 `faq_tool_timeout_seconds: float = 20.0`;③ChatService 构造透传 `tool_timeouts={"query_faq": settings.faq_tool_timeout_seconds}`(ChatService 加同名参数传给 ToolRegistry);④main 装配时传入;⑤registry 单测:override 命中与回退默认各一例;其余工具维持 5s 不变。
+
+- [ ] **Step 4: 测试 PASS + 全单测回归**;Step 5: dev-notes + commit `feat(ch04): SSE sources 事件 + 自评闸落池 + 装配接线 + query_faq 工具超时预算`
 
 ---
 
