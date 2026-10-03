@@ -1379,7 +1379,11 @@ def write_rag_eval_atomic(data: dict, path: Path = RAG_EVAL_PATH) -> None:
    b. 上线管线:改写(rewriter LLM)→ hybrid_rerank 检索 → 生成,50 题全跑
    c. 忠实度:40 可答题逐条 judge_answer;D_oob 只算拒答率
    d. faithfulness_cases:verdict==hallucination → FaithCasesRepo.upsert_case(
-      eval_id, bucket, query, "hybrid_rerank", answer, reason, citations=该题 Top-10 证据全集, judge_model)
+      eval_id=..., bucket=..., query=..., strategy="hybrid_rerank", answer=..., reason=...,
+      citations=该题 Top-10 证据全集, judge_model=...)
+      # 全 keyword:T3 实现为 keyword-only 签名(评审修正,位置参数调用会 TypeError);
+      # 另注:ORM 行对象 update 后 last_seen_at/resolved_at 属性过期,同 session 直读需 refresh——
+      # T16 只用返回的 (id, recurred),不读 ORM 属性
 4. 产物:meta(题数/chunk_count/embed/rerank/judge/finished_at)+ retrieval + generation + kpis
    → write_rag_eval_atomic;终端打印分桶摘要表
 ```
@@ -1435,7 +1439,9 @@ def create_rag_eval_router(session_factory, settings) -> APIRouter:
     async def faith_cases(status: str | None = None, page: int = 1, page_size: int = 10):
         async with session_factory() as s:
             repo = FaithCasesRepo(s)
-            rows, total = await repo.list_page(status=status, page=max(page, 1), page_size=min(page_size, 50))
+            rows, total = await repo.list_page(status=status, page=max(page, 1),
+                                               page_size=max(1, min(page_size, 50)))
+            # page_size 双侧夹紧:负值会编出 LIMIT -10,-5 → MySQL 1064 → 500(T3 评审修正)
             stats = await repo.stats()
         return {"total": total, "page": page, "page_size": page_size, "stats": stats,
                 "items": [{...行字段+citations 原样...} for r in rows]}
