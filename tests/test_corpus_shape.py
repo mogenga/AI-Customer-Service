@@ -7,12 +7,12 @@
 from pathlib import Path
 
 from app.jobs.build_knowledge import content_type_for
-from app.knowledge.chunker import chunk_document
+from app.knowledge.chunker import Chunk, chunk_document
 
 DATA = Path(__file__).resolve().parents[1] / "data" / "knowledge"
 
 
-def _chunks(name: str) -> list:
+def _chunks(name: str) -> list[Chunk]:
     path = DATA / name
     return chunk_document(path.read_text(encoding="utf-8"), content_type=content_type_for(path))
 

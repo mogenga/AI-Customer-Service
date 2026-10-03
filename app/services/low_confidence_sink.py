@@ -2,7 +2,8 @@
 """落池通道注入面:检索闸(工具内)与自评闸(ChatService)共用。
 
 best-effort 契约:入池失败只 warn 不抛——拒答主流程不能因旁路写库挂掉。
-conversation_id 兼容两种形态:DB 数字串转 int;InMemory 的 c- 前缀 id 落 NULL。
+conversation_id 兼容三种形态:int 原样;DB 数字串转 int;InMemory 的 c- 前缀等其余形态落 NULL。
+参数不接 None 工厂:唯一合法的 None 是消费方传 low_conf_sink=None(此时根本不构造 sink)。
 """
 import logging
 
@@ -15,13 +16,15 @@ __all__ = ["make_low_conf_sink"]
 logger = logging.getLogger(__name__)
 
 
-def make_low_conf_sink(session_factory: async_sessionmaker[AsyncSession] | None):
+def make_low_conf_sink(session_factory: async_sessionmaker[AsyncSession]):
     async def sink(raw_question: str, source: str, reason: str,
-                   conversation_id: str | None = None) -> None:
+                   conversation_id: int | str | None = None) -> None:
         try:
             cid: int | None = None
-            # isdecimal 而非 isdigit:上标数字("²")过 isdigit 却过不了 int()(同 ConversationRepo 教训)
-            if conversation_id is not None and conversation_id.isdecimal():
+            if isinstance(conversation_id, int):
+                cid = conversation_id
+            elif isinstance(conversation_id, str) and conversation_id.isdecimal():
+                # isdecimal 而非 isdigit:上标数字("²")过 isdigit 却过不了 int()(同 ConversationRepo 教训)
                 cid = int(conversation_id)
             async with session_factory() as s:
                 await LowConfidenceRepo(s).insert(
@@ -29,6 +32,6 @@ def make_low_conf_sink(session_factory: async_sessionmaker[AsyncSession] | None)
                     source=source, reason=reason,
                 )
         except Exception as exc:    # noqa: BLE001 — best-effort 契约,见模块 docstring
-            logger.warning("低置信度问题入池失败(不影响主流程): %s", exc)
+            logger.warning("低置信度问题入池失败(不影响主流程) source=%s: %s", source, exc, exc_info=True)
 
     return sink

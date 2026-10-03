@@ -8,13 +8,18 @@ import sqlalchemy as sa
 from sqlalchemy import text
 
 from app.db.models import LowConfidenceQuestionORM
+from app.repositories.conversations import ConversationRepo
 from app.repositories.low_confidence import LowConfidenceRepo
 from app.services.low_confidence_sink import make_low_conf_sink
 
 
 @pytest.fixture
 async def clean_lc_tables(session_factory):
-    """入池表隔离:每测试前清空(persistent DB 共享,同 conftest clean_knowledge_tables 惯例)。"""
+    """入池表隔离:每测试前清空(persistent DB 共享,同 conftest clean_knowledge_tables 惯例)。
+
+    警告:low_confidence_questions 是 ch09 数据飞轮的输入、T20 的验收数据——跑过本文件即被清空,
+    对演示库慎跑(同 conftest clean_knowledge_tables 的提醒)。
+    """
     async with session_factory() as s:
         await s.execute(text("DELETE FROM low_confidence_questions"))
         await s.commit()
@@ -44,6 +49,25 @@ async def test_sink_writes_via_repo(clean_lc_tables):
     row = rows[0]                                    # 四位置参顺序钉:原话/入口/原因/会话
     assert (row.raw_question, row.source, row.reason) == ("你们公司注册在哪", "retrieval_low_conf", "零召回")
     assert row.conversation_id is None               # "c-1" 非 DB 数字串 → 落 NULL(InMemory 形态)
+
+
+@pytest.mark.integration
+async def test_sink_links_numeric_conversation_id(clean_lc_tables):
+    """生产形态:main 只在有 engine 时建 sink,流经的 cid 全是 DB 数字串 → 必须真落 int。
+
+    顺带覆盖 FK:cid 先在 conversations 建行,不然插入被 FK 拒、静默只剩 warn 丢行。
+    """
+    async with clean_lc_tables() as s:
+        cid = await ConversationRepo(s).get_or_create(None, "test-t2")
+    sink = make_low_conf_sink(clean_lc_tables)
+    await sink("q1", "self_check", "r", str(cid))   # DB 数字串形态(T10 传参)
+    await sink("q2", "self_check", "r", cid)        # 未来调用方直接持 int 形态
+    async with clean_lc_tables() as s:
+        rows = (await s.execute(
+            sa.select(LowConfidenceQuestionORM).order_by(LowConfidenceQuestionORM.id.asc())
+        )).scalars().all()
+    assert [r.raw_question for r in rows] == ["q1", "q2"]
+    assert all(r.conversation_id == cid for r in rows)
 
 
 async def test_sink_swallows_errors(caplog, monkeypatch):
