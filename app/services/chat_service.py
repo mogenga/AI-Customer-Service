@@ -9,10 +9,11 @@
 异常路径:finally 中把本轮产生的消息序列落历史后原样抛出,由路由层决定 502 / error 事件。
 ch01 契约保留:中途异常也把已生成的部分文本落历史,不丢已说话的部分。
 
-ch04:自评闸——第二次调用收敛后正文以「【无法回答】」开头 → low_conf_sink(message,
-"self_check", 拒答文本摘录, conversation_id) 落池。旁路动作:检测在流结束后(拒答文本
-已对用户完整流出),sink 自身 best-effort(T2 契约),这里不包 try。per-tool 超时预算经
-tool_timeouts 透传 ToolRegistry(query_faq 20s,其余工具维持通用值)。
+ch04:自评闸——最终回答正文以「【无法回答】」开头 → low_conf_sink(message,
+"self_check", 拒答文本摘录, conversation_id) 落池。两条路径都检测(T10 收口裁决:
+模型可能不调 query_faq 直接拒答):工具路径的第二次收敛、无工具早退的首答。旁路动作:
+检测在流结束后(拒答文本已对用户完整流出),sink 自身 best-effort(T2 契约),这里不包
+try。per-tool 超时预算经 tool_timeouts 透传 ToolRegistry(query_faq 20s,其余工具维持通用值)。
 """
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -113,6 +114,11 @@ class ChatService:
                 if first_parts:
                     turn.append(AIMessage(content="".join(first_parts)))
                 first_recorded = True       # 即使为空也标记:没有可兜底的正文
+                # ch04 自评闸(T10 收口裁决):无工具早退路径同款检测——模型对商品咨询
+                # 类问题可能不调 query_faq 直接拒答,闸若只钉工具路径池子会漏收问题
+                text = "".join(first_parts)
+                if text.startswith(_REFUSAL_MARKER) and self.low_conf_sink is not None:
+                    await self.low_conf_sink(message, "self_check", text[:200], conversation_id)
                 return
 
             # ── 执行工具:状态帧 + 回灌;错误兜底成文本,不中断对话 ──

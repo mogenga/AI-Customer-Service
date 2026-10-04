@@ -222,6 +222,21 @@ async def test_self_check_gate_only_on_marker(store):
     assert sink.calls == []
 
 
+async def test_self_check_gate_on_no_tool_reply(store):
+    """无工具早退路径同款落池(T10 收口裁决):模型对商品咨询可能不调 query_faq
+    直接回答——首答以「【无法回答】」开头 → sink 被调(self_check)+ 文本照常 delta。"""
+    sink = FakeSink()
+    model = ScriptedChatModel(pieces=[REFUSAL])   # 无 tool_calls → 走早退路径
+    service = _tool_service(model, store, [query_faq_hit], low_conf_sink=sink)
+    cid = await service.ensure_conversation(None, "guest")
+    events = await _collect(service, cid, "你们卖手机吗")
+    assert "".join(e["content"] for e in events if e["type"] == "delta") == REFUSAL
+    assert sink.calls == [{
+        "raw_question": "你们卖手机吗", "source": "self_check",
+        "reason": REFUSAL[:200], "conversation_id": cid,
+    }]
+
+
 async def test_tool_timeouts_forwarded_to_registry(store):
     """ChatService.tool_timeouts 透传 ToolRegistry(per-tool override):
     默认 0.2s 兜不住 0.3s 的 query_faq → ok False;override 放宽后工具成功 + sources 正常出。"""
