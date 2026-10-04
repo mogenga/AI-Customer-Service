@@ -15,7 +15,7 @@ from app.prompts.query_rewrite import QUERY_REWRITE_SYSTEM_PROMPT
 if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
 
-__all__ = ["RewriteResult", "rewrite_query"]
+__all__ = ["RewriteResult", "parse_json_object", "rewrite_query"]
 
 _DECODER = json.JSONDecoder()
 _FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
@@ -40,11 +40,13 @@ def _scan_first_object(text: str) -> dict | None:
     return None
 
 
-def _parse_json(text: str) -> dict:
+def parse_json_object(text: str) -> dict:
     """容忍 ```json 围栏与前后散文;取首个完整 JSON 对象。非 dict/解析失败抛 ValueError。
 
-    解析形态沿用 qa_extract.parse_qa_pairs 先例(围栏命中优先、残缺回落全文扫描);
-    对象版按其形态新写——qa_extract 面向 [...] 数组,此处面向 {...} 对象,不共用扫描器。
+    公开导出(eval 域同构复用):evals/rag_judge_client.py 的裁判输出解析 import 本函数,
+    不在 evals 侧复制第二份扫描器。解析形态沿用 qa_extract.parse_qa_pairs 先例(围栏命中
+    优先、残缺回落全文扫描);对象版按其形态新写——qa_extract 面向 [...] 数组,此处面向
+    {...} 对象,不共用扫描器。
     """
     fenced = _FENCE_RE.search(text)
     if fenced is not None:
@@ -71,7 +73,7 @@ async def rewrite_query(llm: "BaseChatModel", query: str) -> RewriteResult:
     try:
         msg = await llm.ainvoke([SystemMessage(content=QUERY_REWRITE_SYSTEM_PROMPT),
                                  HumanMessage(content=query)])
-        data = _parse_json(msg.text)            # 容忍代码围栏;失败抛 ValueError
+        data = parse_json_object(msg.text)      # 容忍代码围栏;失败抛 ValueError
         # 字段必须真字符串(qa_extract 严格先例):dict/数值 str() 收敛成 "{'a': 1}"/"123" 当检索词,不如回退
         raw_normalized = data.get("normalized")
         normalized = raw_normalized.strip() if isinstance(raw_normalized, str) and raw_normalized.strip() else query
