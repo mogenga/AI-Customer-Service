@@ -95,3 +95,29 @@ async def test_none_id_does_not_raise():
     # provider(本地/vLLM/Ollama、ToolCallChunk 合并)可能给 id=None;ToolMessage(tool_call_id=None) 会炸穿"永不抛出"
     msg, ok = await _reg([ok_tool]).execute({"name": "ok_tool", "args": {"q": "hi"}, "id": None})
     assert ok is True and msg.tool_call_id == ""
+
+
+# ── ch04 T10:per-tool 超时预算(389b2fa ①⑤:query_faq 20s,其余回落默认)──
+
+
+@tool
+async def medium_tool(q: str) -> str:
+    """0.3s:慢于本文件默认超时 0.2s、快于 override 放宽值。Args: q: 任意词"""
+    await asyncio.sleep(0.3)
+    return "刚好赶上"
+
+
+async def test_tool_timeout_override_hit():
+    # timeouts 命中:默认 0.2s 撑不住 0.3s 工具,per-tool override 放宽到 1s → 成功(用了 override 值)
+    reg = ToolRegistry([medium_tool], timeout_seconds=0.2, max_retries=0,
+                       retry_delay_seconds=0.0, timeouts={"medium_tool": 1.0})
+    msg, ok = await reg.execute({"id": "c", "name": "medium_tool", "args": {"q": "x"}})
+    assert ok is True and msg.content == "刚好赶上"
+
+
+async def test_tool_timeout_fallback_default():
+    # timeouts 里只有别的工具的名字 → 回退默认 timeout_seconds:0.3s 工具被 0.2s 兜成 tool_failed
+    reg = ToolRegistry([medium_tool], timeout_seconds=0.2, max_retries=0,
+                       retry_delay_seconds=0.0, timeouts={"other_tool": 1.0})
+    msg, ok = await reg.execute({"id": "c", "name": "medium_tool", "args": {"q": "x"}})
+    assert ok is False and json.loads(msg.content)["error"] == "tool_failed"

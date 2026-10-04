@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     rerank_refusal_threshold: float = 0.3   # 检索闸占位值,评估跑出真实分数分布后校准
     judge_model: str = ""                   # 评估裁判模型;空 → 取 llm_model
     hybrid_candidates: int = 50             # hybrid 两路各召回条数
+    faq_tool_timeout_seconds: float = 20.0  # query_faq 单独超时预算:含改写 LLM+embed+hybrid+rerank 多外呼,通用 5s 撑不住且重试 ×3
 
     @property
     def db_url(self) -> URL:

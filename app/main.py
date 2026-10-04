@@ -10,7 +10,8 @@
   DB 连不上启动即拒,而不是让第一个请求吃 503
 - session_factory 注入而 store 缺省 → 用注入工厂建 MysqlSessionStore(引擎仍由本函数建,仍 ping)
 - tools_builder 注入 → 覆盖默认工具集(单测假工具);缺省时有 session_factory 则
-  partial(build_tools, session_factory) 五件套,否则(InMemory 单测形态)空工具集退回纯文本行为
+  partial(build_tools, session_factory, low_conf_sink=…) 五件套,否则(InMemory 单测形态)
+  空工具集退回纯文本行为。low_conf_sink 同款规则:仅生产形态构造(检索闸+自评闸共用落池通道)
 
 组合语义:store 注入时以 store 为准(不建引擎、不 ping),且默认工具集为空——build_tools
 的数字串 cid 契约只有自建引擎的生产路径能满足;注入 session_factory 又要真工具,请同时
@@ -35,6 +36,7 @@ from app.core.llm import get_chat_model
 from app.db.engine import create_db_engine, create_session_factory
 from app.services.chat_service import ChatService
 from app.services.extraction_service import ExtractionService
+from app.services.low_confidence_sink import make_low_conf_sink
 from app.services.session_store import SessionStore
 from app.services.session_store_mysql import MysqlSessionStore
 from app.tools import build_tools
@@ -60,12 +62,17 @@ def create_app(
         session_factory = session_factory or create_session_factory(engine)
         store = MysqlSessionStore(session_factory)
 
+    # ch04 拒答双闸共用的落池通道:生产形态(自建引擎)构造,注入 build_tools(检索闸)
+    # 与 ChatService(自评闸);InMemory 单测形态两者皆 None(不落池,ch01 行为)
+    low_conf_sink = make_low_conf_sink(session_factory) if engine is not None else None
+
     if tools_builder is None:
         # build_tools 要求数字串 cid(DB store 产物,见其注释):只有自建引擎的生产路径
         # 给默认五件套;注入 store(可能是 InMemory 的 c- 前缀 id)时一律空工具集,
         # 退回 ch01 纯文本行为——要真工具请显式注入 tools_builder
         tools_builder = (
-            partial(build_tools, session_factory) if engine is not None else lambda cid: []
+            partial(build_tools, session_factory, low_conf_sink=low_conf_sink)
+            if engine is not None else lambda cid: []
         )
 
     @asynccontextmanager
@@ -84,6 +91,9 @@ def create_app(
         tool_timeout_seconds=settings.tool_timeout_seconds,
         tool_max_retries=settings.tool_max_retries,
         tool_retry_delay_seconds=settings.tool_retry_delay_seconds,
+        low_conf_sink=low_conf_sink,
+        # per-tool 超时预算:query_faq 含改写 LLM+embed+hybrid+rerank 多外呼,通用 5s 撑不住
+        tool_timeouts={"query_faq": settings.faq_tool_timeout_seconds},
     )
     # 提取链按 spec §5.3 用 temperature=0:生产路径单独建低温实例(与对话模型互不影响);
     # 注入 chat_model(测试)时直接复用注入对象;注入 extraction_runnable(路由测试)时无需模型

@@ -1,6 +1,10 @@
 # tests/test_chat_service.py
+import asyncio
+import json
+
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.tools import tool
 
 from app.services.chat_service import ChatService
 from app.services.session_store import InMemorySessionStore
@@ -95,3 +99,156 @@ async def test_budget_trims_history_before_invoke(store):
     assert ("老" * 500) not in contents  # 超预算旧消息被裁掉
     assert ("旧" * 500) in contents  # 保底条被保留(正向断言,防 floor 回归)
     assert contents[-1] == "新问题"
+
+
+# ── ch04 T10:sources 事件 + 自评闸落池 + per-tool 超时透传 ──
+
+# 与 query_faq v2 出参同构(items 原样转发,不二次加工)
+FAQ_RESULTS = [
+    {"n": 1, "chunk_id": 11, "section_path": "退货政策/邮费", "question": "邮费是多少?",
+     "answer": "满 99 元包邮", "category": "退货政策", "score": 0.9},
+]
+
+FAQ_CALL = {"id": "call_1", "name": "query_faq", "args": {"keyword": "邮费多少"}}
+
+REFUSAL = "【无法回答】暂无对应知识,已记录您的反馈"
+
+
+def _fake_query_faq(results: list[dict]):
+    """名字必须是 query_faq:ChatService 的 sources 分支按工具名识别(分支触发的前提)。"""
+
+    @tool
+    async def query_faq(keyword: str, category: str = "") -> str:
+        """假 FAQ 检索。Args: keyword: 任意词;category: 类目"""
+        if results:
+            return json.dumps({"results": results}, ensure_ascii=False)
+        return json.dumps({"results": [], "hint": "检索证据不足,请告知用户暂无法回答"}, ensure_ascii=False)
+
+    return query_faq
+
+
+query_faq_hit = _fake_query_faq(FAQ_RESULTS)
+query_faq_miss = _fake_query_faq([])
+
+
+class FakeSink:
+    """make_low_conf_sink 产物同签名 (raw_question, source, reason, conversation_id);只记录。"""
+
+    def __init__(self):
+        self.calls = []
+
+    async def __call__(self, raw_question, source, reason, conversation_id=None):
+        self.calls.append({"raw_question": raw_question, "source": source,
+                           "reason": reason, "conversation_id": conversation_id})
+
+
+def _tool_service(model, store, tools, **kw) -> ChatService:
+    return ChatService(store=store, llm=model, token_budget=3000,
+                       tools_builder=lambda cid: tools, **kw)
+
+
+async def test_sources_event_emitted_after_tool_done(store):
+    """第一调用带 query_faq tool_call,工具结果 JSON 含 results →
+    事件序 tool(running) → tool(done) → sources(items=results) → delta*;
+    items 是工具结果 JSON 里 results 的原样转发,conversation_id 随帧带出。"""
+    model = ScriptedChatModel(scripted=[
+        AIMessage(content="", tool_calls=[FAQ_CALL]),
+        AIMessage(content="满 99 元包邮 [1]"),
+    ])
+    service = _tool_service(model, store, [query_faq_hit])
+    cid = await service.ensure_conversation(None, "guest")
+    events = await _collect(service, cid, "邮费多少")
+    assert events == [
+        {"type": "tool", "name": "query_faq", "status": "running"},
+        {"type": "tool", "name": "query_faq", "status": "done", "ok": True},
+        {"type": "sources", "conversation_id": cid, "items": FAQ_RESULTS},
+        {"type": "delta", "content": "满 99 元包邮 [1]"},
+    ]
+
+
+async def test_sources_absent_on_miss(store):
+    """工具结果 results=[](检索闸拒答)→ 无 sources 事件,流照常收敛。"""
+    model = ScriptedChatModel(scripted=[
+        AIMessage(content="", tool_calls=[FAQ_CALL]),
+        AIMessage(content=REFUSAL),
+    ])
+    service = _tool_service(model, store, [query_faq_miss])
+    cid = await service.ensure_conversation(None, "guest")
+    events = await _collect(service, cid, "外星商品怎么退")
+    assert [e["type"] for e in events] == ["tool", "tool", "delta"]
+    assert events[1] == {"type": "tool", "name": "query_faq", "status": "done", "ok": True}
+
+
+async def test_self_check_gate_pools_on_marker(store):
+    """第二次调用输出以「【无法回答】」开头 → sink(message, "self_check", 拒答文本摘录,
+    conversation_id) 被调;拒答文本照常走 delta(用户可见,不截断流)。"""
+    sink = FakeSink()
+    model = ScriptedChatModel(scripted=[
+        AIMessage(content="", tool_calls=[FAQ_CALL]),
+        AIMessage(content=REFUSAL),
+    ])
+    service = _tool_service(model, store, [query_faq_miss], low_conf_sink=sink)
+    cid = await service.ensure_conversation(None, "guest")
+    events = await _collect(service, cid, "外星商品怎么退")
+    assert "".join(e["content"] for e in events if e["type"] == "delta") == REFUSAL
+    assert sink.calls == [{
+        "raw_question": "外星商品怎么退", "source": "self_check",
+        "reason": REFUSAL[:200], "conversation_id": cid,
+    }]
+
+
+async def test_no_sink_no_crash(store):
+    """low_conf_sink=None(ch01 形态)→ 标记检测跳过,不炸;拒答文本照常流出。"""
+    model = ScriptedChatModel(scripted=[
+        AIMessage(content="", tool_calls=[FAQ_CALL]),
+        AIMessage(content=REFUSAL),
+    ])
+    service = _tool_service(model, store, [query_faq_miss])  # low_conf_sink 缺省 None
+    cid = await service.ensure_conversation(None, "guest")
+    events = await _collect(service, cid, "外星商品怎么退")
+    assert "".join(e["content"] for e in events if e["type"] == "delta") == REFUSAL
+
+
+async def test_self_check_gate_only_on_marker(store):
+    """正常回答(无拒答标记)不落池——闸只在「【无法回答】」开头时触发,不把每轮对话都当拒答。"""
+    sink = FakeSink()
+    model = ScriptedChatModel(scripted=[
+        AIMessage(content="", tool_calls=[FAQ_CALL]),
+        AIMessage(content="满 99 元包邮 [1]"),
+    ])
+    service = _tool_service(model, store, [query_faq_hit], low_conf_sink=sink)
+    cid = await service.ensure_conversation(None, "guest")
+    await _collect(service, cid, "邮费多少")
+    assert sink.calls == []
+
+
+async def test_tool_timeouts_forwarded_to_registry(store):
+    """ChatService.tool_timeouts 透传 ToolRegistry(per-tool override):
+    默认 0.2s 兜不住 0.3s 的 query_faq → ok False;override 放宽后工具成功 + sources 正常出。"""
+
+    @tool
+    async def query_faq(keyword: str, category: str = "") -> str:
+        """0.3s 才返回的假检索(名字必须是 query_faq:慢于默认超时、快于 override)。
+        Args: keyword: 任意词;category: 类目"""
+        await asyncio.sleep(0.3)
+        return json.dumps({"results": FAQ_RESULTS}, ensure_ascii=False)
+
+    def build(**kw) -> ChatService:
+        model = ScriptedChatModel(scripted=[
+            AIMessage(content="", tool_calls=[FAQ_CALL]),
+            AIMessage(content="满 99 元包邮 [1]"),
+        ])
+        return ChatService(store=store, llm=model, token_budget=3000,
+                           tools_builder=lambda cid: [query_faq],
+                           tool_timeout_seconds=0.2, tool_max_retries=0, **kw)
+
+    base = build()
+    cid = await base.ensure_conversation(None, "guest")
+    events = await _collect(base, cid, "邮费多少")
+    assert events[1] == {"type": "tool", "name": "query_faq", "status": "done", "ok": False}
+
+    faster = build(tool_timeouts={"query_faq": 1.0})
+    cid2 = await faster.ensure_conversation(None, "guest")
+    events2 = await _collect(faster, cid2, "邮费多少")
+    assert events2[1] == {"type": "tool", "name": "query_faq", "status": "done", "ok": True}
+    assert events2[2] == {"type": "sources", "conversation_id": cid2, "items": FAQ_RESULTS}

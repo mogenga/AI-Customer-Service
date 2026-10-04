@@ -40,6 +40,9 @@ async def run_case(settings, case) -> tuple[bool, str]:
         tool_timeout_seconds=settings.tool_timeout_seconds,
         tool_max_retries=settings.tool_max_retries,
         tool_retry_delay_seconds=settings.tool_retry_delay_seconds,
+        # query_faq v2 现含改写 LLM+embed+hybrid+rerank 多外呼,5s 撑不住(与 main 装配同款);
+        # low_conf_sink 不接:评估问法不落低置信度池(污染数据)
+        tool_timeouts={"query_faq": settings.faq_tool_timeout_seconds},
     )
     cid = await store.get_or_create(None, "eval-guest")
     tools_called, reply = [], []

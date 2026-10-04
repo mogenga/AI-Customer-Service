@@ -5,11 +5,17 @@
   {"type": "delta", "content": str}
   {"type": "tool", "name": str, "status": "running"}
   {"type": "tool", "name": str, "status": "done", "ok": bool}
+  {"type": "sources", "conversation_id": str, "items": list[dict]}  # ch04:query_faq 命中后转发证据全集(前端角标映射)
 异常路径:finally 中把本轮产生的消息序列落历史后原样抛出,由路由层决定 502 / error 事件。
 ch01 契约保留:中途异常也把已生成的部分文本落历史,不丢已说话的部分。
+
+ch04:自评闸——第二次调用收敛后正文以「【无法回答】」开头 → low_conf_sink(message,
+"self_check", 拒答文本摘录, conversation_id) 落池。旁路动作:检测在流结束后(拒答文本
+已对用户完整流出),sink 自身 best-effort(T2 契约),这里不包 try。per-tool 超时预算经
+tool_timeouts 透传 ToolRegistry(query_faq 20s,其余工具维持通用值)。
 """
 import json
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -22,6 +28,12 @@ from app.services.trimmer import trim_history
 from app.tools.registry import ToolRegistry
 
 _CANCELLED_RESULT = json.dumps({"error": "cancelled"}, ensure_ascii=False)
+
+# 低置信度落池通道(make_low_conf_sink 产物):(raw_question, source, reason, conversation_id)
+LowConfSink = Callable[[str, str, str, int | str | None], Awaitable[None]]
+
+# 自评闸拒答标记(System Prompt 逐字约定,T8):正文以它开头 → 落池
+_REFUSAL_MARKER = "【无法回答】"
 
 
 def _orphan_tool_call_ids(turn: list[BaseMessage]) -> list[str]:
@@ -52,6 +64,8 @@ class ChatService:
         tool_timeout_seconds: float = 5.0,
         tool_max_retries: int = 2,
         tool_retry_delay_seconds: float = 0.3,
+        low_conf_sink: LowConfSink | None = None,       # ch04 自评闸落池;None = 不落池(ch01/单测形态)
+        tool_timeouts: dict[str, float] | None = None,  # ch04 per-tool 超时预算,透传 ToolRegistry
     ) -> None:
         self.store = store
         self.llm = llm
@@ -60,6 +74,8 @@ class ChatService:
         self.tool_timeout_seconds = tool_timeout_seconds
         self.tool_max_retries = tool_max_retries
         self.tool_retry_delay_seconds = tool_retry_delay_seconds
+        self.low_conf_sink = low_conf_sink
+        self.tool_timeouts = tool_timeouts
 
     async def ensure_conversation(self, cid_hint: str | None, user_id: str) -> str:
         return await self.store.get_or_create(cid_hint, user_id)
@@ -105,11 +121,23 @@ class ChatService:
             turn.append(assistant)
             first_recorded = True           # 正文已随 assistant 进 turn
             registry = ToolRegistry(tools, self.tool_timeout_seconds,
-                                    self.tool_max_retries, self.tool_retry_delay_seconds)
+                                    self.tool_max_retries, self.tool_retry_delay_seconds,
+                                    timeouts=self.tool_timeouts)
             for tc in tool_calls:
                 yield {"type": "tool", "name": tc["name"], "status": "running"}
                 tmsg, ok = await registry.execute(tc)
                 yield {"type": "tool", "name": tc["name"], "status": "done", "ok": ok}
+                # ch04 sources 事件:query_faq 命中时把证据全集原样转发(spec §6 事件形态;
+                # 路由 meta 帧已带 cid,这里自带是省得前端做关联)。检索闸拒答(results=[]
+                # + hint)不产帧;坏形 JSON 静默跳过——内容永远是我们自己拼的,防御而已
+                if tc["name"] == "query_faq" and ok:
+                    try:
+                        items = json.loads(tmsg.content)["results"]
+                        if items:
+                            yield {"type": "sources",
+                                   "conversation_id": conversation_id, "items": items}
+                    except Exception:   # noqa: BLE001 — 防御分支,见上
+                        pass
                 messages.append(tmsg)
                 turn.append(tmsg)
 
@@ -121,6 +149,12 @@ class ChatService:
             if second_parts:
                 turn.append(AIMessage(content="".join(second_parts)))
             second_recorded = True
+            # ch04 自评闸(spec §6):拒答标记在流结束后检测——拒答文本对用户完整可见,
+            # 落池是旁路动作不截断流。sink 自身 best-effort(T2 契约),这里不再包 try;
+            # 位于正常路径第二次流之后:中途异常时不判定(部分文本不构成拒答)
+            text = "".join(second_parts)
+            if text.startswith(_REFUSAL_MARKER) and self.low_conf_sink is not None:
+                await self.low_conf_sink(message, "self_check", text[:200], conversation_id)
         finally:
             # ch01 部分保存契约:中途异常时,已生成的文本兜底入历史,不丢已说话的部分
             if not first_recorded and first_parts:
