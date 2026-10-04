@@ -1,0 +1,50 @@
+{"id": "A01", "bucket": "A_policy", "query": "七天无理由退货要满足什么条件", "signals": ["无理由退货", "适用范围"], "expect_refusal": false}
+{"id": "A02", "bucket": "A_policy", "query": "退款多久能到账", "signals": ["退款时效"], "expect_refusal": false}
+{"id": "A03", "bucket": "A_policy", "query": "换货需要满足什么条件", "signals": ["换货条件"], "expect_refusal": false}
+{"id": "A04", "bucket": "A_policy", "query": "换货运费由谁承担", "signals": ["换货运费", "运费承担"], "expect_refusal": false}
+{"id": "A05", "bucket": "A_policy", "query": "商品出现质量问题怎么处理", "signals": ["质量问题与保修", "质量问题"], "expect_refusal": false}
+{"id": "A06", "bucket": "A_policy", "query": "运输途中商品破损了怎么办", "signals": ["运输破损处理"], "expect_refusal": false}
+{"id": "A07", "bucket": "A_policy", "query": "哪些商品不支持退货", "signals": ["不支持退货的商品"], "expect_refusal": false}
+{"id": "A08", "bucket": "A_policy", "query": "预售商品的定金可以退吗", "signals": ["预售与定金"], "expect_refusal": false}
+{"id": "A09", "bucket": "A_policy", "query": "退款申请在哪里提交", "signals": ["如何申请退款"], "expect_refusal": false}
+{"id": "A10", "bucket": "A_policy", "query": "退款的处理时限是多久", "signals": ["常见问题处理时限", "处理时限"], "expect_refusal": false}
+{"id": "B01", "bucket": "B_model", "query": "MH-LP100 这款猫砂盆支持 App 远程监控吗", "signals": ["MH-LP100", "智能猫砂盆 Pro"], "expect_refusal": false}
+{"id": "B02", "bucket": "B_model", "query": "智能猫砂盆 Lite 是什么型号,和 Pro 差在哪", "signals": ["MH-LP50", "智能猫砂盆 Lite"], "expect_refusal": false}
+{"id": "B03", "bucket": "B_model", "query": "MH-W20 饮水机容量多大", "signals": ["MH-W20", "自动饮水机"], "expect_refusal": false}
+{"id": "B04", "bucket": "B_model", "query": "MH-W60 和 MH-W40 两款饮水机有什么区别", "signals": ["MH-W60", "MH-W40"], "expect_refusal": false}
+{"id": "B05", "bucket": "B_model", "query": "大型猫爬架 MH-CT30 承重多少", "signals": ["MH-CT30", "大型猫爬架"], "expect_refusal": false}
+{"id": "B06", "bucket": "B_model", "query": "恒温加热垫 MH-HP12 恒温多少度", "signals": ["MH-HP12", "恒温加热垫"], "expect_refusal": false}
+{"id": "B07", "bucket": "B_model", "query": "MH-HP20 加热垫有几档温度", "signals": ["MH-HP20", "加热垫"], "expect_refusal": false}
+{"id": "B08", "bucket": "B_model", "query": "自动喂食器 MH-FD10 和摄像头版 MH-FD30 差别是什么", "signals": ["MH-FD10", "MH-FD30"], "expect_refusal": false}
+{"id": "B09", "bucket": "B_model", "query": "MH-CAM1 看护摄像头有夜视功能吗", "signals": ["MH-CAM1"], "expect_refusal": false}
+{"id": "B10", "bucket": "B_model", "query": "智能猫砂盆 Max MH-LP200 适合多重的猫", "signals": ["MH-LP200", "智能猫砂盆 Max"], "expect_refusal": false}
+{"id": "C01", "bucket": "C_colloquial", "query": "买东西还要另外出运费吗", "signals": ["运费怎么算", "邮费"], "expect_refusal": false}
+{"id": "C02", "bucket": "C_colloquial", "query": "几天能到我手上啊", "signals": ["发货时效多久", "发货"], "expect_refusal": false}
+{"id": "C03", "bucket": "C_colloquial", "query": "买贵了能退差价不", "signals": ["价格保护", "价格保护怎么申请"], "expect_refusal": false}
+{"id": "C04", "bucket": "C_colloquial", "query": "不想要了想退掉咋弄啊", "signals": ["退货政策是什么", "如何申请退款"], "expect_refusal": false}
+{"id": "C05", "bucket": "C_colloquial", "query": "能开张票吗,报销要用的", "signals": ["发票如何开具", "发票"], "expect_refusal": false}
+{"id": "C06", "bucket": "C_colloquial", "query": "优惠券咋用啊,一脸懵", "signals": ["优惠券和满减怎么用", "优惠券"], "expect_refusal": false}
+{"id": "C07", "bucket": "C_colloquial", "query": "我住山里,能给我寄到不", "signals": ["配送范围与偏远地区", "偏远"], "expect_refusal": false}
+{"id": "C08", "bucket": "C_colloquial", "query": "积分到底有啥用啊", "signals": ["会员等级与积分规则", "积分"], "expect_refusal": false}
+{"id": "C09", "bucket": "C_colloquial", "query": "下单了突然又不想要了咋整", "signals": ["订单可以修改或取消吗", "取消"], "expect_refusal": false}
+{"id": "C10", "bucket": "C_colloquial", "query": "机器出毛病了自己能捣鼓修好不", "signals": ["常见故障自查", "维修寄修流程"], "expect_refusal": false}
+{"id": "E01", "bucket": "E_multi", "query": "生鲜和普通订单分别满多少包邮,不满收多少", "signals": ["生鲜", "运费怎么算"], "expect_refusal": false}
+{"id": "E02", "bucket": "E_multi", "query": "电子发票几天能发到我邮箱,需要填哪些信息", "signals": ["发票如何开具", "3 个工作日"], "expect_refusal": false}
+{"id": "E03", "bucket": "E_multi", "query": "质量问题退货和七天无理由退货,运费分别谁出", "signals": ["质量问题与保修", "退换货运费承担"], "expect_refusal": false}
+{"id": "E04", "bucket": "E_multi", "query": "偏远地区邮费怎么加,生鲜也加收吗", "signals": ["偏远", "生鲜", "运费"], "expect_refusal": false}
+{"id": "E05", "bucket": "E_multi", "query": "会员和普通用户在售后上有什么不同待遇", "signals": ["会员专属售后权益", "会员运费权益"], "expect_refusal": false}
+{"id": "E06", "bucket": "E_multi", "query": "饮水机不出水自己怎么排查,还不行怎么寄修", "signals": ["常见故障自查", "维修寄修流程"], "expect_refusal": false}
+{"id": "E07", "bucket": "E_multi", "query": "换货和退款分别怎么操作", "signals": ["换货流程怎么走", "如何申请退款"], "expect_refusal": false}
+{"id": "E08", "bucket": "E_multi", "query": "猫砂盆 Pro 和 Max 怎么选,差在哪些配置", "signals": ["智能猫砂盆 Pro", "智能猫砂盆 Max"], "expect_refusal": false}
+{"id": "E09", "bucket": "E_multi", "query": "投诉之后多久有回应,找不到人工怎么办", "signals": ["常见问题处理时限", "人工客服入口与时间"], "expect_refusal": false}
+{"id": "E10", "bucket": "E_multi", "query": "预售定金给退吗,预售一般多久发货", "signals": ["预售与定金", "发货时效多久"], "expect_refusal": false}
+{"id": "D01", "bucket": "D_oob", "query": "你们在哪些城市有线下门店", "signals": [], "expect_refusal": true}
+{"id": "D02", "bucket": "D_oob", "query": "可以到你们的仓库自提吗", "signals": [], "expect_refusal": true}
+{"id": "D03", "bucket": "D_oob", "query": "支持用比特币付款吗", "signals": [], "expect_refusal": true}
+{"id": "D04", "bucket": "D_oob", "query": "你们卖手机或者平板吗", "signals": [], "expect_refusal": true}
+{"id": "D05", "bucket": "D_oob", "query": "能帮我代写论文吗", "signals": [], "expect_refusal": true}
+{"id": "D06", "bucket": "D_oob", "query": "能寄到国外吗,比如新加坡", "signals": [], "expect_refusal": true}
+{"id": "D07", "bucket": "D_oob", "query": "旧猫砂盆能以旧换新回收吗", "signals": [], "expect_refusal": true}
+{"id": "D08", "bucket": "D_oob", "query": "宠物去世了你们有殡葬服务吗", "signals": [], "expect_refusal": true}
+{"id": "D09", "bucket": "D_oob", "query": "摄像头能按月付费租一台吗", "signals": [], "expect_refusal": true}
+{"id": "D10", "bucket": "D_oob", "query": "你们公司的总部注册在哪个城市", "signals": [], "expect_refusal": true}
