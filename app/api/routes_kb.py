@@ -1,13 +1,17 @@
 # app/api/routes_kb.py
 """知识库录入页(/kb)后端,五区块:
 ① 手工录入(贴 Markdown → dry-run 切块预览/查重 → 入库,可顺手向量化)
-② 建库材料(data/knowledge/*.md 离线 dry-run 清单 + 看切块 + 一键建库)
-③ 对话挖知识(种子/挖矿/暂存表逐条)
-④ 向量化与双写(stats/补 pending/重建)
+② 建库材料(data/knowledge/*.md 离线 dry-run 清单 + 看切块)
+③ 对话挖知识(暂存表逐条/统计)
+④ 向量化与双写(stats)
 ⑤ 检索自测(带相似度分)
 
+ch04(T12):原五个 POST 直调端点(/build /rebuild /mine/seed /mine/run /vectorize)已删除,
+一律改走 /api/jobs 白名单作业(runner 注册表见 app.core.jobs.build_default_registry,
+spec §7「不留第二入口」);GET /api/kb/materials 保留(页面数据源,非作业)。
+
 数据面全部复用 ch03 既有组件(KnowledgeChunkRepo / chunk_document / run_phase_b /
-embed_query / KnowledgeVectorStore / mine_qa / seed_conversations),本路由只做编排;
+embed_query / KnowledgeVectorStore),本路由只做编排;
 embedder/store 懒构造(首调才建,闭包缓存),测试可注入 fake。
 """
 from pathlib import Path
@@ -21,7 +25,7 @@ from app.jobs.vectorize import VectorizeDeps, run_phase_b
 from app.knowledge.chunker import chunk_document
 from app.knowledge.embeddings import embed_query, get_embedder
 from app.knowledge.milvus_store import KnowledgeVectorStore
-from app.knowledge.texts import is_key_clause, normalize_text
+from app.knowledge.texts import normalize_text
 from app.repositories.knowledge_chunks import KnowledgeChunkRepo
 
 DATA_DIR = Path("data/knowledge")
@@ -216,26 +220,6 @@ def create_kb_router(
             "table_block": c.answer.lstrip().startswith("|"),
         } for c in chunks]
 
-    @router.post("/build")
-    async def build() -> dict:
-        """一键离线建库:文档切块 → pending → Phase B(与 make kb-build / CLI 同一函数)。"""
-        from app.jobs.build_knowledge import main as build_main
-        await build_main(data_dir=DATA_DIR, rebuild=False)
-        async with session_factory() as s:
-            rows = await KnowledgeChunkRepo(s).list_all()
-        return {"chunks": len(rows),
-                "done": sum(1 for r in rows if r.vectorize_status == "done")}
-
-    @router.post("/rebuild")
-    async def rebuild() -> dict:
-        """清库重建:清空两库并 drop 集合,再全量建库(一次做完)。"""
-        from app.jobs.build_knowledge import main as build_main
-        await build_main(data_dir=DATA_DIR, rebuild=True)
-        async with session_factory() as s:
-            rows = await KnowledgeChunkRepo(s).list_all()
-        return {"chunks": len(rows),
-                "done": sum(1 for r in rows if r.vectorize_status == "done")}
-
     # ── ③ 对话挖知识 ──
     @router.get("/mine/stats")
     async def mine_stats() -> dict:
@@ -260,30 +244,7 @@ def create_kb_router(
             "question": r.question, "answer": r.answer,
         } for r in rows + kept]
 
-    @router.post("/mine/seed")
-    async def mine_seed() -> dict:
-        from app.jobs.seed_conversations import main as seed_main
-        await seed_main()
-        return {"ok": True}
-
-    @router.post("/mine/run")
-    async def mine_run() -> dict:
-        """真 LLM 挖矿(分钟级):抽 QA → 暂存 → 去重 → pending → Phase B。"""
-        from app.jobs.mine_qa import mine_once
-        embedder_, store_ = _real_deps()
-        await store_.ensure_collection()
-        return await mine_once(session_factory, store_, settings.mine_batch_sessions)
-
-    # ── ④ 向量化与双写 ──
-    @router.post("/vectorize")
-    async def vectorize() -> dict:
-        embedder_, store_ = _real_deps()
-        await store_.ensure_collection()
-        n = await run_phase_b(VectorizeDeps(
-            session_factory=session_factory, store=store_, embedder=embedder_,
-            dim=settings.embed_dim, batch_size=settings.embed_batch_size,
-        ))
-        return {"vectorized": n, "collection": store_.collection}
+    # (原 POST /mine/seed、/mine/run、/vectorize 已迁 /api/jobs,见模块 docstring)
 
     # ── ⑤ 检索自测(带相似度分)──
     class SearchIn(BaseModel):

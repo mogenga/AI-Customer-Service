@@ -18,8 +18,9 @@
 显式注入 tools_builder。仅注入 session_factory 时 store 缺省,会另建引擎——lifespan 探的
 是这个新引擎,而非注入 factory 所绑的那个(该路径当前无调用方,仅留作扩展)。
 job_runner 的组合语义(设计决定):显式注入 → 无论引擎形态都挂 /api/jobs(单测可在
-InMemory 形态打 API);缺省时仅生产形态(自建引擎)构造 JobRunner({})(空注册表,
-四个 kb 作业的注册在 T12 build_default_registry 落地),InMemory 单测形态不挂。
+InMemory 形态打 API);缺省时仅生产形态(自建引擎)构造
+JobRunner(build_default_registry(session_factory, settings))(四个 kb 作业,T12;
+懒构造依赖,装配期零外呼),InMemory 单测形态不挂。runner 同时挂 app.state.jobs。
 """
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
@@ -35,7 +36,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
-from app.core.jobs import JobRunner
+from app.core.jobs import JobRunner, build_default_registry
 from app.core.llm import get_chat_model
 from app.db.engine import create_db_engine, create_session_factory
 from app.services.chat_service import ChatService
@@ -119,11 +120,13 @@ def create_app(
         app.include_router(create_kb_router(session_factory, settings))
 
     # ch04 作业运行器(白名单见 app/core/jobs.py):显式注入(测试 fake registry)→ 无论引擎
-    # 形态都挂(设计决定:显式注入即强制挂载);缺省仅生产形态构造空注册表 JobRunner({}),
-    # 四个 kb 作业的注册在 T12 build_default_registry 落地;InMemory 单测形态不挂(无作业可跑)
+    # 形态都挂(设计决定:显式注入即强制挂载);缺省仅生产形态构造 build_default_registry
+    # 四作业注册表(/kb 五 POST 直调端点已随之删除,spec §7「不留第二入口」);
+    # InMemory 单测形态不挂(无作业可跑)
     if job_runner is None and engine is not None:
-        job_runner = JobRunner({})
+        job_runner = JobRunner(build_default_registry(session_factory, settings))
     if job_runner is not None:
+        app.state.jobs = job_runner  # 页面/诊断取用(T12 定名)
         app.include_router(create_jobs_router(job_runner))
 
     @app.get("/", include_in_schema=False)

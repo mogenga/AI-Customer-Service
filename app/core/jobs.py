@@ -1,11 +1,15 @@
 # app/core/jobs.py
 """白名单作业运行器(ch04):前端只传作业名,传不进任何命令片段。
 
-- 注册表:名字 → 异步 callable(params: dict) -> None;callable 由装配层用闭包绑依赖
+- 注册表:名字 → 异步 callable(params: dict) -> Any;callable 由装配层用闭包绑依赖
+  (默认注册表工厂 build_default_registry 也住在本文件,不另开 job_registry.py)
 - 全局串行(asyncio.Lock):同时只跑一个,占用时 JobBusyError(前端 409)——
   作业多为分钟级重活且共享 stdout 重定向,串行换确定性
+- 全局重定向边界:redirect_stdout 是 app 进程全局——作业运行期间任何同 loop 代码的
+  print 都会进该作业的日志环;串行锁只隔离作业与作业,不隔离作业与请求处理
 - 日志:redirect_stdout 进环形缓冲(maxlen=500)并回显真 stdout;内存态,重启即清
   (产物/落库才是真相,作业状态不是)
+- 保留上限:max_jobs(默认 100)——终态作业超出按最旧淘汰(running 永不淘汰)
 """
 import asyncio
 import contextlib
@@ -15,7 +19,17 @@ import traceback
 from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from pathlib import Path
 from typing import Any
+
+from app.jobs.build_knowledge import main as build_knowledge_main
+from app.jobs.mine_qa import mine_once as mine_qa_once
+from app.jobs.seed_conversations import main as seed_conversations_main
+from app.jobs.vectorize import VectorizeDeps, run_phase_b
+from app.knowledge.embeddings import get_embedder
+from app.knowledge.milvus_store import KnowledgeVectorStore
+
+DATA_DIR = Path("data/knowledge")
 
 
 class JobNotFound(KeyError):
@@ -41,13 +55,17 @@ class _Tee(io.TextIOBase):
 
 class JobRunner:
     def __init__(
-        self, registry: dict[str, Callable[[dict], Awaitable[Any]]], max_log: int = 500
+        self,
+        registry: dict[str, Callable[[dict], Awaitable[Any]]],
+        max_log: int = 500,
+        max_jobs: int = 100,
     ) -> None:
         self._registry, self._lock = registry, asyncio.Lock()
         self._jobs: dict[str, dict] = {}
         self._bg: set[asyncio.Task] = set()  # fire-and-forget 任务的强引用,防被 GC
         self._seq = 0
         self._max_log = max_log
+        self._max_jobs = max_jobs
 
     def names(self) -> list[str]:
         return sorted(self._registry)
@@ -91,6 +109,17 @@ class JobRunner:
                 traceback.print_exc()  # 完整栈进终端(ring 里只留摘要行)
             finally:
                 job["finished_at"] = datetime.now().isoformat(timespec="seconds")
+                self._prune_finished()
+
+    def _prune_finished(self) -> None:
+        """终态作业保留上限:超出 max_jobs 按最旧淘汰(ids 有序,dict 插入序天然可排)。
+
+        只在作业进入终态时调用(fire-and-forget 任务内):start 只在锁外新增 running 项,
+        本函数只删终态项,两类写不交叉,无并发竞争面;running 项永不入候选。
+        """
+        terminal = [jid for jid, j in self._jobs.items() if j["status"] != "running"]
+        for jid in terminal[: max(len(terminal) - self._max_jobs, 0)]:
+            del self._jobs[jid]
 
     def get(self, job_id: str) -> dict | None:
         job = self._jobs.get(job_id)
@@ -105,3 +134,70 @@ class JobRunner:
             return []
         recent = list(self._jobs)[-limit:]  # dict 保插入序(即启动序)
         return [self.get(jid) for jid in reversed(recent)]
+
+
+# ── 默认注册表工厂(T12):/kb 五直调端点的作业化收口,spec §7「不留第二入口」 ──
+
+def build_default_registry(
+    session_factory, settings, *, embedder=None, store: KnowledgeVectorStore | None = None
+) -> dict[str, Callable[[dict], Awaitable[Any]]]:
+    """四个 kb 作业的白名单闭包(eval-rag 待 T16 评估主程序落地后再注册,不留占位)。
+
+    依赖注入两档:
+    - embedder/store 注入(测试 fake)→ build-knowledge 以 deps_for_test 钉死全套依赖
+      (不另建引擎、不碰生产集合),mine-qa/vectorize 直接用注入件;
+    - 缺省(生产)→ 懒构造(首调才建 SiliconFlow embedder 与 Milvus store,装配期零外呼),
+      build-knowledge 传 deps_for_test=None 让 main 现场自建(与 CLI 同一函数)。
+
+    params 各闭包只读白名单字段(rebuild),其余忽略。
+    """
+    state: dict = {"embedder": embedder, "store": store}
+
+    def _real_deps():
+        """懒构造(首调缓存):同 routes_kb._real_deps 形态,装配期不依赖 SiliconFlow/Milvus 在线。"""
+        if state["embedder"] is None:
+            state["embedder"] = get_embedder(settings)
+        if state["store"] is None:
+            from pymilvus import AsyncMilvusClient
+            state["store"] = KnowledgeVectorStore(
+                AsyncMilvusClient(settings.milvus_uri),
+                settings.milvus_collection, settings.embed_dim,
+            )
+        return state["embedder"], state["store"]
+
+    async def build_knowledge_job(params: dict) -> None:
+        # deps_for_test 仅在 fake embedder/store 都注入(测试)时传:生产路径 None 让
+        # build_knowledge.main 现场建引擎与生产集合(main 的卫语句语义,防误 drop 生产集合)
+        deps = None
+        if embedder is not None and store is not None:
+            deps = VectorizeDeps(
+                session_factory=session_factory, store=store, embedder=embedder,
+                dim=settings.embed_dim, batch_size=settings.embed_batch_size,
+            )
+        await build_knowledge_main(data_dir=DATA_DIR,
+                                   rebuild=bool(params.get("rebuild", False)),
+                                   deps_for_test=deps)
+
+    async def seed_conversations_job(params: dict) -> None:
+        await seed_conversations_main()
+
+    async def mine_qa_job(params: dict) -> dict:
+        embedder_, store_ = _real_deps()
+        await store_.ensure_collection()
+        return await mine_qa_once(session_factory, store_, settings.mine_batch_sessions)
+
+    async def vectorize_job(params: dict) -> dict:
+        embedder_, store_ = _real_deps()
+        await store_.ensure_collection()
+        n = await run_phase_b(VectorizeDeps(
+            session_factory=session_factory, store=store_, embedder=embedder_,
+            dim=settings.embed_dim, batch_size=settings.embed_batch_size,
+        ))
+        return {"vectorized": n, "collection": store_.collection}
+
+    return {
+        "build-knowledge": build_knowledge_job,
+        "seed-conversations": seed_conversations_job,
+        "mine-qa": mine_qa_job,
+        "vectorize": vectorize_job,
+    }

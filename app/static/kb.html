@@ -320,7 +320,7 @@
         <button id="mi-run">挖知识(抽 QA → 去重 → pending → 向量化)</button>
         <button class="ghost" id="mi-staging">看暂存表逐条</button>
       </div>
-      <div class="hint" style="margin-top:8px">挖知识要调真 LLM,分钟级;种子会清掉旧 seed-% 会话再灌</div>
+      <div class="hint" style="margin-top:8px">挖知识要调真 LLM,分钟级——点按后转为后台作业,日志在 ② 的终端窗口滚动,收尾前按钮置忙;种子会清掉旧 seed-% 会话再灌</div>
       <div id="mi-table"></div>
       <div id="mi-msg" class="msg"></div>
     </section>
@@ -374,6 +374,7 @@
 <script>
 const $ = id => document.getElementById(id);
 const API = "/api/kb";
+const JOBS = "/api/jobs";   // ch04 作业面:重活一律走白名单作业,页面只传作业名
 
 async function api(path, opts = {}) {
   const r = await fetch(API + path, {
@@ -395,6 +396,64 @@ function term(lines) {
 }
 function pill(kind, text) { return `<span class="badge ${kind}">${text}</span>`; }
 
+/* ── 作业运行器对接(ch04 T12):重活按钮 → POST /api/jobs 拿 job_id → 1s 轮询到收尾 ── */
+function jobLog(lines) {
+  const el = $("term");
+  el.innerHTML += (el.innerHTML ? "\n" : "") + lines.map(escapeHtml).join("\n");
+  el.scrollTop = el.scrollHeight;   // 日志窗口滚动展示 log 增量
+}
+function returnOf(job) {
+  const line = job.log.find(l => l.startsWith("[return] "));
+  return line ? line.slice("[return] ".length) : "";
+}
+async function startJob(name, { params = {}, btn = null, msgId = null, label = name, onDone = null } = {}) {
+  if (btn) { btn.dataset.label = btn.textContent; btn.disabled = true; btn.textContent = "作业运行中…"; }
+  jobLog([`▶ 启动作业 ${name} ${JSON.stringify(params)}`]);
+  let jobId;
+  try {
+    const r = await fetch(JOBS, { method: "POST", headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({ name, params }) });
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 409) throw new Error("已有作业在跑,等它收尾再点");
+    if (!r.ok) throw new Error(data.detail || r.statusText);
+    jobId = data.job_id;
+  } catch (e) {
+    jobLog([`[fatal] ${e.message}`]);
+    if (msgId) setMsg(msgId, `❌ ${e.message}`, false);
+    if (btn) { btn.disabled = false; btn.textContent = btn.dataset.label; }
+    return;
+  }
+  let seen = 0;  // 已滚进窗口的日志行数:每轮只追加增量
+  const tick = async () => {
+    let job;
+    try {
+      const r = await fetch(`${JOBS}/${jobId}`);
+      job = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(job.detail || r.statusText);
+    } catch (e) {
+      jobLog([`[fatal] 轮询失败: ${e.message}`]);
+      if (msgId) setMsg(msgId, `❌ 轮询失败: ${e.message}`, false);
+      if (btn) { btn.disabled = false; btn.textContent = btn.dataset.label; }
+      return;
+    }
+    if (job.log.length > seen) { jobLog(job.log.slice(seen)); seen = job.log.length; }
+    if (job.status === "done" || job.status === "failed") {   // 收尾:按钮恢复 + 结果显示
+      if (btn) { btn.disabled = false; btn.textContent = btn.dataset.label; }
+      if (job.status === "failed") {
+        jobLog([`[failed] ${jobId} ${job.error}`]);
+        if (msgId) setMsg(msgId, `❌ 作业失败:${job.error}`, false);
+      } else {
+        jobLog([`[done] ${jobId} ${name}`]);
+        try { if (onDone) await onDone(job); }
+        catch (e) { if (msgId) setMsg(msgId, `⚠️ 作业完成,但结果刷新失败: ${e.message}`, false); }
+      }
+      return;
+    }
+    setTimeout(tick, 1000);
+  };
+  tick();
+}
+
 /* ── 顶部统计 ── */
 async function loadStats() {
   const s = await api("/stats");
@@ -410,6 +469,7 @@ async function loadStats() {
   $("v-pending").textContent = s.pending;
   $("v-done").textContent = s.done;
   $("v-milvus").textContent = s.milvus_count;
+  return s;  // 作业收尾复用:一次取数同时刷卡片与结果消息
 }
 
 /* ── ① 手工录入 ── */
@@ -534,18 +594,14 @@ $("m-rerun").addEventListener("click", async () => {
   }
   btn.textContent = old; btn.disabled = false;
 });
-$("m-build").addEventListener("click", async () => {
-  const btn = $("m-build"); btn.disabled = true;
-  setMsg("p-msg", "建库中…(切块 → pending → 向量化,真嵌入)", true);
-  term(["make kb-build → build_main(data/knowledge, rebuild=False)"]);
-  try {
-    const out = await api("/build", { method: "POST" });
-    term([`[done] 库内 ${out.chunks} 块,done ${out.done}`]);
-    setMsg("p-msg", `✅ 建库完成:库内 ${out.chunks} 块 / done ${out.done}`, true);
-    await loadStats(); await loadMaterials();
-  } catch (e) { setMsg("p-msg", `❌ ${e.message}`, false); }
-  btn.disabled = false;
-});
+$("m-build").addEventListener("click", () => startJob("build-knowledge", {
+  params: { rebuild: false }, btn: $("m-build"), msgId: "p-msg", label: "一键建库",
+  onDone: async () => {
+    const s = await loadStats();
+    setMsg("p-msg", `✅ 建库完成:库内 ${s.chunks} 块 / done ${s.done}`, true);
+    await loadMaterials();
+  },
+}));
 
 /* ── ③ 对话挖知识 ── */
 async function loadMineStats() {
@@ -557,25 +613,17 @@ async function loadMineStats() {
   $("mi-badge").textContent = s.extracted + s.kept + s.discarded > 0 ? `暂存 ${s.extracted + s.kept + s.discarded} 条` : "还没跑过";
   $("mi-badge").className = "badge " + (s.extracted + s.kept + s.discarded > 0 ? "blue" : "gray");
 }
-$("mi-seed").addEventListener("click", async () => {
-  const btn = $("mi-seed"); btn.disabled = true;
-  setMsg("mi-msg", "灌种子会话中…", true);
-  try { await api("/mine/seed", { method: "POST" }); setMsg("mi-msg", "✅ 种子会话已灌入", true); }
-  catch (e) { setMsg("mi-msg", `❌ ${e.message}`, false); }
-  btn.disabled = false;
-});
-$("mi-run").addEventListener("click", async () => {
-  const btn = $("mi-run"); btn.disabled = true;
-  setMsg("mi-msg", "挖矿中…(真 LLM,分钟级,别关页)", true);
-  term(["make kb-mine → mine_once(分批抽 QA → 暂存 → 去重 → pending → 向量化)"]);
-  try {
-    const s = await api("/mine/run", { method: "POST" });
-    term([`[done] ${JSON.stringify(s)}`]);
-    setMsg("mi-msg", `✅ 会话 ${s.conversations}:抽出 ${s.extracted} / 保留 ${s.kept} / 丢弃 ${s.discarded} / 入库 ${s.inserted || 0} / 向量化 ${s.vectorized}`, true);
-    await loadMineStats(); await loadStats(); await loadMaterials();
-  } catch (e) { setMsg("mi-msg", `❌ ${e.message}`, false); }
-  btn.disabled = false;
-});
+$("mi-seed").addEventListener("click", () => startJob("seed-conversations", {
+  btn: $("mi-seed"), msgId: "mi-msg", label: "灌入种子会话",
+  onDone: () => setMsg("mi-msg", "✅ 种子会话已灌入", true),
+}));
+$("mi-run").addEventListener("click", () => startJob("mine-qa", {
+  btn: $("mi-run"), msgId: "mi-msg", label: "挖知识",
+  onDone: async (job) => {
+    setMsg("mi-msg", `✅ 挖矿完成:${returnOf(job) || "详见终端日志"}`, true);
+    await loadMineStats();
+  },
+}));
 $("mi-staging").addEventListener("click", async () => {
   const btn = $("mi-staging"); btn.disabled = true;
   try {
@@ -591,26 +639,23 @@ $("mi-staging").addEventListener("click", async () => {
 });
 
 /* ── ④ 向量化与双写 ── */
-$("v-run").addEventListener("click", async () => {
-  const btn = $("v-run"); btn.disabled = true;
-  setMsg("v-msg", "向量化中…(embed → Milvus upsert → 回标 done)", true);
-  try {
-    const out = await api("/vectorize", { method: "POST" });
-    setMsg("v-msg", `✅ 本次向量化 ${out.vectorized} 块(集合 ${out.collection})`, true);
+$("v-run").addEventListener("click", () => startJob("vectorize", {
+  btn: $("v-run"), msgId: "v-msg", label: "向量化待补块",
+  onDone: async (job) => {
+    setMsg("v-msg", `✅ 向量化完成:${returnOf(job) || "详见终端日志"}`, true);
     await loadStats();
-  } catch (e) { setMsg("v-msg", `❌ ${e.message}`, false); }
-  btn.disabled = false;
-});
-$("v-rebuild").addEventListener("click", async () => {
+  },
+}));
+$("v-rebuild").addEventListener("click", () => {
   if (!confirm("清库重建:清空两库 + drop 集合 + 全量重建,确定?")) return;
-  const btn = $("v-rebuild"); btn.disabled = true;
-  setMsg("v-msg", "清库重建中…", true);
-  try {
-    const out = await api("/rebuild", { method: "POST" });
-    setMsg("v-msg", `✅ 已清库重建:库内 ${out.chunks} 块 / done ${out.done}`, true);
-    await loadStats(); await loadMaterials();
-  } catch (e) { setMsg("v-msg", `❌ ${e.message}`, false); }
-  btn.disabled = false;
+  startJob("build-knowledge", {
+    params: { rebuild: true }, btn: $("v-rebuild"), msgId: "v-msg", label: "清库重建",
+    onDone: async () => {
+      const s = await loadStats();
+      setMsg("v-msg", `✅ 已清库重建:库内 ${s.chunks} 块 / done ${s.done}`, true);
+      await loadMaterials();
+    },
+  });
 });
 
 /* ── ⑤ 检索自测 ── */

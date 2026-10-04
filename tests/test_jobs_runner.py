@@ -129,6 +129,31 @@ async def test_log_ring_buffer_maxlen():
     assert job["log"][-1] == "line-600"
 
 
+async def test_max_jobs_evicts_oldest_terminal():
+    """终态作业超 max_jobs 按最旧淘汰:上限 2 跑完 3 个 → 最早的查不到;running 不参与淘汰。"""
+    runner = JobRunner({"noop": noop, "boom": boom}, max_jobs=2)
+    first = await runner.start("noop")
+    await wait_done(runner, first)
+    second = await runner.start("boom")
+    await wait_done(runner, second)             # 终态恰 2 个,都在上限内
+    assert runner.get(first) is not None
+    third = await runner.start("noop")
+    await wait_done(runner, third)              # 第 3 个进终态 → 最旧的 first 被淘汰
+    assert runner.get(first) is None
+    assert runner.get(second)["status"] == "failed"
+    assert runner.get(third)["status"] == "done"
+    assert [j["id"] for j in runner.list_jobs()] == [third, second]  # 列表视图同步收缩(新→旧)
+    # 边界:max_jobs=0 时终态即产即清,但 running 作业自身仍可查(淘汰只在进终态时发生)
+    runner0 = JobRunner({"noop": noop}, max_jobs=0)
+    live = await runner0.start("noop")
+    assert runner0.get(live)["status"] == "running"
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 2.0
+    while loop.time() < deadline and runner0.get(live) is not None:
+        await asyncio.sleep(0.01)  # 等淘汰(终态即删,wait_done 观察不到终态,故直等 None)
+    assert runner0.get(live) is None
+
+
 async def test_list_jobs_recent_first_and_limit():
     """list_jobs:最近作业视图,新→旧,limit 截断,log 已列表化(可 JSON 化)。"""
     runner = _runner()

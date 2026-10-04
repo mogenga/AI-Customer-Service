@@ -122,11 +122,16 @@ async def test_inmemory_form_without_runner_mounts_nothing():
         assert (await http.post("/api/jobs", json={"name": "noop"})).status_code == 404
 
 
-async def test_default_production_form_mounts_empty_registry():
-    """生产形态(自建引擎)缺省构造空注册表 runner:路由在,任何名字都 404(四作业注册在 T12 落地)。"""
+async def test_default_production_form_mounts_kb_registry():
+    """生产形态(自建引擎)缺省注册四个 kb 作业(T12 build_default_registry):
+    路由在;未知名 404 回显可用名单——名单断言即注册钉子(不真启动作业,装配期零外呼)。"""
     app = create_app(_settings(), chat_model=ScriptedChatModel(pieces=["ok"]))
+    assert isinstance(app.state.jobs, JobRunner)  # T12:runner 挂到 app.state.jobs
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
-        r = await http.post("/api/jobs", json={"name": "build-knowledge"})
+        r = await http.post("/api/jobs", json={"name": "no-such-job"})
         assert r.status_code == 404
-        assert "可用: []" in r.json()["detail"]  # 注册表为空的形态钉子
+        detail = r.json()["detail"]
+        for name in ("build-knowledge", "seed-conversations", "mine-qa", "vectorize"):
+            assert name in detail
+        assert "eval-rag" not in detail  # 评估作业 T16 才注册,防不可调用占位混入名单
