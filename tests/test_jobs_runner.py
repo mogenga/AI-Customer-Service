@@ -1,0 +1,144 @@
+# tests/test_jobs_runner.py
+"""JobRunner:白名单/串行/日志环形缓冲/失败态/最近作业视图(API 面见 test_jobs_api)。"""
+import asyncio
+
+import pytest
+
+from app.core.jobs import JobBusyError, JobNotFound, JobRunner
+
+
+async def wait_done(runner: JobRunner, job_id: str, timeout: float = 2.0) -> dict:
+    """轮询辅助:等到作业收尾(done/failed);超时 AssertionError 防测试假卡死。"""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        job = runner.get(job_id)
+        if job and job["status"] in ("done", "failed"):
+            return job
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"作业 {job_id} 未在 {timeout}s 内收尾")
+
+
+# ── fake 作业(平凡 callable,任务书钉死的三件套;API 测试文件复用)──
+async def noop(params):
+    print("ok")
+
+
+async def sleeper(params):
+    await asyncio.sleep(0.3)
+
+
+async def boom(params):
+    raise ValueError("炸了")
+
+
+def _gate_job():
+    """可精确控时的假长作业:started 置位即已进入作业体(串行锁必被占住),release 放行才收尾。
+
+    比 sleeper+sleep(0) 确定性:create_task 不立刻执行,靠 sleep 凑时序有竞态,事件不猜。
+    """
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def gated(params):
+        started.set()
+        await release.wait()
+
+    return gated, started, release
+
+
+def _runner(**jobs) -> JobRunner:
+    return JobRunner({"noop": noop, "sleeper": sleeper, "boom": boom, **jobs})
+
+
+async def test_unknown_name_rejected():
+    # 白名单:注册表之外的名字一律拒(前端只传名字,传不进任何命令片段)
+    runner = _runner()
+    assert runner.names() == ["boom", "noop", "sleeper"]  # 可用名单,排序输出
+    with pytest.raises(JobNotFound):
+        await runner.start("rm -rf /", {})
+    assert issubclass(JobNotFound, KeyError)    # 类型契约:路线层据此转 404
+    assert issubclass(JobBusyError, RuntimeError)  # → 409
+
+
+async def test_serial_execution_conflict():
+    """长作业运行中再 start → JobBusyError;收尾后锁释放可再跑(轮次闸非一次性闸)。"""
+    gated, started, release = _gate_job()
+    runner = _runner(gated=gated)
+    first = await runner.start("gated")
+    await started.wait()  # 作业体已进入 → 串行锁必被占住
+    with pytest.raises(JobBusyError):
+        await runner.start("noop")
+    release.set()
+    assert (await wait_done(runner, first))["status"] == "done"
+    again = await runner.start("noop")
+    assert (await wait_done(runner, again))["status"] == "done"
+
+
+async def test_log_captured_and_status_transitions(capsys):
+    """running → done;print 进日志缓冲;返回值入日志;params 透传;输出仍回显真 stdout。"""
+    seen: dict = {}
+
+    async def talker(params):
+        seen.update(params)
+        print("第一行")
+        print("")  # 空行不进缓冲(_Tee 跳过)
+        return {"n": 3}
+
+    runner = JobRunner({"talker": talker})
+    job_id = await runner.start("talker", {"k": "v"})
+    running = runner.get(job_id)
+    assert running["status"] == "running"  # start 即登记
+    assert running["started_at"] and running["finished_at"] is None
+    job = await wait_done(runner, job_id)
+    assert job["status"] == "done"
+    assert job["name"] == "talker" and job["error"] is None
+    assert seen == {"k": "v"}  # params 原样透传给 callable
+    assert job["log"] == ["第一行", "[return] {'n': 3}"]  # 空行被跳过;返回值以 [return] 行入日志
+    assert job["finished_at"]
+    assert "第一行" in capsys.readouterr().out  # _Tee 回显:作业输出仍可见于真 stdout,不是吞掉
+
+
+async def test_failed_job_records_error():
+    """作业抛异常 → status=failed,error 含异常摘要,[error] 行入日志,进程不崩。"""
+    runner = _runner()
+    job_id = await runner.start("boom")
+    job = await wait_done(runner, job_id)
+    assert job["status"] == "failed"
+    assert job["error"] == "ValueError: 炸了"
+    assert f"[error] {job['error']}" in job["log"]
+    assert job["finished_at"]
+    ok = await runner.start("noop")  # 失败不占死锁:后续作业照常可跑(锁随 with 退出释放)
+    assert (await wait_done(runner, ok))["status"] == "done"
+
+
+async def test_log_ring_buffer_maxlen():
+    """>500 行只留最后 500(deque maxlen 截断,缺省 max_log=500)。"""
+    calls: list[int] = []
+
+    async def chatty(params):
+        for i in range(1, 601):
+            print(f"line-{i}")
+            calls.append(i)
+
+    runner = JobRunner({"chatty": chatty})
+    job_id = await runner.start("chatty")
+    job = await wait_done(runner, job_id)
+    assert len(calls) == 600  # 作业本体跑满,截断只发生在缓冲侧
+    assert len(job["log"]) == 500
+    assert job["log"][0] == "line-101"  # 前 100 行被挤出
+    assert job["log"][-1] == "line-600"
+
+
+async def test_list_jobs_recent_first_and_limit():
+    """list_jobs:最近作业视图,新→旧,limit 截断,log 已列表化(可 JSON 化)。"""
+    runner = _runner()
+    ids = []
+    for _ in range(3):
+        ids.append(await runner.start("noop"))
+        await wait_done(runner, ids[-1])
+    listed = runner.list_jobs()
+    assert [j["id"] for j in listed] == ids[::-1]  # 新→旧
+    assert all(isinstance(j["log"], list) for j in listed)
+    assert [j["id"] for j in runner.list_jobs(limit=2)] == ids[::-1][:2]
+    assert runner.list_jobs(limit=0) == []
+    assert runner.get("job-404") is None

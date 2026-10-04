@@ -17,6 +17,9 @@
 的数字串 cid 契约只有自建引擎的生产路径能满足;注入 session_factory 又要真工具,请同时
 显式注入 tools_builder。仅注入 session_factory 时 store 缺省,会另建引擎——lifespan 探的
 是这个新引擎,而非注入 factory 所绑的那个(该路径当前无调用方,仅留作扩展)。
+job_runner 的组合语义(设计决定):显式注入 → 无论引擎形态都挂 /api/jobs(单测可在
+InMemory 形态打 API);缺省时仅生产形态(自建引擎)构造 JobRunner({})(空注册表,
+四个 kb 作业的注册在 T12 build_default_registry 落地),InMemory 单测形态不挂。
 """
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
@@ -32,6 +35,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
+from app.core.jobs import JobRunner
 from app.core.llm import get_chat_model
 from app.db.engine import create_db_engine, create_session_factory
 from app.services.chat_service import ChatService
@@ -42,6 +46,7 @@ from app.services.session_store_mysql import MysqlSessionStore
 from app.tools import build_tools
 from app.api.routes_chat import create_chat_router
 from app.api.routes_extract import create_extract_router
+from app.api.routes_jobs import create_jobs_router
 from app.api.routes_kb import create_kb_router
 
 
@@ -52,6 +57,7 @@ def create_app(
     store: SessionStore | None = None,       # 注入则跳过 DB(单测 hermetic)
     session_factory: async_sessionmaker[AsyncSession] | None = None,  # 注入则用之;与 store 同缺省才建引擎
     tools_builder: Callable[[str], Sequence[BaseTool]] | None = None,  # 注入则覆盖默认工具集(单测假工具)
+    job_runner: JobRunner | None = None,  # 注入则无论引擎形态都挂 /api/jobs(测试 fake registry)
 ):
     settings = settings or get_settings()
     llm = chat_model or get_chat_model(settings)
@@ -111,6 +117,14 @@ def create_app(
     if engine is not None:
         # 懒构造 embedder/store,装配期不依赖 SiliconFlow/Milvus 在线
         app.include_router(create_kb_router(session_factory, settings))
+
+    # ch04 作业运行器(白名单见 app/core/jobs.py):显式注入(测试 fake registry)→ 无论引擎
+    # 形态都挂(设计决定:显式注入即强制挂载);缺省仅生产形态构造空注册表 JobRunner({}),
+    # 四个 kb 作业的注册在 T12 build_default_registry 落地;InMemory 单测形态不挂(无作业可跑)
+    if job_runner is None and engine is not None:
+        job_runner = JobRunner({})
+    if job_runner is not None:
+        app.include_router(create_jobs_router(job_runner))
 
     @app.get("/", include_in_schema=False)
     async def index() -> FileResponse:
