@@ -254,6 +254,11 @@ async def test_mine_job_via_api(jobs_kb_client, session_factory, monkeypatch):
         assert len(mined) == 2
         assert all(r.category == "对话挖掘" and r.vectorize_status == "done" for r in mined)
     assert await store.count() == 2
+    # 收尾清理:本测试 seed 的 it- 会话不留在共享库(与 seed 测试同一自我清理标准)
+    async with session_factory() as s:
+        await s.execute(sa_delete(MessageORM).where(MessageORM.conversation_id.in_(seeded)))
+        await s.execute(sa_delete(ConversationORM).where(ConversationORM.id.in_(seeded)))
+        await s.commit()
 
 
 async def test_vectorize_job_via_api(jobs_kb_client, session_factory):

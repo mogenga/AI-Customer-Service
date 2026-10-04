@@ -154,6 +154,33 @@ async def test_max_jobs_evicts_oldest_terminal():
     assert runner0.get(live) is None
 
 
+async def test_prune_never_evicts_running_or_queued():
+    """淘汰只数终态:排队中的 running 作业绝不被 prune 逐出(突变「逐出任意最旧作业不管
+    状态」会杀死同 tick 排队的作业——_run 取不到条目 KeyError,作业静默丢失)。
+
+    max_jobs=1 + 两次同 tick start:start 无让位点(create_task 只调度不执行),第二个
+    start 必在任一 _run 拿锁前过检 → 在串行锁上排队而非 409(start 注释里的良性竞态窗口,
+    此处刻意利用)。排队项也用门控:零 await 的作业会与前一作业同轮循环跑完,
+    其收尾 prune 会在轮询看到之前合法淘汰最旧终态项,断言时机就脏了(实测踩过)。
+    """
+    gated1, started1, release1 = _gate_job()
+    gated2, started2, release2 = _gate_job()
+    runner = JobRunner({"g1": gated1, "g2": gated2}, max_jobs=1)
+    first = await runner.start("g1")
+    queued = await runner.start("g2")    # 同 tick 第二发:排队等锁
+    await started1.wait()                # 第一个作业体已进入 → 串行锁被占,queued 仍在等
+    release1.set()
+    assert (await wait_done(runner, first))["status"] == "done"
+    # first 进终态已触发 prune:终态恰 1 ≤ max 1,谁都不淘汰——queued 条目必须原封不动
+    assert runner.get(queued) is not None
+    await started2.wait()                # queued 真的接棒跑起来(未被淘汰而静默丢失)
+    assert runner.get(queued)["status"] == "running"
+    release2.set()
+    assert (await wait_done(runner, queued))["status"] == "done"
+    assert runner.get(first) is None     # 此刻终态 2 > max 1:最旧的终态项才轮得到淘汰
+    assert runner.get(queued) is not None  # 新鲜终态在上限内保留
+
+
 async def test_list_jobs_recent_first_and_limit():
     """list_jobs:最近作业视图,新→旧,limit 截断,log 已列表化(可 JSON 化)。"""
     runner = _runner()
