@@ -75,6 +75,16 @@ def test_recall_at5_duplicate_hits_capped():
     assert recall_at_k(blobs, ["邮费"]) == 1.0
 
 
+def test_recall_at5_duplicate_signal_entries_deduped():
+    """signals 列表本身含重复条目 → set 语义按去重后的分母算:
+
+    unique={邮费,发票} 共 2 个,top-5 内命中 邮费 → 1/2 = 0.5。
+    区分性钉子:list 语义(逐条计 2/3 ≈ 0.667)会红;set(signals) 改回
+    list(signals) 的突变恰此用例倒下。
+    """
+    assert recall_at_k(["邮费 blob"], ["邮费", "邮费", "发票"], k=5) == pytest.approx(0.5)
+
+
 def test_recall_at5_k_truncation():
     """signal 只在 rank 6 → 计 0(k=5 截断生效);放宽 k=6 才计 1。"""
     blobs = ["甲", "乙", "丙", "丁", "戊", "己 邮费"]
