@@ -384,8 +384,8 @@ async def main(session_factory=None) -> int:
         _print_summary(retrieval, overall, artifact["kpis"], generation)
         return 0 if generation is not None else 1
     finally:
+        await store.client.close()   # store 恒自建:作业路径也须收,否则长驻 uvicorn 每跑一轮漏一条 gRPC 连接
         if engine is not None:  # 仅 CLI 自建引擎才收;作业路径的注入件归 app 管
-            await store.client.close()
             await engine.dispose()
 
 
