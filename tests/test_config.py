@@ -86,7 +86,7 @@ def test_ch03_settings_defaults():
 def test_ch04_settings_defaults():
     s = Settings(**_base_kwargs())
     assert s.rerank_model == "BAAI/bge-reranker-v2-m3"
-    assert s.rerank_refusal_threshold == 0.3
+    assert s.rerank_refusal_threshold == 0.11
     assert s.judge_model == ""
     assert s.hybrid_candidates == 50
     assert s.faq_top_k == 10

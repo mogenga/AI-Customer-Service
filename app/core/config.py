@@ -42,7 +42,8 @@ class Settings(BaseSettings):
 
     # ── ch04:混合检索与重排 ──
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
-    rerank_refusal_threshold: float = 0.3   # 检索闸占位值,评估跑出真实分数分布后校准
+    rerank_refusal_threshold: float = 0.11  # 检索闸阈值(T20 校准):50 题生产路径 top1 分布——可答桶最低 0.146,
+                                            # 库外明显无检索簇 ≤0.075,取中点;仅抓「明显空检索」,语义级库外靠自检闸
     judge_model: str = ""                   # 评估裁判模型;空 → 取 llm_model
     hybrid_candidates: int = 50             # hybrid 两路各召回条数
     faq_tool_timeout_seconds: float = 20.0  # query_faq 单独超时预算:含改写 LLM+embed+hybrid+rerank 多外呼,通用 5s 撑不住且重试 ×3
