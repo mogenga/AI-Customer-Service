@@ -123,15 +123,17 @@ async def test_inmemory_form_without_runner_mounts_nothing():
 
 
 async def test_default_production_form_mounts_kb_registry():
-    """生产形态(自建引擎)缺省注册四个 kb 作业(T12 build_default_registry):
+    """生产形态(自建引擎)缺省注册五个作业(T12 四 kb + T16 eval-rag):
     路由在;未知名 404 回显可用名单——名单断言即注册钉子(不真启动作业,装配期零外呼)。"""
     app = create_app(_settings(), chat_model=ScriptedChatModel(pieces=["ok"]))
     assert isinstance(app.state.jobs, JobRunner)  # T12:runner 挂到 app.state.jobs
+    assert sorted(app.state.jobs.names()) == [
+        "build-knowledge", "eval-rag", "mine-qa", "seed-conversations", "vectorize"]
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
         r = await http.post("/api/jobs", json={"name": "no-such-job"})
         assert r.status_code == 404
         detail = r.json()["detail"]
-        for name in ("build-knowledge", "seed-conversations", "mine-qa", "vectorize"):
+        for name in ("build-knowledge", "seed-conversations", "mine-qa", "vectorize",
+                     "eval-rag"):   # T16:评估作业已接通,在席断言(T12 缺席钉翻转)
             assert name in detail
-        assert "eval-rag" not in detail  # 评估作业 T16 才注册,防不可调用占位混入名单

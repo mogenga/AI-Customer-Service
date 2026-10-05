@@ -28,6 +28,7 @@ from app.jobs.seed_conversations import main as seed_conversations_main
 from app.jobs.vectorize import VectorizeDeps, run_phase_b
 from app.knowledge.embeddings import get_embedder
 from app.knowledge.milvus_store import KnowledgeVectorStore
+from evals.run_rag_eval import main as run_rag_eval_main
 
 DATA_DIR = Path("data/knowledge")
 
@@ -141,7 +142,7 @@ class JobRunner:
 def build_default_registry(
     session_factory, settings, *, embedder=None, store: KnowledgeVectorStore | None = None
 ) -> dict[str, Callable[[dict], Awaitable[Any]]]:
-    """四个 kb 作业的白名单闭包(eval-rag 待 T16 评估主程序落地后再注册,不留占位)。
+    """五个白名单闭包(四 kb 作业 + T16 的 eval-rag 评估主程序)。
 
     依赖注入两档:
     - embedder/store 注入(测试 fake)→ build-knowledge 以 deps_for_test 钉死全套依赖
@@ -149,7 +150,9 @@ def build_default_registry(
     - 缺省(生产)→ 懒构造(首调才建 SiliconFlow embedder 与 Milvus store,装配期零外呼),
       build-knowledge 传 deps_for_test=None 让 main 现场自建(与 CLI 同一函数)。
 
-    params 各闭包只读白名单字段(rebuild),其余忽略。
+    params 各闭包只读白名单字段(rebuild),其余忽略。eval-rag 的 main 自建引擎外的全部
+    依赖(embedder/store/双模型),只收 session_factory(生产形态用 app 那个,main 内部
+    不 dispose 注入件);返回 0/1 退出码进日志环([return] 行:0 全份 / 1 半份产物)。
     """
     state: dict = {"embedder": embedder, "store": store}
 
@@ -195,9 +198,14 @@ def build_default_registry(
         ))
         return {"vectorized": n, "collection": store_.collection}
 
+    async def eval_rag_job(params: dict) -> int:
+        # 无参 callable:params 空对象;产物落 data/rag_eval.json 才是真相,返回码只进日志
+        return await run_rag_eval_main(session_factory=session_factory)
+
     return {
         "build-knowledge": build_knowledge_job,
         "seed-conversations": seed_conversations_job,
         "mine-qa": mine_qa_job,
         "vectorize": vectorize_job,
+        "eval-rag": eval_rag_job,
     }
