@@ -49,6 +49,7 @@ from app.api.routes_chat import create_chat_router
 from app.api.routes_extract import create_extract_router
 from app.api.routes_jobs import create_jobs_router
 from app.api.routes_kb import create_kb_router
+from app.api.routes_rag_eval import create_rag_eval_router
 
 
 def create_app(
@@ -118,6 +119,9 @@ def create_app(
     if engine is not None:
         # 懒构造 embedder/store,装配期不依赖 SiliconFlow/Milvus 在线
         app.include_router(create_kb_router(session_factory, settings))
+        # ch04 评估报告/编造台账(/api/rag-eval):同款条件;artifact_path 用默认
+        # data/rag_eval.json 真文件(只读产物,指标不在 web 层重算)
+        app.include_router(create_rag_eval_router(session_factory, settings))
 
     # ch04 作业运行器(白名单见 app/core/jobs.py):显式注入(测试 fake registry)→ 无论引擎
     # 形态都挂(设计决定:显式注入即强制挂载);缺省仅生产形态构造 build_default_registry
