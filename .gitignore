@@ -5,5 +5,6 @@ __pycache__/
 .pytest_cache/
 
 .claude/
-# ch04 评估产物:运行期生成(make eval-rag / 作业 eval-rag),数字随轮次漂移不入库
+example/
+# ch04 评估产物:运行期生成(直接命令 / 作业 eval-rag),数字随轮次漂移不入库
 /data/rag_eval.json
