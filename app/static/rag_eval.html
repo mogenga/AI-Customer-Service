@@ -1,0 +1,962 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RAG 评估报告</title>
+<style>
+  :root {
+    --orange: #FF6B1A;
+    --orange-bright: #FF8A3D;
+    --orange-deep: #D64C00;
+    --orange-soft: #FFE8D6;
+    --orange-mist: #FFF3E6;
+    --paper: #FFF9F2;
+    --cream: #FFFDF6;
+    --ink: #2B1A0E;
+    --ink-soft: #6B5240;
+    --line: #F2DFC9;
+    --white: #FFFFFF;
+    --ok: #2E8B57;
+    --ok-bg: #EFF7F1;
+    --info: #2B6CB0;
+    --info-bg: #E8F1FB;
+    --warn: #C2571A;
+    --bad: #C0392B;
+    --bad-bg: #FBECEA;
+    --shadow-card: 4px 4px 0 var(--orange-soft);
+    --shadow-btn: 3px 3px 0 var(--orange-deep);
+    --font: "PingFang SC", "Microsoft YaHei", "Source Han Sans SC", "Noto Sans CJK SC", sans-serif;
+    --mono: "Cascadia Mono", "Consolas", "Courier New", monospace;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: var(--font); color: var(--ink); min-height: 100vh; min-width: 1120px;
+    background:
+      radial-gradient(rgba(255, 107, 26, 0.10) 1.5px, transparent 1.5px) 0 0 / 18px 18px,
+      linear-gradient(180deg, #FFF3E4, #FDEEDD);
+    padding: 24px 16px;
+  }
+  .console {
+    max-width: 1280px; margin: 0 auto; background: var(--paper);
+    border: 3px solid var(--orange); border-radius: 18px;
+    box-shadow: 8px 8px 0 rgba(255, 107, 26, 0.22);
+    overflow: hidden;
+    animation: console-in 0.35s steps(6) both;
+  }
+  @keyframes console-in {
+    from { transform: translateY(14px); opacity: 0; }
+    to   { transform: translateY(0);    opacity: 1; }
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+  @keyframes pop {
+    from { transform: translateY(6px); opacity: 0; }
+    to   { transform: translateY(0);   opacity: 1; }
+  }
+  header {
+    background: linear-gradient(180deg, var(--orange-bright), var(--orange));
+    color: var(--white); padding: 14px 18px;
+    display: flex; align-items: center; gap: 14px;
+    border-bottom: 3px solid var(--orange-deep);
+  }
+  .sprite { width: 40px; height: 40px; flex-shrink: 0; display: grid; place-items: center;
+            background: var(--white); border: 2px solid var(--orange-deep); border-radius: 8px; font-size: 20px; }
+  .title-block { line-height: 1.2; }
+  .title-block h1 { font-size: 18px; font-weight: 700; letter-spacing: 2px; color: var(--white);
+                    text-shadow: 2px 2px 0 var(--orange-deep); }
+  .title-block .sub { font-family: var(--mono); font-size: 10px; letter-spacing: 2px;
+                      color: var(--white); opacity: 0.8; margin-top: 2px; }
+  .header-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+  .live { display: flex; align-items: center; gap: 6px;
+          font-family: var(--mono); font-size: 10px; letter-spacing: 1px;
+          color: var(--white); border: 2px solid rgba(255,255,255,0.75); padding: 4px 8px; border-radius: 3px; }
+  .live .dot { width: 8px; height: 8px; background: var(--white); animation: blink 1s steps(2) infinite; }
+  .back { font-family: var(--mono); font-size: 11px; letter-spacing: 1px;
+          color: var(--white); text-decoration: none;
+          border: 2px solid rgba(255,255,255,0.6); padding: 5px 10px; border-radius: 3px; }
+  .back:hover { background: rgba(255,255,255,0.18); }
+  main {
+    padding: 18px; display: grid; gap: 16px;
+    background:
+      repeating-linear-gradient(0deg, rgba(255, 107, 26, 0.03) 0 1px, transparent 1px 4px),
+      var(--paper);
+  }
+  /* ── 统计卡行 ── */
+  .stats { display: flex; gap: 12px; flex-wrap: wrap; }
+  .stat {
+    background: var(--white); border: 2px solid var(--line); border-radius: 10px;
+    box-shadow: var(--shadow-card); padding: 10px 16px; min-width: 130px;
+  }
+  .stat .v { font-size: 24px; font-weight: bold; font-family: var(--mono); }
+  .stat .v.small { font-size: 12.5px; line-height: 1.5; word-break: break-all; }
+  .stat .v.ok { color: var(--ok); }
+  .stat .v.warn { color: var(--warn); }
+  .stat .v.badv { color: var(--bad); }
+  .stat .k { font-size: 11px; color: var(--ink-soft); margin-top: 2px; }
+  .stat .k .hint { display: block; margin-top: 2px; line-height: 1.7; }
+  .stat.wide { flex: 1; }
+
+  /* ── 说明虚线框 ── */
+  .explainer {
+    border: 2px dashed var(--orange); border-radius: 10px;
+    background: var(--cream); padding: 10px 14px; font-size: 12.5px; line-height: 1.9;
+    color: var(--ink-soft);
+  }
+  .explainer b { color: var(--ink); }
+
+  /* ── 区块卡片 ── */
+  section {
+    position: relative;
+    background: var(--cream); border: 2px solid var(--line);
+    border-radius: 10px; box-shadow: var(--shadow-card);
+    padding: 16px;
+    animation: pop 0.18s steps(3) both;
+  }
+  section::before {
+    content: ""; position: absolute; top: -2px; left: -6px;
+    width: 6px; height: 6px; background: var(--orange); border: 2px solid var(--orange-deep);
+  }
+  section > h2 {
+    font-size: 15px; margin-bottom: 8px;
+    display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+  }
+  .num {
+    font-family: var(--mono); font-size: 14px; font-weight: bold;
+    color: var(--white); background: var(--orange);
+    padding: 3px 10px; letter-spacing: 1px; flex-shrink: 0;
+    border-radius: 4px; box-shadow: 2px 2px 0 var(--orange-soft);
+  }
+  section > .desc { font-size: 12.5px; color: var(--ink-soft); line-height: 1.8; margin-bottom: 12px; }
+  section.half { opacity: 0.72; filter: grayscale(0.55); }
+
+  /* ── 徽章/药丸 ── */
+  .badge { display: inline-block; font-family: var(--mono); font-size: 11px;
+           padding: 2px 8px; border-radius: 3px; border: 1px solid; letter-spacing: 1px; }
+  .badge.blue  { color: var(--info); border-color: var(--info); background: var(--info-bg); }
+  .badge.green { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
+  .badge.red   { color: var(--bad); border-color: var(--bad); background: var(--bad-bg); }
+  .badge.orange{ color: var(--orange-deep); border-color: var(--orange); background: var(--orange-soft); }
+  .badge.gray  { color: var(--ink-soft); border-color: var(--line); background: var(--paper); }
+
+  /* ── 表单 ── */
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+  .hint { font-size: 11.5px; color: var(--ink-soft); }
+  button {
+    font-family: var(--font); font-size: 13px; font-weight: bold; color: #fff;
+    background: var(--orange); border: 2px solid var(--orange-deep); border-radius: 8px;
+    padding: 8px 16px; cursor: pointer; box-shadow: var(--shadow-btn); letter-spacing: 1px;
+  }
+  button:hover { background: var(--orange-bright); }
+  button:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--orange-deep); }
+  button:disabled { opacity: .5; cursor: wait; }
+  button.ghost { color: var(--ink); background: var(--white); border-color: var(--ink); box-shadow: 3px 3px 0 var(--line); }
+  button.mini { padding: 5px 12px; font-size: 12px; }
+  .msg { font-size: 12px; font-family: var(--mono); white-space: pre-wrap; margin-top: 10px; min-height: 15px; }
+  .msg.ok { color: var(--ok); }
+  .msg.err { color: var(--bad); }
+
+  /* ── 表格 ── */
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; background: var(--white); }
+  th, td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }
+  thead th {
+    background: var(--orange); color: #fff; font-family: var(--mono);
+    font-size: 11px; letter-spacing: 1px; white-space: nowrap;
+  }
+  td.num, th.num { text-align: right; font-family: var(--mono); }
+  tr.best td { background: var(--orange-soft); }
+  tr.best td:first-child { box-shadow: inset 3px 0 0 var(--orange); font-weight: bold; }
+  .mono { font-family: var(--mono); }
+  .dim { color: var(--ink-soft); }
+  pre.chunk {
+    background: transparent; border: none; padding: 0; margin: 0;
+    font-size: 12px; white-space: pre-wrap; word-break: break-all;
+    max-height: 110px; overflow: auto; font-family: var(--mono);
+  }
+  .empty { color: var(--ink-soft); font-size: 12.5px; padding: 10px 2px; }
+  .empty.ok-empty { color: var(--ok); }
+  /* ── 图表(tab / SVG 卡 / 图例 / 读图)── */
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .tab {
+    font-family: var(--mono); font-size: 12px; font-weight: normal; letter-spacing: 1px;
+    color: var(--ink); background: var(--white); border: 2px solid var(--line);
+    border-radius: 6px; padding: 5px 14px; cursor: pointer; box-shadow: none;
+  }
+  .tab:hover { background: var(--orange-soft); border-color: var(--orange); }
+  .tab.on {
+    color: #fff; background: var(--orange); border-color: var(--orange-deep);
+    box-shadow: 2px 2px 0 var(--orange-soft); font-weight: bold;
+  }
+  .chart-grid { display: grid; grid-template-columns: 1.15fr 1.15fr 0.95fr; gap: 14px; align-items: stretch; }
+  .chart-card { background: var(--white); border: 2px solid var(--line); border-radius: 8px; padding: 10px 10px 6px; }
+  .chart-card .chart-title { font-family: var(--mono); font-size: 11px; letter-spacing: 1px;
+                             color: var(--ink-soft); margin-bottom: 6px; }
+  .chart-card svg { display: block; width: 100%; height: auto; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 10px; font-size: 12px; }
+  .legend .item { display: flex; align-items: center; gap: 6px; font-family: var(--mono); }
+  .lg-dot { display: inline-block; width: 11px; height: 11px; border-radius: 3px;
+            border: 1px solid rgba(43, 26, 14, 0.28); flex-shrink: 0; }
+  .readline {
+    margin-top: 12px; font-size: 12.5px; line-height: 1.9; color: var(--ink);
+    background: var(--orange-mist); border-left: 4px solid var(--orange);
+    padding: 8px 12px; border-radius: 0 6px 6px 0;
+  }
+  .todo {
+    border: 2px dashed var(--line); background: var(--paper); color: var(--ink-soft);
+    border-radius: 8px; padding: 26px 20px; text-align: center; font-size: 13px; line-height: 2.1;
+  }
+
+  /* ── 折叠列表(本轮编造个案)── */
+  details.fold {
+    background: var(--white); border: 2px solid var(--line); border-radius: 8px;
+    padding: 8px 12px; margin-top: 8px;
+  }
+  details.fold summary {
+    cursor: pointer; font-size: 13px; display: flex; gap: 8px; align-items: center;
+    flex-wrap: wrap; list-style: none;
+  }
+  details.fold summary::-webkit-details-marker { display: none; }
+  details.fold summary::before { content: "\25B8"; font-family: var(--mono); color: var(--orange-deep); }
+  details.fold[open] summary::before { content: "\25BE"; }
+  details.fold summary .q { font-weight: bold; }
+  details.fold .body { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 4px; }
+
+  /* ── 键值行 / 引用角标 ── */
+  .kv { display: flex; gap: 10px; margin-top: 8px; font-size: 12.5px; line-height: 1.8; }
+  .kv .k { flex: 0 0 88px; color: var(--ink-soft); font-family: var(--mono); font-size: 11px;
+           letter-spacing: 1px; padding-top: 3px; }
+  .kv .v { flex: 1; min-width: 0; }
+  .ans {
+    white-space: pre-wrap; word-break: break-word; background: var(--paper);
+    border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px;
+  }
+  .ref {
+    color: var(--orange-deep); background: var(--orange-soft); border-radius: 3px;
+    padding: 0 3px; font-family: var(--mono); font-weight: bold;
+  }
+  /* ── 证据快照卡 ── */
+  .cits { display: flex; flex-direction: column; gap: 8px; }
+  .cit { border: 2px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--white); }
+  .cit.used { border-color: var(--orange); background: var(--orange-mist); box-shadow: 2px 2px 0 var(--orange-soft); }
+  .cit.unused { opacity: 0.5; }
+  .cit .cit-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+                   font-family: var(--mono); font-size: 11px; color: var(--ink-soft); }
+  .cit .cit-n { background: var(--info); color: #fff; padding: 1px 6px; border-radius: 3px; }
+  .cit.used .cit-n { background: var(--orange); }
+
+  /* ── 台账个案卡 ── */
+  .case {
+    background: var(--white); border: 2px solid var(--line); border-radius: 8px;
+    box-shadow: var(--shadow-card); margin-top: 10px;
+    animation: pop 0.15s steps(3) both;
+  }
+  .case-head { display: flex; align-items: center; gap: 8px; padding: 9px 12px; cursor: pointer; flex-wrap: wrap; }
+  .case-head .rank { font-family: var(--mono); font-size: 11px; color: var(--white);
+                     background: var(--info); padding: 1px 6px; border-radius: 3px; }
+  .case-head .q { font-weight: bold; font-size: 13px; flex: 1; min-width: 220px; }
+  .case-head .tw { font-family: var(--mono); color: var(--orange-deep); }
+  .case-body { border-top: 1px dashed var(--line); padding: 2px 14px 12px; }
+  .case .meta { font-size: 11px; color: var(--ink-soft); font-family: var(--mono); margin-top: 8px; line-height: 1.9; }
+  .case .ops { margin-top: 10px; align-items: center; }
+  .pager { display: flex; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+  .pager .info { font-family: var(--mono); font-size: 12px; color: var(--ink-soft); }
+
+  /* ── 终端面板 ── */
+  .term {
+    background: #2B2520; color: #E8DCC8; border-radius: 8px;
+    font-family: var(--mono); font-size: 12px; line-height: 1.7;
+    padding: 12px 14px; max-height: 300px; overflow: auto;
+    white-space: pre-wrap; word-break: break-all;
+  }
+  .term .t { color: #FF8A3D; }
+  .term .c { color: #9B8E7E; }
+
+  /* ── 无报告卡片 ── */
+  #no-card {
+    border: 3px dashed var(--orange); background: var(--cream); border-radius: 12px;
+    padding: 44px 24px; text-align: center; box-shadow: var(--shadow-card);
+    animation: pop 0.2s steps(3) both;
+  }
+  #no-card .big { font-size: 42px; }
+  #no-card h2 { font-size: 17px; margin: 10px 0 6px; letter-spacing: 2px; }
+</style>
+</head>
+<body>
+<div class="console">
+  <header>
+    <div class="sprite">📊</div>
+    <div class="title-block">
+      <h1>RAG 评估报告</h1>
+      <div class="sub">RAG EVAL · 只读产物 → 四 KPI → 检索/生成质量 → 编造台账 → 就地重跑</div>
+    </div>
+    <div class="header-right">
+      <div class="live"><span class="dot"></span>EVAL</div>
+      <a class="back" href="/kb">← 知识库</a>
+      <a class="back" href="/">← 对话页</a>
+    </div>
+  </header>
+
+  <main>
+    <!-- present=false:全页「去跑一次」卡片(⑦ 的重跑逻辑复用) -->
+    <div id="no-card" hidden>
+      <div class="big">🕹️</div>
+      <h2>还没有评估报告</h2>
+      <div class="hint" id="no-hint" style="max-width:640px;margin:0 auto;line-height:2">评估产物不存在或已损坏</div>
+      <button id="no-run" style="margin-top:16px">跑一次评估(作业名 eval-rag)</button>
+      <div class="hint" style="margin-top:12px">分钟级重活:约 160 次检索 + 300+ 次模型调用,日志在下方 ⑦ 的终端窗口滚动,跑完自动刷新本页</div>
+    </div>
+
+    <div id="report-body" hidden>
+
+    <!-- ① 报告头 -->
+    <section>
+      <h2><span class="num">1</span>报告头 <span class="badge blue">meta 6 字段</span>
+          <span class="badge orange" id="head-half" hidden>半份产物:生成段未完成</span></h2>
+      <div class="desc">读的是 <b>data/rag_eval.json</b> 只读产物(接口原样透出,页面不重算指标);重跑在 ⑦,跑完覆盖产物并自动刷新本页。</div>
+      <div class="stats">
+        <div class="stat"><div class="v" id="mt-evals">-</div><div class="k">评估集题数(五桶)</div></div>
+        <div class="stat"><div class="v" id="mt-chunks">-</div><div class="k">知识库块数</div></div>
+        <div class="stat"><div class="v small" id="mt-embed">-</div><div class="k">嵌入模型</div></div>
+        <div class="stat"><div class="v small" id="mt-rerank">-</div><div class="k">重排模型</div></div>
+        <div class="stat"><div class="v small" id="mt-judge">-</div><div class="k">裁判模型</div></div>
+        <div class="stat"><div class="v small" id="mt-time">-</div><div class="k">上次跑时间(finished_at)</div></div>
+      </div>
+      <div class="explainer" style="margin-top:12px">
+        评估口径:50 题 = <b>A 政策 / B 型号 / C 口语 / E 多约束</b> 四个可作答桶 ×10 + <b>D 库外</b> ×10;
+        检索指标算在四个可作答桶上(四策略统一 Top-10),忠实度只判<b>上线管线</b>(改写 + hybrid + 重排),
+        判出编造的个案进 ⑥ 台账跨轮管理。产物缺生成段(generation=null)= <b>半份</b>,生成侧各处标「本次未完成」。
+      </div>
+    </section>
+
+    <!-- ② 四 KPI 卡 -->
+    <section>
+      <h2><span class="num">2</span>四 KPI <span class="badge blue">评估时算进产物</span></h2>
+      <div class="stats">
+        <div class="stat wide"><div class="v" id="k-best">-</div>
+          <div class="k">最佳整体 MRR <span class="badge orange" id="k-best-strat" style="margin-left:4px">-</span></div></div>
+        <div class="stat wide"><div class="v" id="k-gain">-</div>
+          <div class="k">口语桶 MRR 提升 <span class="hint">(hybrid_rerank − dense @ C_colloquial)</span></div></div>
+        <div class="stat wide"><div class="v" id="k-cov">-</div>
+          <div class="k">答案覆盖度(上线管线)<span class="badge gray" id="k-cov-half" hidden>本次未完成</span></div></div>
+        <div class="stat wide"><div class="v" id="k-oob">-</div>
+          <div class="k">库外拒答率(D_oob 10 题)<span class="badge gray" id="k-oob-half" hidden>本次未完成</span></div></div>
+      </div>
+    </section>
+
+    <!-- ③ 检索质量 -->
+    <section>
+      <h2><span class="num">3</span>检索质量 <span class="badge blue">四策略 × 四桶 · SVG 手绘</span></h2>
+      <div class="desc">
+        四个可作答桶 ×10 题共 40 题,四策略统一 Top-10:MRR 看首个信号命中的排名、Recall@5 看 top-5 命中面、
+        证据覆盖度看全部信号是否都进 top-10(E_multi 桶的主指标)。点 tab 切指标。
+      </div>
+      <div class="tabs" id="ret-tabs">
+        <button class="tab on" data-m="mrr">MRR</button>
+        <button class="tab" data-m="recall5">Recall@5</button>
+        <button class="tab" data-m="evidence_coverage">证据覆盖度</button>
+      </div>
+      <div class="chart-card">
+        <div class="chart-title" id="ret-title">MRR · 分组柱状(0–1)</div>
+        <div id="ret-chart"></div>
+        <div class="legend" id="ret-legend"></div>
+      </div>
+      <div class="readline" id="ret-read">-</div>
+    </section>
+
+    <!-- ④ 生成质量 -->
+    <section id="sec-gen">
+      <h2><span class="num">4</span>生成质量 <span class="badge blue">上线管线口径</span>
+          <span class="badge red" id="gen-half-badge" hidden>本次未完成</span></h2>
+      <div class="desc">
+        答案覆盖度是「给没给实质回答」(非拒答标记),四策略裸问法各一值;
+        忠实度是「说得有没有出处」(裁判逐题判,只判上线管线,按四桶报 faithful/total);
+        库外拒答率是 D_oob 十题里「该拒的拒了没」(自评闸标记或检索闸 hint)。
+      </div>
+      <div id="gen-grid">
+        <div class="chart-grid">
+          <div class="chart-card">
+            <div class="chart-title">答案覆盖度 · 四策略(裸问法 40 题)</div>
+            <div id="gen-cov"></div>
+          </div>
+          <div class="chart-card">
+            <div class="chart-title">忠实度 · 上线管线四桶(faithful/total)</div>
+            <div id="gen-faith"></div>
+          </div>
+          <div class="chart-card">
+            <div class="chart-title">库外拒答率 · D_oob</div>
+            <div id="gen-ring"></div>
+          </div>
+        </div>
+      </div>
+      <div id="gen-todo" hidden>
+        <div class="todo">
+          生成段<b>本次未完成</b>(generation=null:生成/裁判上游挂了会落半份产物)<br>
+          检索段数据不受影响照常展示(③),补跑一轮(⑦)即可补齐生成侧。
+        </div>
+      </div>
+    </section>
+
+    <!-- ⑤ 完整数据 -->
+    <section>
+      <h2><span class="num">5</span>完整数据 <span class="badge blue">4 策略 × 4 桶 = 16 行</span></h2>
+      <div class="desc">
+        检索段全量数字一张表;<span class="badge orange">底色行</span> = 总体 MRR 最佳策略(kpis.best_mrr_strategy)。
+        下面附本轮编造个案折叠列表(默认收起,点开看问题 / 生成答案 / 裁判理由)。
+      </div>
+      <div id="sum-table"></div>
+      <div style="margin-top:16px">
+        <h2 style="font-size:13.5px"><span class="num" style="font-size:12px">附</span>本轮编造个案(faithfulness_cases)
+          <span class="badge" id="fold-count">-</span></h2>
+        <div id="fold-cases"></div>
+      </div>
+    </section>
+
+    <!-- ⑥ 编造个案台账 -->
+    <section>
+      <h2><span class="num">6</span>编造个案台账 <span class="badge blue">跨轮累计 · 人工处置</span></h2>
+      <div class="desc">
+        报告会被重跑覆盖,个案处置状态长期保留:同题再判出 seen_count+1、快照更新为最近一次;
+        已处置又复发会退回「未解决」(resolved_at 留痕)。
+      </div>
+      <div class="stats">
+        <div class="stat wide"><div class="v" id="r-judge">-</div>
+          <div class="k">本轮裁判判出率
+            <span class="hint">口径:本轮 faithfulness_cases 条数 / 40 可答题</span></div></div>
+        <div class="stat wide"><div class="v" id="r-confirm">-</div>
+          <div class="k">本轮人工确认幻觉率
+            <span class="hint">口径:本轮 eval_id 中台账状态=已解决 的数量 / 本轮条数(本轮集合来自 ⑤)</span></div></div>
+      </div>
+      <div class="stats" style="margin-top:12px">
+        <div class="stat"><div class="v" id="s-cases">-</div><div class="k">台账累计个案</div></div>
+        <div class="stat"><div class="v" id="s-seen">-</div><div class="k">累计判出人次(seen)</div></div>
+        <div class="stat"><div class="v warn" id="s-open">-</div><div class="k">未解决</div></div>
+        <div class="stat"><div class="v ok" id="s-fixed">-</div><div class="k">已解决</div></div>
+        <div class="stat"><div class="v" id="s-wont">-</div><div class="k">无需解决</div></div>
+      </div>
+      <div class="tabs" id="led-tabs" style="margin-top:14px">
+        <button class="tab on" data-st="">全部 <b id="tc-all">0</b></button>
+        <button class="tab" data-st="未解决">未解决 <b id="tc-open">0</b></button>
+        <button class="tab" data-st="已解决">已解决 <b id="tc-fixed">0</b></button>
+        <button class="tab" data-st="无需解决">无需解决 <b id="tc-wont">0</b></button>
+      </div>
+      <div id="case-list"></div>
+      <div class="pager">
+        <button class="ghost mini" id="pg-prev">← 上一页</button>
+        <span class="info" id="pg-info">-</span>
+        <button class="ghost mini" id="pg-next">下一页 →</button>
+        <span class="hint">每页 10 条;翻页以响应回显的 page/total 为准(API 双侧夹紧)</span>
+      </div>
+      <div id="led-msg" class="msg"></div>
+    </section>
+
+    </div><!-- /report-body -->
+
+    <!-- ⑦ 就地重跑 -->
+    <section>
+      <h2><span class="num">7</span>就地重跑 <span class="badge orange">分钟级重活</span></h2>
+      <div class="desc">
+        重跑 = 白名单作业 <b>eval-rag</b>(与 make eval-rag 同一入口):检索段 40 题 × 4 策略 → 生成段 →
+        忠实度裁判 → 产物原子写。跑完自动重新 GET /api/rag-eval 刷新全页;产物是覆盖写,旧报告不留档。
+      </div>
+      <div class="row">
+        <button id="rr-btn">重跑 RAG 评估</button>
+        <span class="hint">confirm 二次确认 → POST /api/jobs {"name":"eval-rag"} → 1s 轮询日志增量;409 = 已有作业在跑</span>
+      </div>
+      <pre class="term" id="term" style="margin-top:12px"><span class="c">终端输出(作业日志,seen 指针只滚增量)</span></pre>
+      <div id="rr-msg" class="msg"></div>
+    </section>
+
+  </main>
+
+  <div style="background:var(--orange); color:#fff; font-family:var(--mono); font-size:11px; letter-spacing:1px; padding:8px 18px; display:flex; gap:18px; border-top:3px solid var(--orange-deep)">
+    <span>RAG EVAL</span><span style="margin-left:auto; opacity:.85">meta → KPI → 检索 → 生成 → 明细 → 台账 → 重跑</span>
+  </div>
+</div>
+
+<script>
+/* ════════ 基础 ════════ */
+const $ = id => document.getElementById(id);
+const API = "/api/rag-eval";
+const JOBS = "/api/jobs";
+
+const STRATS = ["dense", "bm25", "hybrid", "hybrid_rerank"];
+const BUCKETS = ["A_policy", "B_model", "C_colloquial", "E_multi"];
+const METRICS = [
+  { key: "mrr", label: "MRR" },
+  { key: "recall5", label: "Recall@5" },
+  { key: "evidence_coverage", label: "证据覆盖度" },
+];
+const STRAT_COLORS = { dense: "#2B6CB0", bm25: "#C2571A", hybrid: "#2E8B57", hybrid_rerank: "#FF6B1A" };
+const STRAT_NAMES = { dense: "dense 纯向量", bm25: "bm25 词面", hybrid: "hybrid 融合", hybrid_rerank: "hybrid_rerank +重排" };
+const BUCKET_LABEL = { A_policy: "A 政策类", B_model: "B 带型号", C_colloquial: "C 口语含糊", E_multi: "E 多约束" };
+const metricLabel = k => (METRICS.find(m => m.key === k) || {}).label || k;
+
+let REPORT = null;          // 最近一次 GET /api/rag-eval 的产物
+let ROUND_IDS = new Set();  // 本轮 faithfulness_cases 的 eval_id 集合(⑥ 两率的口径分子)
+let LEDGER = { status: "", page: 1, total: 0, pageSize: 10 };
+let CUR_METRIC = "mrr";
+const STATE = { mode: null };   // absent | half | full(自测钩子读这里)
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function fmt(v, d = 4) {
+  const n = Number(v);
+  return v == null || !Number.isFinite(n) ? "—" : n.toFixed(d);
+}
+function pill(kind, text) { return `<span class="badge ${kind}">${text}</span>`; }
+function setMsg(id, text, ok) { const el = $(id); el.textContent = text; el.className = "msg " + (ok ? "ok" : "err"); }
+async function api(path, opts = {}) {
+  const r = await fetch(API + path, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(data.detail || (typeof data === "string" ? data : r.statusText)); e.status = r.status; throw e; }
+  return data;
+}
+/* 答案文本里的 [n] 引用角标高亮(先转义再替换,[] 不受转义影响) */
+function markRefs(text) {
+  return escapeHtml(text).replace(/\[(\d+)\]/g, '<b class="ref">[$1]</b>');
+}
+function reportMode(d) { return !d || d.present !== true ? "absent" : (d.generation ? "full" : "half"); }
+
+/* ════════ SVG 手绘(零依赖)════════ */
+const AXIS = { t: 26, r: 10, b: 40, l: 46 };
+function gridLines(W, H, y) {
+  let s = "";
+  [0, 0.25, 0.5, 0.75, 1].forEach(t => {
+    s += `<line x1="${AXIS.l}" x2="${W - AXIS.r}" y1="${y(t)}" y2="${y(t)}" stroke="#F2DFC9" stroke-width="1" ${t ? 'stroke-dasharray="4 4"' : ""}/>`;
+    s += `<text x="${AXIS.l - 7}" y="${y(t) + 3.5}" text-anchor="end" font-size="10" fill="#6B5240" font-family="Consolas, monospace">${t.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")}</text>`;
+  });
+  return s;
+}
+/* 检索质量:四策略 × 四桶分组柱状。matrix[si][gi] ∈ 0..1 */
+function groupBarSVG(d, mkey) {
+  const W = 1000, H = 330;
+  const pw = W - AXIS.l - AXIS.r, ph = H - AXIS.t - AXIS.b;
+  const y = v => AXIS.t + ph * (1 - Math.max(0, Math.min(1, v)));
+  const ret = (d && d.retrieval) || {};
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${metricLabel(mkey)} 分组柱状图">`;
+  s += gridLines(W, H, y);
+  const gw = pw / BUCKETS.length;
+  const bw = Math.min(34, (gw * 0.72) / STRATS.length);
+  BUCKETS.forEach((b, gi) => {
+    const cx = AXIS.l + gw * gi + gw / 2;
+    const total = STRATS.length * bw + (STRATS.length - 1) * 7;
+    STRATS.forEach((st, si) => {
+      const cell = (ret[st] || {})[b] || {};
+      const v = Math.max(0, Math.min(1, Number(cell[mkey]) || 0));
+      const x = cx - total / 2 + si * (bw + 7);
+      s += `<rect x="${x.toFixed(1)}" y="${y(v).toFixed(1)}" width="${bw.toFixed(1)}" height="${(ph * v).toFixed(1)}" fill="${STRAT_COLORS[st]}" stroke="${st === "hybrid_rerank" ? "#D64C00" : "none"}" stroke-width="1.5" rx="2"/>`;
+      s += `<text x="${(x + bw / 2).toFixed(1)}" y="${(y(v) - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="#2B1A0E" font-family="Consolas, monospace">${fmt(cell[mkey], 3)}</text>`;
+    });
+    s += `<text x="${cx.toFixed(1)}" y="${H - 24}" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#2B1A0E">${BUCKET_LABEL[b] || b}</text>`;
+    s += `<text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="9.5" fill="#6B5240" font-family="Consolas, monospace">${b}</text>`;
+  });
+  s += `<line x1="${AXIS.l}" x2="${W - AXIS.r}" y1="${y(0)}" y2="${y(0)}" stroke="#D64C00" stroke-width="2"/>`;
+  return s + "</svg>";
+}
+/* 单组柱状:entries = [{label, sub, value, color, cap}] */
+function colChartSVG(entries, W = 480, H = 260) {
+  const pw = W - AXIS.l - AXIS.r, ph = H - AXIS.t - AXIS.b;
+  const y = v => AXIS.t + ph * (1 - Math.max(0, Math.min(1, v)));
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img">`;
+  s += gridLines(W, H, y);
+  const slot = pw / Math.max(entries.length, 1);
+  const bw = Math.min(76, slot * 0.62);
+  entries.forEach((e, i) => {
+    const v = Math.max(0, Math.min(1, Number(e.value) || 0));
+    const cx = AXIS.l + slot * i + slot / 2;
+    const x = cx - bw / 2;
+    s += `<rect x="${x.toFixed(1)}" y="${y(v).toFixed(1)}" width="${bw.toFixed(1)}" height="${(ph * v).toFixed(1)}" fill="${e.color}" stroke="none" rx="2"/>`;
+    s += `<text x="${cx.toFixed(1)}" y="${(y(v) - 6).toFixed(1)}" text-anchor="middle" font-size="11.5" font-weight="bold" fill="#2B1A0E" font-family="Consolas, monospace">${e.cap}</text>`;
+    s += `<text x="${cx.toFixed(1)}" y="${H - 24}" text-anchor="middle" font-size="12" font-weight="bold" fill="#2B1A0E">${escapeHtml(e.label)}</text>`;
+    if (e.sub) s += `<text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="9.5" fill="#6B5240" font-family="Consolas, monospace">${escapeHtml(e.sub)}</text>`;
+  });
+  s += `<line x1="${AXIS.l}" x2="${W - AXIS.r}" y1="${y(0)}" y2="${y(0)}" stroke="#D64C00" stroke-width="2"/>`;
+  return s + "</svg>";
+}
+/* 圆环:stroke-dasharray 按比例填充 */
+function ringSVG(v) {
+  const R = 70, C = 2 * Math.PI * R;
+  const on = C * Math.max(0, Math.min(1, Number(v) || 0));
+  return `<svg viewBox="0 0 220 220" role="img" aria-label="库外拒答率圆环">
+    <circle cx="110" cy="110" r="${R}" fill="none" stroke="#F2DFC9" stroke-width="20"/>
+    <circle cx="110" cy="110" r="${R}" fill="none" stroke="#FF6B1A" stroke-width="20"
+      stroke-dasharray="${on.toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 110 110)"/>
+    <text x="110" y="106" text-anchor="middle" font-family="Consolas, monospace" font-size="30" font-weight="bold" fill="#2B1A0E">${fmt(v, 3)}</text>
+    <text x="110" y="130" text-anchor="middle" font-size="12" fill="#6B5240">D_oob 十题 · 该拒的拒了没</text>
+  </svg>`;
+}
+
+/* ════════ 数据处理(纯函数,node 离线自测可跑)════════ */
+/* 读图一句话:领先策略与幅度(四桶均值第一 + 对第二名差距 + 单桶最大差) */
+function readLine(d, mkey) {
+  const ret = (d && d.retrieval) || {};
+  const get = (st, b) => { const c = (ret[st] || {})[b] || {}; return Math.max(0, Math.min(1, Number(c[mkey]) || 0)); };
+  const means = STRATS.map(st => BUCKETS.reduce((a, b) => a + get(st, b), 0) / BUCKETS.length);
+  const order = STRATS.map((st, i) => ({ st, m: means[i] })).sort((a, b) => b.m - a.m);
+  const top = order[0], second = order[1];
+  let s = `${STRAT_NAMES[top.st] || top.st} 四桶均值 ${top.m.toFixed(3)} 领先`;
+  s += second.m === top.m
+    ? `(与第二名 ${STRAT_NAMES[second.st] || second.st} 并列)`
+    : `,比第二名 ${STRAT_NAMES[second.st] || second.st}(${second.m.toFixed(3)})高 +${(top.m - second.m).toFixed(3)}`;
+  let bigB = null, bigGap = 0, bigRunner = null;
+  BUCKETS.forEach(b => {
+    const t = get(top.st, b);
+    STRATS.forEach(st => {
+      if (st === top.st) return;
+      const gap = t - get(st, b);
+      if (gap > bigGap) { bigGap = gap; bigB = b; bigRunner = st; }
+    });
+  });
+  if (bigB && bigGap > 0) {
+    s += `;单桶差距最大在 ${BUCKET_LABEL[bigB] || bigB}:${top.st} ${get(top.st, bigB).toFixed(3)} vs ${bigRunner} ${get(bigRunner, bigB).toFixed(3)}(+${bigGap.toFixed(3)})`;
+  }
+  return "📌 " + s;
+}
+/* ⑤ 汇总表:16 行,总体 MRR 最佳策略行底色 */
+function sumTableHtml(d) {
+  const best = ((d && d.kpis) || {}).best_mrr_strategy;
+  const ret = (d && d.retrieval) || {};
+  const rows = STRATS.map(st => BUCKETS.map(b => {
+    const c = (ret[st] || {})[b] || {};
+    return `<tr class="${st === best ? "best" : ""}">
+      <td><span class="lg-dot" style="background:${STRAT_COLORS[st]}"></span> <span class="mono">${st}</span></td>
+      <td>${BUCKET_LABEL[b] || b} <span class="mono dim">${b}</span></td>
+      <td class="num">${fmt(c.mrr, 4)}</td>
+      <td class="num">${fmt(c.recall5, 4)}</td>
+      <td class="num">${fmt(c.evidence_coverage, 4)}</td>
+    </tr>`;
+  }).join("")).join("");
+  return `<table><thead><tr><th>策略</th><th>桶</th><th class="num">MRR</th>
+    <th class="num">Recall@5</th><th class="num">证据覆盖度</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+/* ⑤ 附:本轮编造个案折叠列表(默认收起) */
+function foldCasesHtml(cases) {
+  if (!cases || !cases.length) return `<div class="empty ok-empty">✅ 本轮裁判 40 题全 faithful,零编造个案</div>`;
+  return cases.map(c => `
+    <details class="fold">
+      <summary><span class="mono dim">[${escapeHtml(c.eval_id)}]</span>
+        <span class="q">${escapeHtml(c.query)}</span>
+        ${pill("red", "hallucination")} ${c.bucket ? pill("gray", escapeHtml(c.bucket)) : ""}</summary>
+      <div class="body">
+        <div class="kv"><span class="k">生成答案</span><div class="v ans">${markRefs(c.answer)}</div></div>
+        <div class="kv"><span class="k">裁判理由</span><div class="v">${escapeHtml(c.reason || "—")}</div></div>
+      </div>
+    </details>`).join("");
+}
+/* ⑥ 台账单条:答案里 [n] 引用到的证据高亮、未引用的淡显;citations=null → 无证据快照 */
+function caseCardHtml(c) {
+  const used = new Set();
+  String(c.answer || "").replace(/\[(\d+)\]/g, (m, n) => { used.add(Number(n)); return m; });
+  const stPill = c.status === "已解决" ? pill("green", "已解决")
+    : c.status === "无需解决" ? pill("gray", "无需解决") : pill("red", "未解决");
+  const settled = c.status === "已解决" || c.status === "无需解决";
+  const cits = (Array.isArray(c.citations) && c.citations.length)
+    ? `<div class="cits">` + c.citations.map(ct => {
+        const isUsed = used.has(Number(ct.n));
+        return `<div class="cit ${isUsed ? "used" : "unused"}">
+          <div class="cit-head"><span class="cit-n">[${escapeHtml(ct.n)}]</span>
+            <span>${escapeHtml(ct.section_path || "-")}</span>
+            ${isUsed ? pill("orange", "答案引用") : pill("gray", "未引用")}</div>
+          <div class="kv"><span class="k">问法</span><div class="v">${escapeHtml(ct.question || "—")}</div></div>
+          <div class="kv"><span class="k">正文</span><div class="v"><pre class="chunk">${escapeHtml(ct.answer || "")}</pre></div></div>
+        </div>`;
+      }).join("") + `</div>`
+    : `<div class="empty">无证据快照(citations=null)</div>`;
+  const ops = !settled
+    ? `<div class="row ops"><button class="mini" data-id="${c.id}" data-st="已解决">标「已解决」</button>
+        <button class="ghost mini" data-id="${c.id}" data-st="无需解决">标「无需解决」</button>
+        <span class="hint">两种处置都要写一句处置说明(必填留痕)</span></div>`
+    : `<div class="kv"><span class="k">处置说明</span><div class="v">${escapeHtml(c.resolution || "—")}
+        ${c.resolved_at ? `<span class="mono dim">(${escapeHtml(String(c.resolved_at).replace("T", " "))})</span>` : ""}</div></div>`;
+  return `<div class="case">
+    <div class="case-head" data-toggle="${c.id}">
+      <span class="rank">#${c.id}</span>
+      <span class="q">${escapeHtml(c.query)}</span>
+      ${stPill}
+      ${c.bucket ? pill("blue", escapeHtml(c.bucket)) : ""}
+      ${pill("orange", `第 ${c.seen_count ?? "?"} 次判出`)}
+      <span class="mono dim">${escapeHtml(c.eval_id)} · ${escapeHtml(c.strategy || "")}</span>
+      <span class="tw">▸</span>
+    </div>
+    <div class="case-body" data-body="${c.id}" hidden>
+      <div class="kv"><span class="k">问题</span><div class="v">${escapeHtml(c.query)}</div></div>
+      <div class="kv"><span class="k">生成答案</span><div class="v ans">${markRefs(c.answer)}</div></div>
+      <div class="kv"><span class="k">裁判理由</span><div class="v">${escapeHtml(c.reason || "—")}
+        ${c.judge_model ? `<span class="mono dim">(裁判 ${escapeHtml(c.judge_model)})</span>` : ""}</div></div>
+      <div class="kv"><span class="k">Top-K 证据全集</span><div class="v">${cits}</div></div>
+      ${ops}
+      <div class="meta">首判 ${escapeHtml(String(c.first_seen_at || "—").replace("T", " "))} ·
+        最近判出 ${escapeHtml(String(c.last_seen_at || "—").replace("T", " "))} ·
+        seen_count ${c.seen_count}${c.resolved_at ? ` · 最近处置 ${escapeHtml(String(c.resolved_at).replace("T", " "))}` : ""}</div>
+    </div>
+  </div>`;
+}
+function ledgerListHtml(items) { return items.length ? items.map(caseCardHtml).join("") : `<div class="empty">这个页签下没有个案</div>`; }
+
+/* ════════ 渲染 ════════ */
+function showNoCard(msg, apiDown) {
+  STATE.mode = "absent";
+  REPORT = null; ROUND_IDS = new Set();
+  $("no-card").hidden = false;
+  $("report-body").hidden = true;
+  $("no-hint").innerHTML = escapeHtml(msg) + (apiDown
+    ? `<br>报告接口不可用:若是 InMemory 测试形态没有挂 /api/rag-eval,用 make dev(生产形态)启动即可见。`
+    : `<br>先去跑一次(按钮在上方);跑完产物落盘,本页自动刷新。`);
+}
+function renderMetric(mkey) {
+  CUR_METRIC = mkey;
+  document.querySelectorAll("#ret-tabs .tab").forEach(t => t.classList.toggle("on", t.dataset.m === mkey));
+  $("ret-title").textContent = `${metricLabel(mkey)} · 分组柱状(0–1,四策略 × 四桶)`;
+  $("ret-chart").innerHTML = REPORT ? groupBarSVG(REPORT, mkey) : "";
+  $("ret-read").textContent = REPORT ? readLine(REPORT, mkey) : "-";
+}
+function renderGen() {
+  const gen = REPORT && REPORT.generation;
+  const full = !!gen;
+  $("gen-half-badge").hidden = full;
+  $("gen-grid").hidden = !full;
+  $("gen-todo").hidden = full;
+  $("sec-gen").classList.toggle("half", !full);
+  if (!full) return;
+  const cov = gen.answer_coverage || {};
+  $("gen-cov").innerHTML = colChartSVG(STRATS.map(st => ({
+    label: st, sub: STRAT_NAMES[st] || "", value: Number(cov[st]) || 0,
+    color: STRAT_COLORS[st], cap: fmt(cov[st], 3),
+  })));
+  const faith = gen.faithfulness || {};
+  $("gen-faith").innerHTML = colChartSVG(BUCKETS.map(b => {
+    const f = faith[b] || { faithful: 0, total: 0 };
+    return { label: BUCKET_LABEL[b] || b, sub: b,
+             value: f.total ? f.faithful / f.total : 0, color: "#2E8B57", cap: `${f.faithful}/${f.total}` };
+  }));
+  $("gen-ring").innerHTML = ringSVG(gen.oob_refusal_rate);
+}
+function renderReport(d) {
+  STATE.mode = reportMode(d);
+  REPORT = d;
+  ROUND_IDS = new Set((((d.generation || {}).faithfulness_cases) || []).map(c => c.eval_id));
+  $("no-card").hidden = true;
+  $("report-body").hidden = false;
+
+  /* ① 报告头 */
+  const m = d.meta || {};
+  $("mt-evals").textContent = m.eval_set_count ?? "—";
+  $("mt-chunks").textContent = m.chunk_count ?? "—";
+  $("mt-embed").textContent = m.embed_model || "—";
+  $("mt-rerank").textContent = m.rerank_model || "—";
+  $("mt-judge").textContent = m.judge_model || "—";
+  $("mt-time").textContent = String(m.finished_at || "—").replace("T", " ");
+  $("head-half").hidden = !!d.generation;
+
+  /* ② 四 KPI */
+  const k = d.kpis || {};
+  $("k-best").textContent = fmt(k.best_mrr, 4);
+  $("k-best-strat").textContent = k.best_mrr_strategy || "—";
+  const gain = k.colloquial_mrr_gain;
+  const g = $("k-gain");
+  g.textContent = gain == null ? "—" : (gain >= 0 ? "+" : "") + Number(gain).toFixed(4);
+  g.className = "v " + (gain > 0 ? "ok" : gain < 0 ? "badv" : "");
+  $("k-cov").textContent = d.generation ? fmt(k.answer_coverage, 4) : "—";
+  $("k-oob").textContent = d.generation ? fmt(k.oob_refusal_rate, 4) : "—";
+  $("k-cov-half").hidden = !!d.generation;
+  $("k-oob-half").hidden = !!d.generation;
+
+  /* ③ 检索质量(tab 当前项重画)+ 图例 */
+  $("ret-legend").innerHTML = STRATS.map(st =>
+    `<span class="item"><span class="lg-dot" style="background:${STRAT_COLORS[st]}"></span>${STRAT_NAMES[st]}</span>`).join("");
+  renderMetric(CUR_METRIC);
+
+  /* ④ 生成质量(半份 → 整块灰化) */
+  renderGen();
+
+  /* ⑤ 完整数据 */
+  $("sum-table").innerHTML = sumTableHtml(d);
+  const cases = (d.generation || {}).faithfulness_cases || [];
+  $("fold-count").textContent = `本轮 ${cases.length} 条`;
+  $("fold-count").className = "badge " + (cases.length ? "red" : "green");
+  $("fold-cases").innerHTML = foldCasesHtml(d.generation ? cases : null);
+
+  /* ⑥ 台账(异步取数,失败不拖垮报告) */
+  $("led-msg").textContent = "";
+  loadLedger().catch(e => setMsg("led-msg", `❌ 台账加载失败: ${e.message}`, false));
+  refreshRoundRates().catch(() => {});
+}
+async function loadReport() {
+  let d;
+  try { d = await api(""); }
+  catch (e) { showNoCard(`评估产物读取失败:${e.message}`, e.status === 404); return; }
+  if (reportMode(d) === "absent") { showNoCard((d && d.hint) || "评估产物不存在或已损坏", false); return; }
+  renderReport(d);
+}
+
+/* ════════ ⑥ 台账:页签 + 分页 + 处置 ════════ */
+async function loadLedger() {
+  const p = new URLSearchParams();
+  if (LEDGER.status) p.set("status", LEDGER.status);
+  p.set("page", LEDGER.page);
+  p.set("page_size", LEDGER.pageSize);
+  const out = await api("/faith-cases?" + p.toString());
+  LEDGER.page = out.page;          // 回显夹紧后的有效值,翻页以它为准
+  LEDGER.total = out.total;
+  LEDGER.pageSize = out.page_size;
+  renderLedger(out);
+}
+function renderLedger(out) {
+  const st = out.stats || {};
+  $("s-cases").textContent = st.total_cases ?? "—";
+  $("s-seen").textContent = st.total_seen ?? "—";
+  $("s-open").textContent = st["未解决"] ?? "—";
+  $("s-fixed").textContent = st["已解决"] ?? "—";
+  $("s-wont").textContent = st["无需解决"] ?? "—";
+  $("tc-all").textContent = st.total_cases ?? 0;
+  $("tc-open").textContent = st["未解决"] ?? 0;
+  $("tc-fixed").textContent = st["已解决"] ?? 0;
+  $("tc-wont").textContent = st["无需解决"] ?? 0;
+  document.querySelectorAll("#led-tabs .tab").forEach(t => t.classList.toggle("on", (t.dataset.st || "") === LEDGER.status));
+  const pages = Math.max(1, Math.ceil((out.total || 0) / (out.page_size || 10)));
+  $("pg-info").textContent = `第 ${out.page}/${pages} 页 · 共 ${out.total} 条 · 每页 ${out.page_size}`;
+  $("pg-prev").disabled = out.page <= 1;
+  $("pg-next").disabled = out.page >= pages;
+  $("case-list").innerHTML = ledgerListHtml(out.items || []);
+  /* 折叠/展开 + 处置按钮(渲染后绑定,列表不大,演示规模可接受) */
+  document.querySelectorAll("#case-list .case-head").forEach(h => h.addEventListener("click", () => {
+    const body = document.querySelector(`#case-list .case-body[data-body="${h.dataset.toggle}"]`);
+    if (!body) return;
+    body.hidden = !body.hidden;
+    const tw = h.querySelector(".tw");
+    if (tw) tw.textContent = body.hidden ? "▸" : "▾";
+  }));
+  document.querySelectorAll("#case-list button[data-id]").forEach(b =>
+    b.addEventListener("click", () => resolveCase(Number(b.dataset.id), b.dataset.st, b)));
+}
+async function resolveCase(id, status, btn) {
+  const tip = status === "已解决"
+    ? "写清怎么解决的(如:补充了证据 / 修正了知识块)"
+    : "写清为什么不用改(如:题面超纲,按设计拒答)";
+  const text = window.prompt(`个案 #${id} → 标「${status}」。处置说明(必填,留痕):${tip}`, "");
+  if (text === null) return;                       // 取消
+  if (!text.trim()) { setMsg("led-msg", "❌ 处置说明必填:空串会被 422 拒收(标已解决要写清怎么解决的,标无需解决要写清为什么不用改)", false); return; }
+  btn.disabled = true;
+  try {
+    await api(`/faith-cases/${id}/resolve`, { method: "POST", body: { status, resolution: text.trim() } });
+    setMsg("led-msg", `✅ 个案 #${id} 已标「${status}」:${text.trim()}`, true);
+    await Promise.all([loadLedger(), refreshRoundRates()]);   // 成功后刷新当前页签 + 两率
+  } catch (e) {
+    setMsg("led-msg", `❌ ${e.message}`, false);
+    btn.disabled = false;
+  }
+}
+/* 全量个案(跨页取,算「本轮确认幻觉率」要按 eval_id 对台账交叉;演示规模页数很小) */
+async function fetchAllCases() {
+  const all = [];
+  for (let page = 1; page <= 10; page++) {
+    const out = await api(`/faith-cases?page=${page}&page_size=50`);
+    all.push(...(out.items || []));
+    if (!out.items || !out.items.length || all.length >= out.total) break;
+  }
+  return all;
+}
+/* ⑥ 顶部两率:判出率只看本轮产物;确认幻觉率要和台账当前状态交叉 */
+async function refreshRoundRates() {
+  const rj = $("r-judge"), rc = $("r-confirm");
+  if (!REPORT || !REPORT.generation) { rj.textContent = "—"; rc.textContent = "—(本轮无生成段)"; return; }
+  const n = ROUND_IDS.size;
+  rj.textContent = `${n}/40 = ${(n / 40).toFixed(3)}`;
+  if (!n) { rc.textContent = "—(本轮零判出)"; return; }
+  const rows = await fetchAllCases();
+  const byEvalId = new Map(rows.map(r => [r.eval_id, r]));
+  let solved = 0;
+  ROUND_IDS.forEach(id => { if ((byEvalId.get(id) || {}).status === "已解决") solved++; });
+  rc.textContent = `${solved}/${n} = ${(solved / n).toFixed(3)}`;
+}
+
+/* ════════ ⑦ 就地重跑:confirm → POST /api/jobs → 1s 轮询日志增量 → done 刷新全页 ════════ */
+function jobLog(lines) {
+  const el = $("term");
+  el.innerHTML += (el.innerHTML ? "\n" : "") + lines.map(escapeHtml).join("\n");
+  el.scrollTop = el.scrollHeight;
+}
+function setBusy(busy) {
+  $("rr-btn").disabled = busy;
+  $("rr-btn").textContent = busy ? "评估作业运行中…" : "重跑 RAG 评估";
+  $("no-run").disabled = busy;
+  $("no-run").textContent = busy ? "评估作业运行中…" : "跑一次评估(作业名 eval-rag)";
+}
+let RERUNNING = false;
+async function startRerun() {
+  if (RERUNNING) return;
+  if (!confirm("重跑 RAG 评估:分钟级重活,约 160 次检索 + 300+ 次模型调用,确定现在跑?")) return;
+  RERUNNING = true;
+  setBusy(true);
+  jobLog([`▶ 启动作业 eval-rag(检索段 40 题 × 4 策略 → 生成段 → 忠实度裁判 → 产物原子写)`]);
+  let jobId;
+  try {
+    const r = await fetch(JOBS, { method: "POST", headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({ name: "eval-rag", params: {} }) });
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 409) throw new Error("已有作业在跑,等它收尾再点");
+    if (!r.ok) throw new Error(data.detail || r.statusText);
+    jobId = data.job_id;
+  } catch (e) {
+    jobLog([`[fatal] ${e.message}`]);
+    setMsg("rr-msg", `❌ ${e.message}`, false);
+    RERUNNING = false; setBusy(false);
+    return;
+  }
+  let seen = 0;   // 已滚进窗口的日志行数:每轮只追加增量
+  const tick = async () => {
+    let job;
+    try {
+      const r = await fetch(`${JOBS}/${jobId}`);
+      job = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(job.detail || r.statusText);
+    } catch (e) {
+      jobLog([`[fatal] 轮询失败: ${e.message}`]);
+      setMsg("rr-msg", `❌ 轮询失败: ${e.message}`, false);
+      RERUNNING = false; setBusy(false);
+      return;
+    }
+    const log = job.log || [];
+    if (log.length > seen) { jobLog(log.slice(seen)); seen = log.length; }
+    if (job.status === "done" || job.status === "failed") {
+      RERUNNING = false; setBusy(false);
+      if (job.status === "failed") {
+        jobLog([`[failed] ${jobId} ${job.error || "未知错误"}`]);
+        setMsg("rr-msg", `❌ 评估作业失败:${job.error || "未知错误"}(产物可能落了半份,见页面提示)`, false);
+        return;
+      }
+      jobLog([`[done] ${jobId} eval-rag——重新拉取产物刷新全页`]);
+      setMsg("rr-msg", "✅ 评估完成,报告已刷新", true);
+      try { await loadReport(); }
+      catch (e) { setMsg("rr-msg", `⚠️ 评估完成,但刷新失败: ${e.message}`, false); }
+      return;
+    }
+    setTimeout(tick, 1000);
+  };
+  tick();
+}
+
+/* ════════ 事件绑定 + 启动 ════════ */
+document.querySelectorAll("#ret-tabs .tab").forEach(t => t.addEventListener("click", () => renderMetric(t.dataset.m)));
+document.querySelectorAll("#led-tabs .tab").forEach(t => t.addEventListener("click", () => {
+  LEDGER.status = t.dataset.st || "";
+  LEDGER.page = 1;
+  loadLedger().catch(e => setMsg("led-msg", `❌ 台账加载失败: ${e.message}`, false));
+}));
+$("pg-prev").addEventListener("click", () => { LEDGER.page -= 1; loadLedger().catch(e => setMsg("led-msg", `❌ 台账加载失败: ${e.message}`, false)); });
+$("pg-next").addEventListener("click", () => { LEDGER.page += 1; loadLedger().catch(e => setMsg("led-msg", `❌ 台账加载失败: ${e.message}`, false)); });
+$("rr-btn").addEventListener("click", startRerun);
+$("no-run").addEventListener("click", startRerun);
+loadReport();
+
+/* 自测钩子(T18 验收:node 对真产物离线跑数据处理函数;浏览器里无副作用) */
+window.__T = { reportMode, readLine, sumTableHtml, foldCasesHtml, caseCardHtml, ledgerListHtml,
+               groupBarSVG, colChartSVG, ringSVG, fmt, markRefs, STATE,
+               set REPORT(d) { REPORT = d; }, get REPORT() { return REPORT; } };
+</script>
+</body>
+</html>

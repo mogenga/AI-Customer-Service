@@ -143,6 +143,12 @@ def create_app(
         """知识库录入页(材料清单/切块预览/手工录入/向量化补 Pending/检索自测)。"""
         return FileResponse(Path(__file__).parent / "static" / "kb.html")
 
+    # 页面只是静态文件,InMemory 形态也挂;数据接口未挂载时页面容错显示「去跑一次」
+    @app.get("/rag-eval", include_in_schema=False)
+    async def rag_eval() -> FileResponse:
+        """RAG 评估报告页(只读产物渲染 + 编造台账处置 + 就地重跑)。"""
+        return FileResponse(Path(__file__).parent / "static" / "rag_eval.html")
+
     return app
 
 
