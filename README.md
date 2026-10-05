@@ -200,7 +200,7 @@ env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY PYTHONIOENCODING=u
 
 > Milvus 原生 BM25(chinese analyzer)+ dense 双路 Top-50 → RRF 融合 → bge-reranker-v2-m3 精排 Top-10;
 > 回答带 [n] 引用角标可点回原文;检索/自评双闸拒答落低置信度问题池;
-> 50 题评估集 × 四策略对比 → `/rag-eval` 报告页(只读产物,不重算)。
+> 60 题评估集 × 四策略对比 → `/rag-eval` 报告页(只读产物,不重算)。
 
 ## 启动前置(必读:一次 schema 迁移)
 
@@ -231,7 +231,8 @@ NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python evals/run_rag_eva
 - 指标口径(对齐参考实现):命中判 section_path;Recall@5 按「证据组」部分分;MRR 每组名次倒数取平均;
   证据覆盖度 = 标准要点在 Top-K 证据里的逐字比例;答案覆盖度由裁判数要点;D 桶走真工具(检索闸)放行后
   再按线上同款指令生成判自评拒答(双闸合并);D 桶非拒答答案再过忠实度裁判:守据回答计入正确,编造计入失败(2026-10-06 起)
-- 评估集 `evals/rag_eval_set.jsonl` 50 题 × 5 桶(政策/型号/口语/库外/多跳),每题标 expect_section +
+- 评估集 `evals/rag_eval_set.jsonl` 60 题 × 5 桶(A 政策 10 / B 型号 10 / C 口语 10 / D 库外 10 /
+  E 多跳 20;E_multi 为扩集桶,结构校验下限 10),每题标 expect_section +
   expect_points(E_multi 标 expect_sections_all);结构校验:
   `uv run python evals/validate_rag_eval_set.py`(要点逐字在库/判松警告/退出码 0/1)
 - 失败语义:单调用超时重试一次,仍失败记「未评上」(不记 0 分);上游全挂时整段 `generation=null` 落半份,

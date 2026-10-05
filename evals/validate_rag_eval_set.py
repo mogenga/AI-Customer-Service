@@ -1,8 +1,8 @@
 # evals/validate_rag_eval_set.py
-"""评估集自检(ch04):50 题手写 ground truth 靠这个脚本兜住,不靠人眼。
+"""评估集自检(ch04):手写 ground truth 靠这个脚本兜住,不靠人眼。
 
 对齐参考实现(ch04 eval 自检)的口径,查六件事:
-  1) id 与 query 不重复;五桶题数一致;
+  1) id 与 query 不重复;A/B/C/D 四桶各 10 题,E_multi ≥10(多跳为扩集桶,允许加题);
   2) 可作答桶 expect_section 在知识库里至少命中一个小节(命中 0 个 = 这题永远算漏);
   3) expect_points 必须逐字(去空白后)出现在目标小节文本里——证据覆盖度是机械子串匹配,
      要点写得再对、只要库里不是这么写的,分数就永远上不去;
@@ -29,6 +29,8 @@ EVALSET = ROOT / "evals" / "rag_eval_set.jsonl"
 KB_DIR = ROOT / "data" / "knowledge"
 GRADED_BUCKETS = ("A_policy", "B_model", "C_colloquial", "E_multi")
 ALL_BUCKETS = ("A_policy", "B_model", "C_colloquial", "D_oob", "E_multi")
+EXACT_BUCKETS = ("A_policy", "B_model", "C_colloquial", "D_oob")  # 四桶须恰各 10 题
+E_MULTI_MIN = 10  # E_multi 为扩集桶:只设下限,允许 >10
 LOOSE_LIMIT = 4  # 一个 expect_section 别名命中超过这么多小节就提示判松
 
 # D 桶 deny 词表:这些词只应出现在库外问题里;命中语料 = 该题实际可答,自检不通过
@@ -57,15 +59,21 @@ def main() -> int:
     errs: list[str] = []
     warns: list[str] = []
 
-    # 1) 结构:id/query 不重复;五桶题数一致
+    # 1) 结构:id/query 不重复;A/B/C/D 四桶各 10 题,E_multi ≥10(扩集桶,允许加题)
     for label, values in (("id", [r["id"] for r in rows]),
                           ("query", [r["query"] for r in rows])):
         dup = [v for v, n in collections.Counter(values).items() if n > 1]
         if dup:
             errs.append(f"{label} 重复:{dup}")
     per_bucket = collections.Counter(r["bucket"] for r in rows)
-    if set(per_bucket) != set(ALL_BUCKETS) or len(set(per_bucket.values())) != 1:
-        errs.append(f"五桶题数不一致:{dict(per_bucket)}")
+    if set(per_bucket) != set(ALL_BUCKETS):
+        errs.append(f"桶集合不对(缺桶/多桶):{dict(per_bucket)}")
+    else:
+        off = {b: per_bucket[b] for b in EXACT_BUCKETS if per_bucket[b] != 10}
+        if off:
+            errs.append(f"A/B/C/D 四桶须各 10 题:{off}")
+        if per_bucket["E_multi"] < E_MULTI_MIN:
+            errs.append(f"E_multi 少于 {E_MULTI_MIN} 题:{per_bucket['E_multi']}")
 
     cand_hist: collections.Counter = collections.Counter()
     for r in rows:
