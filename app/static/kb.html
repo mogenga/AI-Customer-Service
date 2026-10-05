@@ -560,7 +560,6 @@ async function loadMaterials() {
   const files = await api("/materials");
   const total = files.reduce((a, f) => a + f.chunk_count, 0);
   $("m-badge").textContent = `${files.length} 份材料 / 共切 ${total} 块`;
-  return files;
   $("m-table").innerHTML = `<table><thead><tr><th>文件</th><th>类型</th><th class="num">字符</th>
     <th class="num">行</th><th class="num">切出块数</th><th class="num">关键条款</th><th>特性</th><th></th></tr></thead><tbody>${
     files.map(f => `<tr>
@@ -579,6 +578,7 @@ async function loadMaterials() {
     } catch (e) { setMsg("p-msg", `❌ ${e.message}`, false); }
     b.disabled = false;
   }));
+  return files;
 }
 $("m-rerun").addEventListener("click", async () => {
   const btn = $("m-rerun"); btn.disabled = true;
