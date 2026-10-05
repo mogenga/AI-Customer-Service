@@ -6,6 +6,8 @@
   {"type": "tool", "name": str, "status": "running"}
   {"type": "tool", "name": str, "status": "done", "ok": bool}
   {"type": "sources", "conversation_id": str, "items": list[dict]}  # ch04:query_faq 命中后转发证据全集(前端角标映射)
+  {"type": "low_conf", "conversation_id": str, "source": "retrieval_low_conf"}
+      # ch04 G3:检索闸拒答(已落池)补发,前端据此挂「已入池」轻提示
 异常路径:finally 中把本轮产生的消息序列落历史后原样抛出,由路由层决定 502 / error 事件。
 ch01 契约保留:中途异常也把已生成的部分文本落历史,不丢已说话的部分。
 
@@ -28,6 +30,7 @@ from langchain_core.tools import BaseTool
 from app.prompts.chat import CUSTOMER_SERVICE_SYSTEM_PROMPT
 from app.services.session_store import SessionStore
 from app.services.trimmer import trim_history
+from app.tools.knowledge import _HINT_GATE   # 检索闸提示逐字同源(先例:evals 侧 import _REFUSAL_MARKER)
 from app.tools.registry import ToolRegistry
 
 _CANCELLED_RESULT = json.dumps({"error": "cancelled"}, ensure_ascii=False)
@@ -143,14 +146,22 @@ class ChatService:
                 tmsg, ok = await registry.execute(tc)
                 yield {"type": "tool", "name": tc["name"], "status": "done", "ok": ok}
                 # ch04 sources 事件:query_faq 命中时把证据全集原样转发(spec §6 事件形态;
-                # 路由 meta 帧已带 cid,这里自带是省得前端做关联)。检索闸拒答(results=[]
-                # + hint)不产帧;坏形 JSON 静默跳过——内容永远是我们自己拼的,防御而已
+                # 路由 meta 帧已带 cid,这里自带是省得前端做关联)。
+                # ch04 G3 low_conf 事件:results=[] 且 hint 恰为检索闸文案(_HINT_GATE,与
+                # 工具逐字同源)→ 池已记录、补发信号让前端挂轻提示(自评闸 marker 常缺席:
+                # 模型走自然语言婉拒时前端原本无从得知)。空关键词 _HINT_MISS 未落池、
+                # ok=False 工具失败,两者都不发。坏形 JSON 静默跳过——内容永远是我们自己
+                # 拼的,防御而已
                 if tc["name"] == "query_faq" and ok:
                     try:
-                        items = json.loads(tmsg.content)["results"]
+                        payload = json.loads(tmsg.content)
+                        items = payload["results"]
                         if items:
                             yield {"type": "sources",
                                    "conversation_id": conversation_id, "items": items}
+                        elif payload.get("hint") == _HINT_GATE:
+                            yield {"type": "low_conf", "conversation_id": conversation_id,
+                                   "source": "retrieval_low_conf"}
                     except Exception:   # noqa: BLE001 — 防御分支,见上
                         pass
                 messages.append(tmsg)

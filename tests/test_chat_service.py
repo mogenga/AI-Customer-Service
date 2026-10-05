@@ -8,6 +8,7 @@ from langchain_core.tools import tool
 
 from app.services.chat_service import ChatService
 from app.services.session_store import InMemorySessionStore
+from app.tools.knowledge import _HINT_GATE, _HINT_MISS
 from tests.fakes import ScriptedChatModel
 
 
@@ -114,21 +115,24 @@ FAQ_CALL = {"id": "call_1", "name": "query_faq", "args": {"keyword": "邮费多�
 REFUSAL = "【无法回答】暂无对应知识,已记录您的反馈"
 
 
-def _fake_query_faq(results: list[dict]):
-    """名字必须是 query_faq:ChatService 的 sources 分支按工具名识别(分支触发的前提)。"""
+def _fake_query_faq(results: list[dict], hint: str = _HINT_GATE):
+    """名字必须是 query_faq:ChatService 的 sources/low_conf 分支按工具名识别(分支触发的前提)。
+    空 results 的 hint 缺省是检索闸文案(_HINT_GATE,与 app/tools/knowledge.py 逐字同源);
+    空关键词路径(_HINT_MISS)由调用方显式传入,以区分「未检索」与「检索了但不可答」。"""
 
     @tool
     async def query_faq(keyword: str, category: str = "") -> str:
         """假 FAQ 检索。Args: keyword: 任意词;category: 类目"""
         if results:
             return json.dumps({"results": results}, ensure_ascii=False)
-        return json.dumps({"results": [], "hint": "检索证据不足,请告知用户暂无法回答"}, ensure_ascii=False)
+        return json.dumps({"results": [], "hint": hint}, ensure_ascii=False)
 
     return query_faq
 
 
 query_faq_hit = _fake_query_faq(FAQ_RESULTS)
-query_faq_miss = _fake_query_faq([])
+query_faq_miss = _fake_query_faq([])                                  # 检索闸(零召回/低分,已落池)
+query_faq_empty_kw = _fake_query_faq([], hint=_HINT_MISS)             # 空关键词(未检索、不落池)
 
 
 class FakeSink:
@@ -170,7 +174,8 @@ async def test_sources_event_emitted_after_tool_done(store):
 
 
 async def test_sources_absent_on_miss(store):
-    """工具结果 results=[](检索闸拒答)→ 无 sources 事件,流照常收敛。"""
+    """工具结果 results=[](检索闸拒答)→ 无 sources 事件,流照常收敛;
+    G3 起闸拒答改发 low_conf(见下),sources 仍只在命中时出现。"""
     model = ScriptedChatModel(scripted=[
         AIMessage(content="", tool_calls=[FAQ_CALL]),
         AIMessage(content=REFUSAL),
@@ -178,8 +183,75 @@ async def test_sources_absent_on_miss(store):
     service = _tool_service(model, store, [query_faq_miss])
     cid = await service.ensure_conversation(None, "guest")
     events = await _collect(service, cid, "外星商品怎么退")
-    assert [e["type"] for e in events] == ["tool", "tool", "delta"]
+    assert [e["type"] for e in events] == ["tool", "tool", "low_conf", "delta"]
     assert events[1] == {"type": "tool", "name": "query_faq", "status": "done", "ok": True}
+
+
+# ── ch04 G3:检索闸 low_conf 事件(池已记录 ↔ 前端轻提示一致化)──
+
+async def test_low_conf_event_on_gate_hint(store):
+    """检索闸 hint(与 app/tools/knowledge.py 的 _HINT_GATE 逐字同源)→ 工具 done 后
+    补发 low_conf 事件(source=retrieval_low_conf、conversation_id 随帧带出);
+    results=[] 无 sources,low_conf 是前端「已入池」提示的唯一触发源。"""
+    model = ScriptedChatModel(scripted=[
+        AIMessage(content="", tool_calls=[FAQ_CALL]),
+        AIMessage(content="这个问题我暂时答不了,已帮您记录。"),   # 自然语言婉拒,无 marker
+    ])
+    service = _tool_service(model, store, [query_faq_miss])
+    cid = await service.ensure_conversation(None, "guest")
+    events = await _collect(service, cid, "外星商品怎么退")
+    assert events == [
+        {"type": "tool", "name": "query_faq", "status": "running"},
+        {"type": "tool", "name": "query_faq", "status": "done", "ok": True},
+        {"type": "low_conf", "conversation_id": cid, "source": "retrieval_low_conf"},
+        {"type": "delta", "content": "这个问题我暂时答不了,已帮您记录。"},
+    ]
+
+
+async def test_low_conf_absent_on_empty_keyword_hint(store):
+    """空关键词 _HINT_MISS(未检索、不落池)→ 不发 low_conf;两 hint 逐字区分。"""
+    model = ScriptedChatModel(scripted=[
+        AIMessage(content="", tool_calls=[FAQ_CALL]),
+        AIMessage(content="请问您具体想问什么?"),
+    ])
+    service = _tool_service(model, store, [query_faq_empty_kw])
+    cid = await service.ensure_conversation(None, "guest")
+    events = await _collect(service, cid, "在吗")
+    assert [e["type"] for e in events] == ["tool", "tool", "delta"]
+
+
+async def test_low_conf_absent_on_hit(store):
+    """results 非空(命中)→ 只有 sources、无 low_conf;命中路径不产提示。"""
+    model = ScriptedChatModel(scripted=[
+        AIMessage(content="", tool_calls=[FAQ_CALL]),
+        AIMessage(content="满 99 元包邮 [1]"),
+    ])
+    service = _tool_service(model, store, [query_faq_hit])
+    cid = await service.ensure_conversation(None, "guest")
+    events = await _collect(service, cid, "邮费多少")
+    assert [e["type"] for e in events] == ["tool", "tool", "sources", "delta"]
+    assert events[2] == {"type": "sources", "conversation_id": cid, "items": FAQ_RESULTS}
+
+
+async def test_low_conf_absent_on_tool_failure(store):
+    """工具失败(ok=False)→ 不产 low_conf/sources:失败兜底不是「闸拒答」,前端不该提示入池。"""
+
+    @tool
+    async def query_faq(keyword: str, category: str = "") -> str:
+        """必炸的假检索(名字必须是 query_faq)。
+        Args: keyword: 任意词;category: 类目"""
+        raise RuntimeError("down")
+
+    model = ScriptedChatModel(scripted=[
+        AIMessage(content="", tool_calls=[FAQ_CALL]),
+        AIMessage(content="查询出了点问题,请您稍后再试"),
+    ])
+    service = _tool_service(model, store, [query_faq],
+                            tool_max_retries=1, tool_retry_delay_seconds=0.0)
+    cid = await service.ensure_conversation(None, "guest")
+    events = await _collect(service, cid, "外星商品怎么退")
+    assert [e["type"] for e in events] == ["tool", "tool", "delta"]
+    assert events[1]["ok"] is False
 
 
 async def test_self_check_gate_pools_on_marker(store):

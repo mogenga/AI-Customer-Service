@@ -278,6 +278,16 @@
     border-left: 6px solid var(--orange);
     background: #FFF4EB;
   }
+  /* 待补知识轻提示(G3):检索闸 low_conf 事件 → 气泡下小字,轻于上方 .refused 橙条 */
+  .lowconf-note {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--ink-soft);
+    border-top: 1px dashed var(--line);
+    margin-top: 8px;
+    padding-top: 6px;
+  }
   .refuse-note {
     display: inline-block;
     font-family: var(--mono);
@@ -602,6 +612,17 @@
     ai.box.insertBefore(note, ai.body);   // 与 tool-badge 同位:tag 下、正文上
   }
 
+  // G3:检索闸 low_conf 事件(与 app/tools/knowledge.py 的 _HINT_GATE 同源语义)落到
+  // 当前流式气泡 → 回合结束挂轻量提示。与 refused 幂等:答案以「【无法回答】」开头时
+  // 已挂橙条+标签(早于终点就绪),不重复提示
+  function applyLowConfHint(ai) {
+    if (!ai.lowConf || isRefusalText(ai.raw)) return;
+    const note = document.createElement("div");
+    note.className = "lowconf-note";
+    note.textContent = "本题已记入待补知识池";
+    ai.box.appendChild(note);             // 正文之后、反馈组之前(收尾序见 finishAiTurn)
+  }
+
   function mountFeedback(ai) {
     const group = document.createElement("div");
     group.className = "fb-group";
@@ -636,6 +657,7 @@
     ai.finished = true;
     applyRefs(ai);
     applyRefusal(ai);
+    applyLowConfHint(ai);   // G3:顺序在挂反馈组之前,轻提示留在反馈组上方
     mountFeedback(ai);
   }
 
@@ -796,6 +818,10 @@
                 badge.classList.remove("running");
                 badge.textContent = "🔧 调用了 " + ev.name + (ev.ok ? "" : " ⚠ 失败");
               }
+            } else if (ev.type === "low_conf") {
+              // G3:检索闸已落池 → 只钉「当前流式气泡」的回合标记(多轮各挂各的),
+              // 真正的提示在 finishAiTurn 一次性渲染
+              ai.lowConf = true;
             } else if (ev.type === "sources") {
               // ch04:证据全集挂到「这一条」助手消息(n=重排序号做键);多轮各挂各的
               ai.evidence = ai.evidence || {};
