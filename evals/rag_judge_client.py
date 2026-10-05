@@ -34,7 +34,9 @@ def _evidence_block(evidences: list[dict]) -> str:
     lines = []
     for i, ev in enumerate(evidences, start=1):
         section = ev.get("section_path") or "无章节"
-        lines.append(f"[{i}] ({section}) 问题:{ev.get('question', '')} 答:{ev.get('answer', '')}")
+        # 编号用条目自带的 n(query_faq v2 数组是首尾放置序,位置 ≠ n);无 n 裸列表回落位置序
+        n = ev.get("n", i)  # 突变自查:改回 i(位置编号)→ test_evidence_number_follows_n_not_position 红
+        lines.append(f"[{n}] ({section}) 问题:{ev.get('question', '')} 答:{ev.get('answer', '')}")
     return "\n".join(lines)
 
 

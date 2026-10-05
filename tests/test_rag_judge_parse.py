@@ -109,3 +109,39 @@ async def test_llm_error_propagates():
     llm = FakeLLM(exc=RuntimeError("upstream down"))
     with pytest.raises(RuntimeError, match="upstream down"):
         await judge_answer(llm, QUERY, EVIDENCES, ANSWER)
+
+
+async def test_evidence_number_follows_n_not_position():
+    # query_faq v2 出参数组按首尾放置序排列,位置 ≠ n:编号必须用条目自带的 n,
+    # 行序保持入参序——否则裁判拿答案引用的 [n] 对照错行,verdict/KPI/citations 静默污染(spec §6)
+    evidences = [
+        {"n": 3, "chunk_id": 103, "section_path": "售后政策 > 发票", "question": "发票抬头能改吗",
+         "answer": "A3", "category": "售后政策", "score": 0.6},
+        {"n": 1, "chunk_id": 101, "section_path": "售后政策 > 退换货", "question": "七天无理由退货",
+         "answer": "A1", "category": "售后政策", "score": 0.9},
+        {"n": 2, "chunk_id": 102, "section_path": "售后政策 > 邮费", "question": "满99包邮",
+         "answer": "A2", "category": "售后政策", "score": 0.8},
+    ]
+    llm = FakeLLM(text=json.dumps({"verdict": "faithful", "reason": "一致"}, ensure_ascii=False))
+    await judge_answer(llm, QUERY, evidences, ANSWER)
+    block = llm.seen[0][1].content.split("【证据列表】\n")[1].split("\n\n")[0]
+    assert block.splitlines() == [
+        "[3] (售后政策 > 发票) 问题:发票抬头能改吗 答:A3",
+        "[1] (售后政策 > 退换货) 问题:七天无理由退货 答:A1",
+        "[2] (售后政策 > 邮费) 问题:满99包邮 答:A2",
+    ]
+
+
+async def test_missing_n_falls_back_to_position():
+    # 无 n 的裸列表(防御路径)回落位置序号,不炸
+    evidences = [{"question": "Q", "answer": "A", "section_path": "路"}]
+    llm = FakeLLM(text=json.dumps({"verdict": "faithful", "reason": ""}, ensure_ascii=False))
+    await judge_answer(llm, QUERY, evidences, ANSWER)
+    assert "[1] (路) 问题:Q 答:A" in llm.seen[0][1].content
+
+
+async def test_missing_verdict_key_raises():
+    # verdict 键整体缺失(只有 reason)→ 取 None 走白名单路径 ValueError
+    text = json.dumps({"reason": "只有理由"}, ensure_ascii=False)
+    with pytest.raises(ValueError, match="verdict"):
+        await judge_answer(FakeLLM(text=text), QUERY, EVIDENCES, ANSWER)
