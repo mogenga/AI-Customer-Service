@@ -313,7 +313,8 @@
         <div class="stat wide"><div class="v" id="k-cov">-</div>
           <div class="k">答案覆盖度(上线管线)<span class="badge gray" id="k-cov-half" hidden>本次未完成</span></div></div>
         <div class="stat wide"><div class="v" id="k-oob">-</div>
-          <div class="k">库外拒答率(D_oob 10 题)<span class="badge gray" id="k-oob-half" hidden>本次未完成</span></div></div>
+          <div class="k">库外正确处置率(D_oob 10 题)<span class="hint">拒答或守据回答都算正确,编造算错</span>
+            <span class="badge gray" id="k-oob-half" hidden>本次未完成</span></div></div>
       </div>
     </section>
 
@@ -344,7 +345,7 @@
       <div class="desc">
         答案覆盖度是「给没给实质回答」(非拒答标记),四策略裸问法各一值;
         忠实度是「说得有没有出处」(裁判逐题判,只判上线管线,按四桶报 faithful/total);
-        库外拒答率是 D_oob 十题里「该拒的拒了没」(自评闸标记或检索闸 hint)。
+        库外正确处置率是 D_oob 十题里「拒答(检索闸空结果或自评闸标记)或守据回答(非拒答答案经忠实度裁判判 faithful)」的比例,只有编造算错。
       </div>
       <div id="gen-grid">
         <div class="chart-grid">
@@ -357,7 +358,7 @@
             <div id="gen-faith"></div>
           </div>
           <div class="chart-card">
-            <div class="chart-title">库外拒答率 · D_oob</div>
+            <div class="chart-title">库外正确处置率 · D_oob</div>
             <div id="gen-ring"></div>
           </div>
         </div>
@@ -563,12 +564,12 @@ function colChartSVG(entries, W = 480, H = 260) {
 function ringSVG(v) {
   const R = 70, C = 2 * Math.PI * R;
   const on = C * Math.max(0, Math.min(1, Number(v) || 0));
-  return `<svg viewBox="0 0 220 220" role="img" aria-label="库外拒答率圆环">
+  return `<svg viewBox="0 0 220 220" role="img" aria-label="库外正确处置率圆环">
     <circle cx="110" cy="110" r="${R}" fill="none" stroke="#e8dcc8" stroke-width="20"/>
     <circle cx="110" cy="110" r="${R}" fill="none" stroke="#ff9f57" stroke-width="20"
       stroke-dasharray="${on.toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 110 110)"/>
     <text x="110" y="106" text-anchor="middle" font-family="Consolas, monospace" font-size="30" font-weight="bold" fill="#2b2632">${fmt(v, 3)}</text>
-    <text x="110" y="130" text-anchor="middle" font-size="12" fill="#9b8f86">D_oob 十题 · 该拒的拒了没</text>
+    <text x="110" y="130" text-anchor="middle" font-size="12" fill="#9b8f86">D_oob 十题 · 拒答或守据回答算对</text>
   </svg>`;
 }
 
@@ -744,7 +745,7 @@ function renderReport(d) {
   g.textContent = gain == null ? "—" : (gain >= 0 ? "+" : "") + Number(gain).toFixed(4);
   g.className = "v " + (gain > 0 ? "ok" : gain < 0 ? "badv" : "");
   $("k-cov").textContent = d.generation ? fmt(k.answer_coverage, 4) : "—";
-  $("k-oob").textContent = d.generation ? fmt(k.oob_refusal_rate, 4) : "—";
+  $("k-oob").textContent = d.generation ? fmt(k.oob_correct_rate, 4) : "—";
   $("k-cov-half").hidden = !!d.generation;
   $("k-oob-half").hidden = !!d.generation;
 

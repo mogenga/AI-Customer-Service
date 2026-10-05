@@ -224,12 +224,13 @@ rebuild 后:模型问题(BM25 命中型号如 MH-LP100)、混合检索、重排�
 # 本机 Windows 注意:注册表系统代理会被 httpx 自动拾取(转发 ark/豆包 TLS 必断),
 # 必须 NO_PROXY=* 前缀;curl 不读注册表代理,探活会误导
 NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python evals/run_rag_eval.py
+# 加 --skip-gen 只跑确定性两段(不碰生成/裁判),生成段按「本次未完成」落半份,退出码 0
 ```
 
 - 分钟级(检索/生成并发 5,单调用 45s 超时);产物 `data/rag_eval.json`(gitignore,各环境自生成)
 - 指标口径(对齐参考实现):命中判 section_path;Recall@5 按「证据组」部分分;MRR 每组名次倒数取平均;
   证据覆盖度 = 标准要点在 Top-K 证据里的逐字比例;答案覆盖度由裁判数要点;D 桶走真工具(检索闸)放行后
-  再按线上同款指令生成判自评拒答(双闸合并)
+  再按线上同款指令生成判自评拒答(双闸合并);D 桶非拒答答案再过忠实度裁判:守据回答计入正确,编造计入失败(2026-10-06 起)
 - 评估集 `evals/rag_eval_set.jsonl` 50 题 × 5 桶(政策/型号/口语/库外/多跳),每题标 expect_section +
   expect_points(E_multi 标 expect_sections_all);结构校验:
   `uv run python evals/validate_rag_eval_set.py`(要点逐字在库/判松警告/退出码 0/1)
@@ -240,7 +241,7 @@ NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python evals/run_rag_eva
 ## /rag-eval 报告页
 
 `http://127.0.0.1:8000/rag-eval` —— 七块:报告头 / 四 KPI / 检索质量(三指标切换 + 读图)/
-生成质量(覆盖度/忠实度/拒答率圆环)/ 完整数据(汇总表 + 编造个案折叠)/
+生成质量(覆盖度/忠实度/正确处置率圆环)/ 完整数据(汇总表 + 编造个案折叠)/
 编造个案台账(两口径幻觉率 + 页签 + 分页 + 处置)/ 就地重跑(确认后走 `/api/jobs` name=`eval-rag`,
 日志窗口轮询,完成自动刷新)。
 
@@ -281,4 +282,4 @@ docker exec cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=ut
 - 满意度信号未落库(纯前端采集,数据飞轮后续章节接)
 - `low_confidence_questions` 的归并/派生(ch09 数据飞轮)
 - D09 类 deny 词表语义缺口(语义拒答靠自评闸,词表校验覆盖不到——评估集校验脚本已就地注明)
-- 评估 b 段镜像检索闸口径(2026-10-05 T20 起):`oob_refusal_rate` 按生产真实行为(双闸)测量
+- 评估 b 段镜像检索闸口径(2026-10-05 T20 起):`oob_correct_rate` 按生产真实行为(双闸 + 守据回答)测量

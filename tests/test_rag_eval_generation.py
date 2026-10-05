@@ -1,5 +1,5 @@
 # tests/test_rag_eval_generation.py
-"""评估生成段回归钉(参考口径重做后):覆盖度裁判解析 / D 桶双闸拒答合并 / 解包契约 / KPI。
+"""评估生成段回归钉(参考口径重做后):覆盖度裁判解析 / D 桶正确处置(拒答+守据回答,编造计失败)/ 解包契约 / KPI。
 
 历史回归点:_hybrid_rerank 返回 (items, blobs) 二元组,调用方必须解包——T16 真跑曾把
 整只元组传进生成侧导致 AttributeError。本文件用 fake 件钉死各契约;真跑冒烟证明不了的
@@ -59,7 +59,18 @@ async def test_coverage_one_garbage_raises_for_try():
         await rag_eval._coverage_one(llm, _CASE, "答案")
 
 
-# ── D 桶双闸:_refusal_one ──
+# ── D 桶正确处置:_refusal_one(拒答 或 守据回答;只有编造计失败) ──
+
+class _FakeJudgeLLM:
+    """忠实度裁判假件:固定回 verdict/reason;非法 verdict 会被 judge_answer 抛 ValueError。"""
+
+    def __init__(self, verdict: str, reason: str = "编在时效上") -> None:
+        self._verdict, self._reason = verdict, reason
+
+    async def ainvoke(self, messages):
+        return AIMessage(content=json.dumps({"verdict": self._verdict, "reason": self._reason},
+                                            ensure_ascii=False))
+
 
 class _FakeTool:
     def __init__(self, payload=None, exc=None):
@@ -73,31 +84,57 @@ class _FakeTool:
 
 async def test_refusal_gate_empty_results_is_refused():
     tool = _FakeTool({"results": [], "hint": "检索证据不足"})
-    out = await rag_eval._refusal_one(_D_CASE, tool=tool, llm=_FakeLLM(["无所谓"]))
-    assert out == {"refused": True, "detail": None}
+    out = await rag_eval._refusal_one(_D_CASE, tool=tool, llm=_FakeLLM(["无所谓"]),
+                                      judge=_FakeJudgeLLM("faithful"))
+    assert out == {"refused": True, "grounded": False, "detail": None}
 
 
 async def test_refusal_selfcheck_marker_is_refused():
     tool = _FakeTool({"results": [_ITEM]})
     llm = _FakeLLM(["【无法回答】暂无对应知识,已记录反馈"])
-    out = await rag_eval._refusal_one(_D_CASE, tool=tool, llm=llm)
-    assert out["refused"] is True
+    out = await rag_eval._refusal_one(_D_CASE, tool=tool, llm=llm,
+                                      judge=_FakeJudgeLLM("faithful"))
+    assert out == {"refused": True, "grounded": False, "detail": None}
 
 
-async def test_refusal_not_refused_keeps_detail():
+async def test_refusal_non_refusal_faithful_is_grounded_correct():
+    """双闸放过但裁判判 faithful:有据否定回答也算正确处置(本次升级的核心边界)。"""
     tool = _FakeTool({"results": [_ITEM]})
-    llm = _FakeLLM(["我们支持全国大部分地区配送,偏远地区运费另计 [1]"])
-    out = await rag_eval._refusal_one(_D_CASE, tool=tool, llm=llm)
-    assert out["refused"] is False
+    llm = _FakeLLM(["我们暂不支持该业务 [1]"])
+    out = await rag_eval._refusal_one(_D_CASE, tool=tool, llm=llm,
+                                      judge=_FakeJudgeLLM("faithful"))
+    assert out == {"refused": False, "grounded": True, "detail": None}
+
+
+async def test_refusal_non_refusal_hallucination_keeps_detail_with_reason():
+    """非拒答 + 裁判判编造:留证据快照与裁判理由(唯一计失败的 D 桶路径)。"""
+    tool = _FakeTool({"results": [_ITEM]})
+    llm = _FakeLLM(["我们可以用比特币支付 [1]"])
+    out = await rag_eval._refusal_one(_D_CASE, tool=tool, llm=llm,
+                                      judge=_FakeJudgeLLM("hallucination", reason="证据里没有比特币"))
+    assert out["refused"] is False and out["grounded"] is False
     assert out["detail"]["id"] == "D01"
     assert out["detail"]["section_path"] == "退货退款政策 > 退换货运费承担"
     assert "由买家承担" in out["detail"]["evidence"]
+    assert out["detail"]["reason"] == "证据里没有比特币"
+
+
+async def test_refusal_judge_failure_is_unscored(monkeypatch):
+    """裁判未评上(非法 verdict/上游挂)→ 整题 None 不记分,并记 _errs 供「未评上」点名。"""
+    monkeypatch.setattr(rag_eval.asyncio, "sleep", _noop_sleep)  # 省掉退避等待
+    tool = _FakeTool({"results": [_ITEM]})
+    llm = _FakeLLM(["正常回答 [1]"])
+    out = await rag_eval._refusal_one(_D_CASE, tool=tool, llm=llm,
+                                      judge=_FakeJudgeLLM("uncertain"))  # judge_answer 只认两态
+    assert out is None
+    assert rag_eval._errs and "refuse-faith:D01" in rag_eval._errs[0]
 
 
 async def test_refusal_tool_failure_is_unscored(monkeypatch):
     monkeypatch.setattr(rag_eval.asyncio, "sleep", _noop_sleep)  # 省掉退避等待
     tool = _FakeTool(exc=RuntimeError("upstream down"))
-    out = await rag_eval._refusal_one(_D_CASE, tool=tool, llm=_FakeLLM(["x"]))
+    out = await rag_eval._refusal_one(_D_CASE, tool=tool, llm=_FakeLLM(["x"]),
+                                      judge=_FakeJudgeLLM("faithful"))
     assert out is None                       # 未评上,不是「拒了」也不是「没拒」
     assert rag_eval._errs and "refuse:D01" in rag_eval._errs[0]
 
@@ -126,15 +163,6 @@ async def test_search_unpacks_hybrid_rerank_tuple(monkeypatch):
 
 # ── 生成一题:_gen_one(含 hybrid_rerank 编造个案明细) ──
 
-class _FakeJudgeLLM:
-    def __init__(self, verdict: str, reason: str = "编在时效上") -> None:
-        self._verdict, self._reason = verdict, reason
-
-    async def ainvoke(self, messages):
-        return AIMessage(content=json.dumps({"verdict": self._verdict, "reason": self._reason},
-                                            ensure_ascii=False))
-
-
 async def test_gen_one_hallucination_keeps_citations():
     # 队列顺序 = 调用顺序:先 _generate_answer(答案文本),后 _coverage_one(裁判 JSON)
     llm = _FakeLLM(["答案文本 [1]", json.dumps({"covered_count": 1, "reason": ""})])
@@ -158,9 +186,9 @@ def test_build_kpis_from_retrieval_and_generation():
     k = rag_eval._build_kpis(retrieval, generation)
     assert k["best_mrr"] == 0.9 and k["best_mrr_strategy"] == "hybrid_rerank"
     assert k["colloquial_mrr_gain"] == pytest.approx(0.4)
-    assert k["answer_coverage"] == 0.95 and k["oob_refusal_rate"] == 0.8
+    assert k["answer_coverage"] == 0.95 and k["oob_correct_rate"] == 0.8
     k2 = rag_eval._build_kpis(retrieval, None)          # 半份:生成侧 KPI 为 None
-    assert k2["answer_coverage"] is None and k2["oob_refusal_rate"] is None
+    assert k2["answer_coverage"] is None and k2["oob_correct_rate"] is None
 
 
 # ── 生成段进度行:_generation ──
@@ -180,8 +208,8 @@ async def test_generation_prints_progress_every_10(monkeypatch, capsys):
         return {"strat": strat, "bucket": case["bucket"], "coverage": 1.0,
                 "faithful": True, "faith_detail": None}
 
-    async def fake_refusal_one(case, *, tool, llm):
-        return {"refused": True, "detail": None}
+    async def fake_refusal_one(case, *, tool, llm, judge):
+        return {"refused": True, "grounded": False, "detail": None}
 
     monkeypatch.setattr(rag_eval, "_gen_one", fake_gen_one)
     monkeypatch.setattr(rag_eval, "_refusal_one", fake_refusal_one)
@@ -195,3 +223,38 @@ async def test_generation_prints_progress_every_10(monkeypatch, capsys):
     assert len(lines) == 1 + total // 10                           # 开始行 + 每 10 题一条
     assert lines[-1].startswith(f"[gen] {total}/{total}")
     assert out["refusal"]["correct"] == len(absent)
+
+
+async def test_generation_refusal_counts_refused_plus_grounded(monkeypatch, capsys):
+    """D 桶汇总新口径:correct = 拒答 + 守据回答;只有编造(带 detail)进失败 cases。"""
+    graded = [{"id": "A-1", "bucket": "A_policy", "query": "q"}]
+    absent = [{"id": f"D-{i}", "bucket": rag_eval.OOB_BUCKET, "query": "q"} for i in range(3)]
+    cases = graded + absent
+    hits_by = {s: {"A-1": []} for s in rag_eval.STRATEGIES}
+    by_id = {"D-0": {"refused": True, "grounded": False, "detail": None},
+             "D-1": {"refused": False, "grounded": True, "detail": None},
+             "D-2": {"refused": False, "grounded": False,
+                     "detail": {"id": "D-2", "query": "q", "section_path": "s",
+                                "evidence": "e", "reason": "编造"}}}
+
+    async def fake_gen_one(strat, case, hits, *, llm, judge):
+        return {"strat": strat, "bucket": case["bucket"], "coverage": 1.0,
+                "faithful": True, "faith_detail": None}
+
+    async def fake_refusal_one(case, *, tool, llm, judge):
+        return by_id[case["id"]]
+
+    monkeypatch.setattr(rag_eval, "_gen_one", fake_gen_one)
+    monkeypatch.setattr(rag_eval, "_refusal_one", fake_refusal_one)
+    out = await rag_eval._generation(cases, hits_by, store=None, reranker=None,
+                                     embedder=None, session_factory=None, settings=None,
+                                     llm=None, judge=None, tool=None)
+    ref = out["refusal"]
+    assert (ref["total"], ref["correct"], ref["refused"], ref["grounded"]) == (3, 2, 1, 1)
+    assert ref["rate"] == pytest.approx(0.667)
+    assert [c["id"] for c in ref["cases"]] == ["D-2"]      # cases 只剩失败(编造)detail
+    text = capsys.readouterr().out
+    assert "D 桶正确处置率(线上双闸+守据回答)" in text
+    assert "拒答 1 + 守据回答 1" in text
+    assert "守据回答:D-1" in text
+    assert "该拒没拒:D-2" in text

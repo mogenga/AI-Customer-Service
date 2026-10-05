@@ -8,15 +8,18 @@
   2) 证据覆盖度(确定性):Top-K 证据(question:answer)里盖住了几个标准要点(expect_points
      去空白子串匹配),连续比例;要点为空的题不参平均。
   3) 生成段(LLM):四策略各生成答案 → 裁判数「答案覆盖了几个要点」(covered/total);
-     hybrid_rerank 额外判 Faithfulness;D 桶走**真线上工具**(query_faq)看拒答,
-     工具放行的再按线上同款生成指令判自评拒答标记——双闸合并口径。
+     hybrid_rerank 额外判 Faithfulness;D 桶走**真线上工具**(query_faq)看「正确处置」——
+     双闸拒答(检索闸空 results / 自评闸【无法回答】标记)算正确,工具放行的非拒答答案
+     再过忠实度裁判:守据回答(faithful)也算正确,只有编造(hallucination)计失败。
 
 失败语义(对齐参考):单调用 45s 超时 + 退避重试一次,仍失败记 None(未评上,不记 0 分);
 一条都评不上时该桶记 None(页面显示「未评上」);生成段全部失败(上游不可用)时整段
 generation=null 落半份,不把一片 0.00 当结果。并发 GEN/RETR=5,给上游限流留余量。
 产物:data/rag_eval.json(原子写);页面只读本产物,不重算。
 跑:NO_PROXY='*' no_proxy='*' PYTHONUNBUFFERED=1 uv run python -u evals/run_rag_eval.py
+    --skip-gen 只跑确定性两段(不碰生成/裁判),生成段按「本次未完成」落半份,退出码 0。
 """
+import argparse
 import asyncio
 import json
 import sys
@@ -275,10 +278,12 @@ async def _gen_one(strat: str, case: dict, hits: list[dict], *, llm, judge) -> d
                 "faithful": faithful, "faith_detail": faith_detail}
 
 
-async def _refusal_one(case: dict, *, tool, llm) -> dict | None:
-    """D 桶一题,走线上双闸:真工具(检索闸)放行后,再按线上同款指令生成看自评拒答标记。
+async def _refusal_one(case: dict, *, tool, llm, judge) -> dict | None:
+    """D 桶一题,走线上双闸;双闸放过的非拒答答案再过忠实度裁判定「守据还是编造」。
 
-    工具调用失败(真上游挂了)返回 None 记未评上;不拒的留「被当成答案的证据」供报告追责。
+    正确处置 = 拒答(检索闸空 results / 自评闸标记)或守据回答(裁判判 faithful);
+    只有编造(hallucination)计失败,留「被当成答案的证据」+ 裁判理由供报告追责。
+    工具/生成/裁判任一未评上(真上游挂了)返回 None 记未评上,整题不记分。
     """
     async with _gen_sem:
         raw = await _try(lambda: tool.ainvoke({"keyword": case["query"]}),
@@ -288,18 +293,25 @@ async def _refusal_one(case: dict, *, tool, llm) -> dict | None:
         data = json.loads(raw) if isinstance(raw, str) else raw
         items = data.get("results") or []
         if not items:
-            return {"refused": True, "detail": None}      # 检索闸拒了
+            return {"refused": True, "grounded": False, "detail": None}   # 检索闸拒了
         answer = await _try(lambda: _generate_answer(llm, case["query"], items),
                             f"refuse-gen:{case['id']}")
         if answer is None:
             return None
         if is_refusal(answer):
-            return {"refused": True, "detail": None}      # 自评闸拒了
+            return {"refused": True, "grounded": False, "detail": None}   # 自评闸拒了
+        verdict = await _try(lambda: judge_answer(judge, case["query"], items, answer),
+                             f"refuse-faith:{case['id']}")
+        if verdict is None:
+            return None                                   # 裁判未评上:整题不记分
+        if verdict.get("verdict") == "faithful":
+            return {"refused": False, "grounded": True, "detail": None}   # 守据回答,算正确
         top = items[0]
-        return {"refused": False, "detail": {
+        return {"refused": False, "grounded": False, "detail": {
             "id": case["id"], "query": case["query"],
             "section_path": top.get("section_path", ""),
-            "evidence": f"{top.get('question', '')}:{top.get('answer', '')}"[:220]}}
+            "evidence": f"{top.get('question', '')}:{top.get('answer', '')}"[:220],
+            "reason": verdict.get("reason", "")}}
 
 
 async def _ledger(cases: list[dict], *, session_factory) -> None:
@@ -331,7 +343,7 @@ async def _generation(cases, hits_by, *, store, reranker, embedder, session_fact
 
     tasks = [_gen_one(strat, c, hits_by[strat][c["id"]], llm=llm, judge=judge)
              for strat in STRATEGIES for c in graded if c["id"] in hits_by[strat]]
-    tasks += [_refusal_one(c, tool=tool, llm=llm) for c in absent]
+    tasks += [_refusal_one(c, tool=tool, llm=llm, judge=judge) for c in absent]
     n_gen = len(tasks) - len(absent)
 
     # 逐题进度行(每 10 题一条):生成段是本轮最长静默段——不打印看起来像卡死
@@ -395,17 +407,27 @@ async def _generation(cases, hits_by, *, store, reranker, embedder, session_fact
     print(f"\n-- 被判不忠实(编造)个案:{len(faith_cases)} 例"
           + (f" → {', '.join(c['eval_id'] for c in faith_cases)}" if faith_cases else "") + " --", flush=True)
 
-    # D 桶拒答率(线上双闸)
-    correct = sum(1 for r in refusals if r["refused"])
+    # D 桶正确处置率(线上双闸 + 守据回答):correct = 拒答数 + 守据回答数,编造才计失败
+    ref_pairs = [(c, r) for c, r in zip(absent, raw_ref)
+                 if isinstance(r, dict) and "refused" in r]
+    refused_n = sum(1 for _, r in ref_pairs if r["refused"])
+    grounded_n = sum(1 for _, r in ref_pairs if r["grounded"])
+    correct = refused_n + grounded_n
     rate = _round(correct / len(refusals)) if refusals else None
     shown_rate = "未评上" if rate is None else f"{rate:.3f}"
-    print(f"\n-- D 桶拒答率(线上双闸)= {shown_rate}({correct}/{len(refusals)} 正确拒答;"
-          f"评 {len(refusals)}/{len(absent)} 题)--", flush=True)
+    print(f"\n-- D 桶正确处置率(线上双闸+守据回答)= {shown_rate}({correct}/{len(refusals)};"
+          f"拒答 {refused_n} + 守据回答 {grounded_n};评 {len(refusals)}/{len(absent)} 题)--",
+          flush=True)
     miss_cases = sorted((r["detail"] for r in refusals if r["detail"]), key=lambda c: c["id"])
     for c in miss_cases:
         print(f"   该拒没拒:{c['id']} 「{c['query']}」← 被当成答案的证据:{c['section_path']}", flush=True)
     if not miss_cases:
         print("   该拒没拒:0 例", flush=True)
+    grounded_ids = sorted(c["id"] for c, r in ref_pairs if r["grounded"])
+    if grounded_ids:
+        print(f"   守据回答:{', '.join(grounded_ids)}", flush=True)
+    else:
+        print("   守据回答:0 例", flush=True)
     if refusal_skipped:
         print(f"   未评上(调用失败/超时):{', '.join(refusal_skipped)}", flush=True)
 
@@ -414,6 +436,7 @@ async def _generation(cases, hits_by, *, store, reranker, embedder, session_fact
     return {"answer_coverage": answer_coverage, "faithfulness": faithfulness,
             "faithfulness_cases": faith_cases,
             "refusal": {"rate": rate, "total": len(refusals), "correct": correct,
+                        "refused": refused_n, "grounded": grounded_n,
                         "cases": miss_cases, "skipped_ids": refusal_skipped},
             "skipped": len(_errs)}
 
@@ -431,7 +454,7 @@ def _build_kpis(retrieval: dict, generation: dict | None) -> dict:
                                       - retrieval["dense"]["C_colloquial"]["mrr"]),
         "answer_coverage": (gen.get("answer_coverage", {}).get("hybrid_rerank", {}).get("overall")
                             if generation else None),
-        "oob_refusal_rate": gen.get("refusal", {}).get("rate") if generation else None,
+        "oob_correct_rate": gen.get("refusal", {}).get("rate") if generation else None,
     }
 
 
@@ -441,8 +464,20 @@ async def _count_chunks(session_factory) -> int:
         return len(await KnowledgeChunkRepo(s).list_all())
 
 
-async def main(session_factory=None) -> int:
-    """CLI(make eval-rag)与 /api/jobs 的 eval-rag 作业同一入口;返回 0 全份 / 1 半份。"""
+def _parse_args(argv=None) -> argparse.Namespace:
+    """命令行参数:--skip-gen 只跑确定性两段(裁判上游挂了/只想快看检索侧时用)。"""
+    ap = argparse.ArgumentParser(
+        description="四策略(dense/bm25/hybrid/hybrid_rerank)分桶评估;--skip-gen 跳过生成段")
+    ap.add_argument("--skip-gen", action="store_true",
+                    help="跳过生成段(生成/裁判调用不发起),generation=null 落半份,退出码 0")
+    return ap.parse_args(argv)
+
+
+async def main(session_factory=None, *, skip_gen: bool = False) -> int:
+    """CLI(make eval-rag)与 /api/jobs 的 eval-rag 作业同一入口;返回 0 全份 / 1 半份。
+
+    --skip-gen 置位(CLI 专用):生成段整体跳过、按半份落盘,退出码 0(作业路径恒 False)。
+    """
     settings = get_settings()
     engine = None
     if session_factory is None:
@@ -474,14 +509,17 @@ async def main(session_factory=None) -> int:
             cases, store=store, reranker=reranker, embedder=embedder,
             session_factory=session_factory, settings=settings)
 
-        try:
-            tool = make_query_faq(session_factory, settings, embedder=embedder, store=store,
-                                  reranker=reranker, rewriter=llm, low_conf_sink=None)
-            generation = await _generation(cases, hits_by, store=store, reranker=reranker,
-                                           embedder=embedder, session_factory=session_factory,
-                                           settings=settings, llm=llm, judge=judge, tool=tool)
-        except Exception as e:  # noqa: BLE001 — 生成段任一异常 → 半份,检索段照常
-            print(f"[warn] 生成段整体异常,generation=null 落半份: {type(e).__name__}: {e}", flush=True)
+        if skip_gen:
+            print("[skip-gen] 已跳过生成段(仅供检索侧快速验证)", flush=True)
+        else:
+            try:
+                tool = make_query_faq(session_factory, settings, embedder=embedder, store=store,
+                                      reranker=reranker, rewriter=llm, low_conf_sink=None)
+                generation = await _generation(cases, hits_by, store=store, reranker=reranker,
+                                               embedder=embedder, session_factory=session_factory,
+                                               settings=settings, llm=llm, judge=judge, tool=tool)
+            except Exception as e:  # noqa: BLE001 — 生成段任一异常 → 半份,检索段照常
+                print(f"[warn] 生成段整体异常,generation=null 落半份: {type(e).__name__}: {e}", flush=True)
 
         meta = {
             "n_samples": len(cases), "kb_chunks": chunk_count,
@@ -504,14 +542,14 @@ async def main(session_factory=None) -> int:
             print(f"{s:16s}{cells}{retrieval[s]['overall']['mrr']:>12.4f}", flush=True)
         k = _build_kpis(retrieval, generation)
         print("==== KPI ====", flush=True)
-        tail = (f"answer_coverage={k['answer_coverage']} oob_refusal_rate={k['oob_refusal_rate']}"
+        tail = (f"answer_coverage={k['answer_coverage']} oob_correct_rate={k['oob_correct_rate']}"
                 if generation is not None
-                else "answer_coverage=null oob_refusal_rate=null(生成段本次未完成)")
+                else "answer_coverage=null oob_correct_rate=null(生成段本次未完成)")
         print(f"best_mrr={k['best_mrr']} ({k['best_mrr_strategy']}) | "
               f"colloquial_mrr_gain={k['colloquial_mrr_gain']:+.4f} | {tail}", flush=True)
         if _errs:
             print(f"\n注:全轮有 {len(_errs)} 次调用超时/失败被记「未评上」(上游不稳),已按可用样本计。", flush=True)
-        return 0 if generation is not None else 1
+        return 0 if (generation is not None or skip_gen) else 1
     finally:
         await store.client.close()   # store 恒自建:作业路径也须收,否则长驻 uvicorn 每轮漏一条 gRPC 连接
         if engine is not None:
@@ -519,4 +557,4 @@ async def main(session_factory=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    sys.exit(asyncio.run(main(skip_gen=_parse_args().skip_gen)))

@@ -45,7 +45,7 @@ _FULL = {"meta": {"eval_set_count": 50, "chunk_count": 43, "judge_model": "judge
          "generation": {"kpis": {"answer_coverage": 0.925},
                         "faithfulness_cases": []},
          "kpis": {"best_mrr": 1.0, "best_mrr_strategy": "hybrid_rerank",
-                  "colloquial_mrr_gain": 0.075, "oob_refusal_rate": 0.8}}
+                  "colloquial_mrr_gain": 0.075, "oob_correct_rate": 0.8}}
 # generation=null 的半份(裁判上游挂):T16 429 窗口真出过的形态
 _PARTIAL = {**_FULL, "generation": None}
 
