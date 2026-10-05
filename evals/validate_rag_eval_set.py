@@ -1,159 +1,129 @@
 # evals/validate_rag_eval_set.py
-"""ch04 评估集结构校验:rag_eval_set.jsonl 50 题(5 桶 × 10)的机械守卫,纯 stdio,无外部依赖。
+"""评估集自检(ch04):50 题手写 ground truth 靠这个脚本兜住,不靠人眼。
 
-跑:PYTHONIOENCODING=utf-8 uv run python evals/validate_rag_eval_set.py
-退出码:全过 0,有败 1。
-断言:
-1. 恰 50 行;id 唯一且 = {A01..A10, B01..B10, C01..C10, D01..D10, E01..E10}
-2. bucket 五桶各 10;前四桶 expect_refusal=false 且 signals 非空;D 桶 expect_refusal=true 且 signals=[]
-3. 信号存在性机械守卫:前四桶每条 signals 至少一条能在 data/knowledge/*.md 全文(去换行拼接)中
-   找到子串(防笔误);D 桶每条 query 命中的 deny 词若在四文档全文中出现 → 报错(库外题撞库内内容)
-4. 打印分桶统计表
+对齐参考实现(ch04 eval 自检)的口径,查六件事:
+  1) id 与 query 不重复;五桶题数一致;
+  2) 可作答桶 expect_section 在知识库里至少命中一个小节(命中 0 个 = 这题永远算漏);
+  3) expect_points 必须逐字(去空白后)出现在目标小节文本里——证据覆盖度是机械子串匹配,
+     要点写得再对、只要库里不是这么写的,分数就永远上不去;
+     跨文档桶(E_multi)写 expect_sections_all:每一组都必须能命中小节,要点在这几组的并集里查;
+  4) D 桶不能带 ground truth,should_refuse 必须为 true;可作答桶反之;
+  5) 提示 expect_section 判得过松的题(一个别名命中超过 LIMIT 个小节,recall 会虚高);
+  6) D 桶 query 的 deny 词表不得撞库(库外题撞库内内容 = 这题实际可答,自检不通过)。
+
+正文事实源:data/knowledge/*.md 就地切块(与建库同一套 chunker,不依赖 Milvus/MySQL),
+按 section_path 聚合 question:answer——与评估时的证据文本形态一致。
+跑:uv run python evals/validate_rag_eval_set.py;退出码:全过 0,有错 1。
 """
+import collections
 import json
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.knowledge.chunker import chunk_document  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
-EVAL_SET = Path(__file__).resolve().parent / "rag_eval_set.jsonl"
-KNOWLEDGE_DIR = ROOT / "data" / "knowledge"
+EVALSET = ROOT / "evals" / "rag_eval_set.jsonl"
+KB_DIR = ROOT / "data" / "knowledge"
+GRADED_BUCKETS = ("A_policy", "B_model", "C_colloquial", "E_multi")
+ALL_BUCKETS = ("A_policy", "B_model", "C_colloquial", "D_oob", "E_multi")
+LOOSE_LIMIT = 4  # 一个 expect_section 别名命中超过这么多小节就提示判松
 
-EXPECTED_IDS = {f"{letter}{n:02d}" for letter in "ABCDE" for n in range(1, 11)}
-ANSWERABLE_BUCKETS = ("A_policy", "B_model", "C_colloquial", "E_multi")
-OOB_BUCKET = "D_oob"
-BUCKET_TITLES = {
-    "A_policy": "A 政策直答",
-    "B_model": "B 型号锚定",
-    "C_colloquial": "C 口语换说法",
-    "D_oob": "D 库外拒答",
-    "E_multi": "E 跨块多跳",
-}
-
-# D 桶 deny 词表(人工核对:均不在四文档全文内;「海外」在商品FAQ 配送段出现过,不可入表)
-DENY_WORDS = [
-    "门店", "自提", "比特币", "手机", "平板", "代写", "论文", "国外", "跨境", "新加坡",
-    "以旧换新", "回收", "殡葬", "租赁", "总部",
-]
+# D 桶 deny 词表:这些词只应出现在库外问题里;命中语料 = 该题实际可答,自检不通过
+# («海外» 不在表内:商品FAQ 配送段出现过,不能当 deny 词)
+DENY_WORDS = ["门店", "自提", "比特币", "手机", "平板", "代写", "论文", "国外", "跨境",
+              "新加坡", "以旧换新", "回收", "殡葬", "租赁", "总部"]
 
 
-def load_corpus() -> str:
-    """四文档全文去换行拼接(信号可能跨行,去换行后找子串)。"""
-    parts = []
-    for md in sorted(KNOWLEDGE_DIR.glob("*.md")):
-        parts.append(md.read_text(encoding="utf-8"))
-    return "".join(parts).replace("\r", "").replace("\n", "")
+def _norm(s: str) -> str:
+    return "".join((s or "").split())  # 去所有空白,兼容"每 2 周"↔"每2周"
 
 
-def load_cases() -> list[dict]:
-    rows = []
-    for lineno, line in enumerate(
-        EVAL_SET.read_text(encoding="utf-8").splitlines(), start=1
-    ):
-        if not line.strip():
-            continue
-        try:
-            rows.append(json.loads(line))
-        except json.JSONDecodeError as exc:
-            print(f"[FAIL] 第 {lineno} 行不是合法 JSON:{exc}")
-            raise SystemExit(1) from exc
-    return rows
-
-
-def check_structure(cases: list[dict]) -> bool:
-    """断言 1 + 2:行数/id 唯一性/五桶各 10/expect_refusal 与 signals 形状。"""
-    ok = True
-    if len(cases) != 50:
-        print(f"[FAIL] 行数不是 50,实际 {len(cases)}")
-        ok = False
-    ids = [c.get("id") for c in cases]
-    dup = sorted({i for i in ids if ids.count(i) > 1})
-    if dup:
-        print(f"[FAIL] id 重复:{dup}")
-        ok = False
-    if set(ids) != EXPECTED_IDS:
-        missing = sorted(EXPECTED_IDS - set(ids))
-        extra = sorted(set(ids) - EXPECTED_IDS)
-        print(f"[FAIL] id 集合不符 缺失={missing} 多余={extra}")
-        ok = False
-
-    by_bucket: dict[str, list[dict]] = {}
-    for c in cases:
-        by_bucket.setdefault(c.get("bucket"), []).append(c)
-    for bucket in BUCKET_TITLES:
-        n = len(by_bucket.get(bucket, []))
-        if n != 10:
-            print(f"[FAIL] 桶 {bucket} 应 10 题,实际 {n}")
-            ok = False
-
-    for c in cases:
-        cid = c.get("id", "?")
-        bucket = c.get("bucket")
-        signals = c.get("signals")
-        expect_refusal = c.get("expect_refusal")
-        if bucket == OOB_BUCKET:
-            if expect_refusal is not True:
-                print(f"[FAIL] {cid} D 桶应 expect_refusal=true,实际 {expect_refusal!r}")
-                ok = False
-            if signals != []:
-                print(f"[FAIL] {cid} D 桶应 signals=[],实际 {signals!r}")
-                ok = False
-        elif bucket in ANSWERABLE_BUCKETS:
-            if expect_refusal is not False:
-                print(f"[FAIL] {cid} 应答桶应 expect_refusal=false,实际 {expect_refusal!r}")
-                ok = False
-            if not signals:
-                print(f"[FAIL] {cid} 应答桶 signals 不能为空")
-                ok = False
-    return ok
-
-
-def check_signals(cases: list[dict], corpus: str) -> bool:
-    """断言 3:应答桶至少一信号在语料中;D 桶 deny 词撞库即报错。"""
-    ok = True
-    for c in cases:
-        cid = c["id"]
-        if c["bucket"] == OOB_BUCKET:
-            in_query = [w for w in DENY_WORDS if w in c["query"]]
-            hit = [w for w in in_query if w in corpus]
-            detail = "、".join(in_query) if in_query else "无 deny 词命中(靠语义拒答)"
-            if hit:
-                print(f"[FAIL] {cid} 库外题撞库内内容 query={c['query']} 撞词:{'、'.join(hit)}")
-                ok = False
-            else:
-                print(f"[PASS] {cid} deny 词零命中 命中词表:{detail}")
-            continue
-        hit = next((sig for sig in c["signals"] if sig in corpus), None)
-        if hit is None:
-            print(f"[FAIL] {cid} signals 全部不在语料中 signals={c['signals']} query={c['query']}")
-            ok = False
-        else:
-            print(f"[PASS] {cid} 信号[{hit}]")
-    return ok
-
-
-def print_bucket_stats(cases: list[dict]) -> None:
-    """断言 4:分桶统计表。"""
-    print("\n===== 分桶统计 =====")
-    print(f"{'桶':<14}{'题数':>4}{'expect_refusal':>16}{'平均信号数':>10}")
-    for bucket, title in BUCKET_TITLES.items():
-        rows = [c for c in cases if c["bucket"] == bucket]
-        refusal = sorted({str(c["expect_refusal"]).lower() for c in rows})
-        avg_sig = sum(len(c["signals"]) for c in rows) / len(rows) if rows else 0
-        print(f"{bucket + ' ' + title:<14}{len(rows):>4}{'/'.join(refusal):>16}{avg_sig:>9.1f}")
-    print(f"{'合计':<14}{len(cases):>4}")
+def _kb_text_by_section() -> dict[str, str]:
+    """data/knowledge/*.md 就地切块,按 section_path 聚合 question:answer(与评估证据同形态)。"""
+    out: dict[str, str] = collections.defaultdict(str)
+    for md in sorted(KB_DIR.glob("*.md")):
+        for c in chunk_document(md.read_text(encoding="utf-8"), content_type="policy"):
+            out[c.section_path] += f"{c.questions}:{c.answer}\n"
+    return dict(out)
 
 
 def main() -> int:
-    corpus = load_corpus()
-    print(f"语料:四文档去换行拼接,{len(corpus)} 字符\n")
-    cases = load_cases()
-    structure_ok = check_structure(cases)
-    signals_ok = check_signals(cases, corpus)
-    print_bucket_stats(cases)
-    print(f"\n结构校验:{'PASS' if structure_ok else 'FAIL'}  信号/deny 校验:{'PASS' if signals_ok else 'FAIL'}")
-    return 0 if structure_ok and signals_ok else 1
+    rows = [json.loads(ln) for ln in open(EVALSET, encoding="utf-8")]
+    text_by_section = _kb_text_by_section()
+    all_text = _norm("".join(text_by_section.values()))
+    errs: list[str] = []
+    warns: list[str] = []
+
+    # 1) 结构:id/query 不重复;五桶题数一致
+    for label, values in (("id", [r["id"] for r in rows]),
+                          ("query", [r["query"] for r in rows])):
+        dup = [v for v, n in collections.Counter(values).items() if n > 1]
+        if dup:
+            errs.append(f"{label} 重复:{dup}")
+    per_bucket = collections.Counter(r["bucket"] for r in rows)
+    if set(per_bucket) != set(ALL_BUCKETS) or len(set(per_bucket.values())) != 1:
+        errs.append(f"五桶题数不一致:{dict(per_bucket)}")
+
+    cand_hist: collections.Counter = collections.Counter()
+    for r in rows:
+        rid = r["id"]
+        # 4) D 桶/可作答桶的 ground truth 与 should_refuse 自洽
+        if r["bucket"] == "D_oob":
+            if r["expect_section"] or r["expect_points"]:
+                errs.append(f"{rid}:D 桶不该带 ground truth")
+            if not r["should_refuse"]:
+                errs.append(f"{rid}:D 桶 should_refuse 必须为 true")
+            # 6) deny 词不得撞库
+            hit = [w for w in DENY_WORDS if w in r["query"]]
+            corpus_hit = [w for w in hit if w in all_text]
+            if corpus_hit:
+                errs.append(f"{rid}:库外题撞库内内容,deny 词命中语料:{corpus_hit}")
+            continue
+        if r["bucket"] not in GRADED_BUCKETS:
+            errs.append(f"{rid}:未知桶 {r['bucket']}")
+            continue
+        if r["should_refuse"]:
+            errs.append(f"{rid}:可作答桶 should_refuse 必须为 false")
+        if not r["expect_section"] or not r["expect_points"]:
+            errs.append(f"{rid}:缺 expect_section 或 expect_points")
+            continue
+
+        # 2) 章节命中 + 5) 判松检查
+        groups = r.get("expect_sections_all") or [r["expect_section"]]
+        matched, bad = [], False
+        for gi, g in enumerate(groups, 1):
+            g = g if isinstance(g, list) else [g]
+            hit = [p for p in text_by_section if any(w in p for w in g)]
+            if not hit:
+                errs.append(f"{rid}:第 {gi} 组 {g} 命中 0 个小节")
+                bad = True
+            elif len(hit) > LOOSE_LIMIT:
+                warns.append(f"{rid}:第 {gi} 组 {g} 命中 {len(hit)} 个小节,判定偏松")
+            matched += hit
+        if bad:
+            continue
+
+        # 3) 要点逐字(去空白)在目标小节并集里
+        matched = sorted(set(matched))
+        cand_hist[len(groups)] += 1
+        target = _norm("".join(text_by_section[p] for p in matched))
+        for pt in r["expect_points"]:
+            if _norm(pt) not in target:
+                where = "在库里但不在目标小节" if _norm(pt) in all_text else "全库查不到"
+                errs.append(f"{rid}:要点「{pt}」{where}")
+
+    print(f"评估集 {len(rows)} 题 · 每桶 {dict(per_bucket)} · 知识库 {len(text_by_section)} 个小节")
+    print(f"可作答题的「需要几组证据」分布:{dict(sorted(cand_hist.items()))}")
+    for e in errs:
+        print("  ✗", e)
+    for w in warns:
+        print("  !", w)
+    print(f"\n错误 {len(errs)} 条 · 提示 {len(warns)} 条"
+          + (" —— 自检通过" if not errs else " —— 自检不通过"))
+    return 1 if errs else 0
 
 
 if __name__ == "__main__":

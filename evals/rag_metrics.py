@@ -1,105 +1,75 @@
 # evals/rag_metrics.py
-"""评估指标(ch04):全部纯函数,无 IO。命中判定沿用 ch03 惯例:
-chunk 的 category+section_path+questions 拼串包含 signal 即命中。
+"""评估指标(纯函数,无 IO;对齐参考实现 ch04 eval 的口径)。
 
-注:ch03 evals/run_retrieval_eval.py 的拼串字段序是 category+questions+section_path,
-本模块按计划取 category+section_path+questions——子串命中语义下字段序不影响结果。
+- 命中判定:只看 chunk 的 section_path 是否含 expect_section 别名(不掺 questions 文本,
+  避免问法字符串假命中——这是与旧 signals 口径的关键修正)。
+- Recall@k:按「证据组」计——一题要几组证据,前 k 条里有几组(凑齐一组算一组,部分分)。
+- MRR:每组证据各自名次的倒数取平均,漏掉的组记 0(跨文档题两块证据都找齐才得满分;
+  不用「最后一块到位」的名次,那样两证据题上限只有 0.5,和单证据题放同一张图会被误读)。
+- 证据覆盖度:标准要点(去空白)是否作为子串出现在 Top-K 证据文本(question:answer)里,
+  连续比例;要点为空的题返回 None(不参平均)。
+- is_refusal:答案是否带线上同款拒答标记(lstrip 容忍前导空白;字节与 chat_service 同源钉死)。
 """
+from app.services.chat_service import _REFUSAL_MARKER
 
-# 与 app/services/chat_service.py 的 _REFUSAL_MARKER 逐字节同源(U+3010…U+3011),
-# tests/test_rag_metrics.py 有同源钉子,漂移必红。
-_REFUSAL_MARKER = "【无法回答】"
-
-
-def chunk_blob(row) -> str:
-    """知识块拼串:category + section_path(None→空串)+ questions。
-
-    row duck-typed:有 category/section_path/questions 属性即可
-    (knowledge_chunks ORM 行与 SimpleNamespace 都能用)。
-    """
-    return f"{row.category} {row.section_path or ''} {row.questions}"
+__all__ = [
+    "norm", "hit_rank", "groups_of", "ranks_per_group", "recall_at", "rr",
+    "coverage_mech", "is_refusal", "mean",
+]
 
 
-def first_hit_rank(blobs: list[str], signals: list[str]) -> int:
-    """按排名序遍历,首个命中任一 signal(子串)的排名,1-based;全不中 → 0。"""
-    for rank, blob in enumerate(blobs, start=1):
-        if any(sig in blob for sig in signals):
-            return rank
+def norm(s: str) -> str:
+    """去所有空白(兼容「每 2 周」↔「每2周」)。要点与证据文本比对前统一走这里。"""
+    return "".join((s or "").split())
+
+
+def hit_rank(hits: list[dict], aliases: list[str]) -> int:
+    """这一组证据里任意别名命中的最靠前名次(1-based);一条都没召回返回 0。"""
+    for i, h in enumerate(hits):
+        sp = h.get("section_path", "") or ""
+        if any(w in sp for w in aliases):
+            return i + 1
     return 0
 
 
-def mrr(cases: list[tuple[list[str], list[str]]]) -> float:
-    """MRR:cases 每项 (ranked_blobs, signals);单题值 = 1/first_hit_rank(未命中 0),对题均值。
-
-    空 cases → 0.0(防除零)。
-    """
-    if not cases:
-        return 0.0
-    total = 0.0
-    for blobs, signals in cases:
-        rank = first_hit_rank(blobs, signals)
-        total += 1.0 / rank if rank else 0.0
-    return total / len(cases)
+def groups_of(sample: dict) -> list[list[str]]:
+    """统一成「必须都命中」的组列表:跨文档题写在 expect_sections_all(组内是别名、
+    任一命中即可);单证据题就是一个组。"""
+    groups = sample.get("expect_sections_all")
+    if groups:
+        return [g if isinstance(g, list) else [g] for g in groups]
+    return [sample["expect_section"]]
 
 
-def recall_at_k(ranked_blobs: list[str], signals: list[str], k: int = 5) -> float:
-    """Recall@k:top-k 内命中的 signals 数 / signals 总数。
-
-    signal 去重(同一 signal 在多个 blob 命中只计一次,结果不超 1);
-    signals 空 → 0.0(不该发生,防御)。
-    """
-    if not signals:
-        return 0.0
-    top = ranked_blobs[:k]
-    unique = set(signals)
-    hit = sum(1 for sig in unique if any(sig in blob for blob in top))
-    return min(1.0, hit / len(unique))
+def ranks_per_group(hits: list[dict], sample: dict) -> list[int]:
+    return [hit_rank(hits, g) for g in groups_of(sample)]
 
 
-def evidence_coverage(ranked_blobs: list[str], signals: list[str], k: int = 10) -> float:
-    """证据覆盖度(单题):全部 signals 都在 top-k 内命中 → 1.0,缺一 → 0.0。
-
-    signals 空 → 0.0(无证据要求 ≠ 完美覆盖)。
-    """
-    if not signals:
-        return 0.0
-    top = ranked_blobs[:k]
-    return float(all(any(sig in blob for blob in top) for sig in set(signals)))
+def recall_at(ranks: list[int], k: int) -> float:
+    """Recall@k:这题需要的几块证据,有几成在前 k 条里。单证据题就是 0/1;
+    跨文档题按组给部分分,凑齐才是 1.00。"""
+    return mean([1.0 if 0 < r <= k else 0.0 for r in ranks])
 
 
-def bucket_mrr(cases: list[tuple[list[str], list[str]]]) -> float:
-    """mrr 的桶级别名(语义自明,T16 按 桶×策略 调用)。"""
-    return mrr(cases)
+def rr(ranks: list[int]) -> float:
+    """MRR:每块证据各自名次倒数取平均,漏的记 0。"""
+    return mean([(1.0 / r if r else 0.0) for r in ranks])
 
 
-def bucket_recall(cases: list[tuple[list[str], list[str]]], k: int = 5) -> float:
-    """Recall@k 对题均值包装;空 cases → 0.0。"""
-    if not cases:
-        return 0.0
-    return sum(recall_at_k(blobs, signals, k) for blobs, signals in cases) / len(cases)
-
-
-def bucket_evidence_coverage(cases: list[tuple[list[str], list[str]]], k: int = 10) -> float:
-    """证据覆盖度对题均值:全 signals 进 top-k 的题占比;空 cases → 0.0。"""
-    if not cases:
-        return 0.0
-    return sum(evidence_coverage(blobs, signals, k) for blobs, signals in cases) / len(cases)
+def coverage_mech(points: list[str], hits: list[dict]) -> float | None:
+    """机械证据覆盖度:要点(去空白)是否作为子串出现在召回证据里;无要点返回 None。"""
+    if not points:
+        return None
+    ev = norm("\n".join(f"{h.get('question', '')}:{h.get('answer', '')}" for h in hits))
+    return sum(1 for p in points if norm(p) in ev) / len(points)
 
 
 def is_refusal(text: str) -> bool:
-    """拒答判定:lstrip 后以「【无法回答】」开头(容忍模型前导空格);空串 → False。"""
+    """线上同款拒答标记检测(lstrip 容忍前导空白;空串 False)。"""
     return text.lstrip().startswith(_REFUSAL_MARKER)
 
 
-def answer_coverage(answers: list[str]) -> float:
-    """答案覆盖度:非拒答(实质回答)占比;空列表 → 0.0。与 oob_refusal_rate 互补。"""
-    if not answers:
-        return 0.0
-    return sum(1 for a in answers if not is_refusal(a)) / len(answers)
-
-
-def oob_refusal_rate(answers: list[str]) -> float:
-    """库外拒答率:拒答占比;空列表 → 0.0。"""
-    if not answers:
-        return 0.0
-    return sum(1 for a in answers if is_refusal(a)) / len(answers)
+def mean(xs: list) -> float:
+    """对可用样本取均值:None(未评上)先剔除;一个都没有返回 0.0(调用方自行区分)。"""
+    xs = [x for x in xs if x is not None]
+    return sum(xs) / len(xs) if xs else 0.0

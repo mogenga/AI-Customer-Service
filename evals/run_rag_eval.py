@@ -1,19 +1,21 @@
 # evals/run_rag_eval.py
-"""ch04 RAG 全链路评估:检索段(四策略 × 四桶)→ 生成段(覆盖度/上线管线/裁判)→ 产物原子写。
+"""四策略(dense/bm25/hybrid/hybrid_rerank)分桶评估(对齐参考实现 ch04 eval 的口径)。
 
-前置:.env 配 LLM/EMBED key;docker compose up -d;build_knowledge --rebuild 已重建到 ch04 v2
-schema(存量旧 schema 会在 ensure_collection 处 fail-fast 并给出重建指引)。真外呼约 300+ 次
-(40×4 检索 embed/rerank + 40×4 策略生成 + 50 上线管线改写/生成 + 40 裁判),分钟级。跑:
-  make eval-rag
-  # 或 env -u http_proxy -u https_proxy PYTHONIOENCODING=utf-8 uv run python evals/run_rag_eval.py
-退出码:0 全份产物(generation 非空);1 半份(generation=null)。
+三段指标:
+  1) 检索段(确定性):四策略 × 可作答桶的 Recall@5 / MRR——按 expect_section 命中
+     section_path;Recall 按「证据组」给部分分(凑齐才 1.00),MRR 按每组名次倒数取平均、
+     漏的记 0(跨文档题两条证据都算)。检索深度 K=10,召回截断 RECALL_K=5,两者分开。
+  2) 证据覆盖度(确定性):Top-K 证据(question:answer)里盖住了几个标准要点(expect_points
+     去空白子串匹配),连续比例;要点为空的题不参平均。
+  3) 生成段(LLM):四策略各生成答案 → 裁判数「答案覆盖了几个要点」(covered/total);
+     hybrid_rerank 额外判 Faithfulness;D 桶走**真线上工具**(query_faq)看拒答,
+     工具放行的再按线上同款生成指令判自评拒答标记——双闸合并口径。
 
-半份语义(spec §8):生成段任一异常(裁判上游挂等)→ 产物照写、generation=null,补跑整轮即齐;
-检索段单题异常记 0 分 warn 继续(不让一题炸全轮),检索段整体异常 → generation=null 的半份落盘。
-评估不带改写(四策略裸问法,用户拍板「隔离变量+省改写调用」);改写只进上线管线(b 段,照
-query_faq v2 流程:normalized 驱动 dense、normalized+synonyms 驱动 BM25 文本)。证据块复用
-rag_judge_client._evidence_block(带 [n] 编号且 n 随条目走,T15 口径)——生成与裁判看到的
-证据形态同源,编号语义不第二份。
+失败语义(对齐参考):单调用 45s 超时 + 退避重试一次,仍失败记 None(未评上,不记 0 分);
+一条都评不上时该桶记 None(页面显示「未评上」);生成段全部失败(上游不可用)时整段
+generation=null 落半份,不把一片 0.00 当结果。并发 GEN/RETR=5,给上游限流留余量。
+产物:data/rag_eval.json(原子写);页面只读本产物,不重算。
+跑:NO_PROXY='*' no_proxy='*' PYTHONUNBUFFERED=1 uv run python -u evals/run_rag_eval.py
 """
 import asyncio
 import json
@@ -21,81 +23,95 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # 仓库根:import app.*
+sys.path.insert(0, str(Path(__file__).resolve().parent))      # evals/:裸 import 同目录评估件
+                                                              #(脚本直跑时自动在 path,包导入模式
+                                                              # 下须显式补——tests 走后者)
 
-from langchain_core.messages import HumanMessage
-from pymilvus import AsyncMilvusClient
-from sqlalchemy import func, select
+from langchain_core.messages import HumanMessage, SystemMessage  # noqa: E402
+from pymilvus import AsyncMilvusClient  # noqa: E402
 
-from app.core.artifact import write_rag_eval_atomic
-from app.core.config import Settings, get_settings
-from app.core.llm import get_chat_model
-from app.db.engine import create_db_engine, create_session_factory
-from app.db.models import KnowledgeChunkORM
-from app.knowledge.embeddings import embed_query, get_embedder
-from app.knowledge.milvus_store import KnowledgeVectorStore, SchemaMismatchError
-from app.knowledge.query_rewrite import rewrite_query
-from app.knowledge.reranker import get_reranker
-from app.knowledge.retriever import retrieve, retrieve_with_rerank
-from app.knowledge.texts import build_vector_text
-from app.repositories.faith_cases import FaithCasesRepo
-from app.repositories.knowledge_chunks import KnowledgeChunkRepo
-from evals.rag_judge_client import _evidence_block, judge_answer
-from evals.rag_metrics import (
-    answer_coverage,
-    bucket_evidence_coverage,
-    bucket_mrr,
-    bucket_recall,
-    chunk_blob,
-    first_hit_rank,
-    is_refusal,
-    oob_refusal_rate,
+from app.core.artifact import write_rag_eval_atomic  # noqa: E402
+from app.core.config import get_settings  # noqa: E402
+from app.core.llm import get_chat_model  # noqa: E402
+from app.db.engine import create_db_engine, create_session_factory  # noqa: E402
+from app.knowledge.embeddings import embed_query, get_embedder  # noqa: E402
+from app.knowledge.milvus_store import KnowledgeVectorStore, SchemaMismatchError  # noqa: E402
+from app.knowledge.query_rewrite import parse_json_object, rewrite_query  # noqa: E402
+from app.knowledge.reranker import get_reranker  # noqa: E402
+from app.knowledge.retriever import retrieve, retrieve_with_rerank  # noqa: E402
+from app.knowledge.texts import build_vector_text  # noqa: E402
+from app.tools.knowledge import make_query_faq  # noqa: E402
+
+from rag_judge_client import _evidence_block, judge_answer  # noqa: E402
+from rag_metrics import (  # noqa: E402
+    coverage_mech, is_refusal, mean, ranks_per_group, recall_at, rr,
 )
 
-STRATEGIES = ("dense", "bm25", "hybrid", "hybrid_rerank")
-ANSWERABLE_BUCKETS = ("A_policy", "B_model", "C_colloquial", "E_multi")
+STRATEGIES = ["dense", "bm25", "hybrid", "hybrid_rerank"]
+GRADED_BUCKETS = ["A_policy", "B_model", "C_colloquial", "E_multi"]
 OOB_BUCKET = "D_oob"
-EVAL_SET = Path(__file__).resolve().parent / "rag_eval_set.jsonl"
+K = 10                 # 检索深度:喂生成段与证据覆盖度的条数
+RECALL_K = 5           # 召回截断位:一题需要的证据要在前五条里凑齐
+RETR_CONCURRENCY = 5
+GEN_CONCURRENCY = 5
+CALL_TIMEOUT = 45.0    # 单次 LLM/embed 调用超时(防上游挂起拖死整轮)
 
-# 生成指令:与 System Prompt(app/prompts/chat.py 规则 2)同源措辞——「引用 [n] 角标」+
-# 「证据不足输出以【无法回答】开头的说明」。评估绕过 function-calling 直接喂证据,
-# 本指令承担 System Prompt 里「只基于检索证据回答」的约束角色
+EVAL_PATH = Path(__file__).resolve().parents[1] / "evals" / "rag_eval_set.jsonl"
+
 EVAL_ANSWER_INSTRUCTION = (
-    "请基于以上证据回答用户问题,引用证据时在句末标注 [n] 角标;"
-    "证据不足以回答时,输出以【无法回答】开头的说明"
+    "你是电商客服。请只基于下面给出的证据回答用户问题;引用证据时在句末标注 [n] 角标"
+    "(n 为证据列表里的序号);若证据不足以回答,输出以「【无法回答】」开头的说明,不要编造。"
 )
 
-# 检索段单题/生成段单题异常的兜底答案形态:与拒答标记同源(rag_metrics.is_refusal 计拒答)
-_GENERATION_FAILURE_ANSWER = "【无法回答】(本次生成异常)"
+COVERAGE_JUDGE_SYSTEM_PROMPT = (
+    "你是答案覆盖度评审员。给定用户问题、标准答案要点清单、客服答案。"
+    "数一数客服答案里正确覆盖了几个要点:要点信息在答案中有正确体现才算,遗漏、编造或答错都不算。"
+    '只输出 JSON:{"covered_count": 覆盖的要点个数(整数), "reason": "一句话"},不要超过要点总数。'
+)
+
+_retr_sem = asyncio.Semaphore(RETR_CONCURRENCY)
+_gen_sem = asyncio.Semaphore(GEN_CONCURRENCY)
+_errs: list[str] = []
 
 
 def load_cases() -> list[dict]:
-    """50 题评估集(D_oob 10 题只在生成段用);行解析炸即停——集子坏了评估无意义。"""
-    rows = [json.loads(line) for line in
-            EVAL_SET.read_text(encoding="utf-8").splitlines() if line.strip()]
-    if not rows:
-        raise ValueError(f"评估集为空: {EVAL_SET}")
-    return rows
+    return [json.loads(ln) for ln in open(EVAL_PATH, encoding="utf-8")]
 
 
-async def _fetch_rows(session_factory, ids: list[int]) -> list:
-    """按给定序回查 MySQL(缺行滤掉,序=检索排名序);每题独立短 session。"""
-    async with session_factory() as session:
-        return await KnowledgeChunkRepo(session).get_by_ids(ids)
+def _round(v, nd=3):
+    return round(v, nd) if isinstance(v, (int, float)) else v
 
 
-async def _count_chunks(session_factory) -> int:
-    async with session_factory() as session:
-        return int((await session.execute(
-            select(func.count()).select_from(KnowledgeChunkORM))).scalar_one())
+async def _try(factory, label: str):
+    """带超时地跑一个协程;失败退避一次再试,仍失败返回 None 并记账(不拖垮整轮)。
 
-
-def _evidence_items(rows: list, pairs: list[tuple[int, float]]) -> list[dict]:
-    """检索 Top-K → query_faq v2 出参形态:{n, chunk_id, section_path, question, answer, category, score}。
-
-    n=排名 1..k(评估喂证据按排名序,不做工具的首尾放置——放置序是工具出参数组的形态,
-    编号语义由 n 承载,裁判/生成侧 _evidence_block 均按 n 编号,不受影响)。
+    factory 是「造协程的函数」而不是协程本身:协程只能 await 一次,要重试就得重新造一个。
+    偶发 429/超时直接记成 None 的话,分数会被读成「真的零分」——先退一步重试,不行才记未评上。
     """
+    for i in range(2):
+        try:
+            return await asyncio.wait_for(factory(), CALL_TIMEOUT)
+        except Exception as e:  # noqa: BLE001 — 失败是「未评上」,不是崩溃
+            if i == 0:
+                await asyncio.sleep(2.0)
+                continue
+            _errs.append(f"{label}: {type(e).__name__}")
+    return None
+
+
+# ── 依赖与检索 ──
+
+async def _fetch_rows(session_factory, ids: list[int]):
+    from app.repositories.knowledge_chunks import KnowledgeChunkRepo
+    if not ids:
+        return []
+    async with session_factory() as s:
+        return await KnowledgeChunkRepo(s).get_by_ids(ids)  # 保序回查;缺行滤掉
+
+
+def _evidence_items(rows, pairs) -> list[dict]:
+    """query_faq v2 同款出参形态:n=排名 1..k,带 section_path/score(评估证据的编号语义由 n 承载)。"""
     score_by_id = dict(pairs)
     return [{"n": i, "chunk_id": r.id, "section_path": r.section_path,
              "question": r.questions, "answer": r.answer, "category": r.category,
@@ -103,214 +119,313 @@ def _evidence_items(rows: list, pairs: list[tuple[int, float]]) -> list[dict]:
             for i, r in enumerate(rows, start=1)]
 
 
-async def _hybrid_rerank(query_dense: str, query_bm25: str, *, store, reranker,
-                         embedder, session_factory, settings: Settings) -> tuple[list[dict], list[str]]:
-    """hybrid_rerank 检索(query_faq v2 同款词面分工):dense 路喂 dense 词面、BM25 路+重排
-    query 喂 bm25 词面 → hybrid 候选 → 回查组 texts_by_id(build_vector_text,与工具一致)
-    → retrieve_with_rerank。返回 (Top-10 证据 items, 逐条 chunk_blob)——一次回查两用,
-    blobs 是检索段指标事实源,items 是生成段证据(四策略裸问法与上线管线共用本入口)。"""
+async def _hybrid_rerank(query_dense: str, query_bm25: str, *, store, reranker, embedder,
+                         session_factory, settings) -> tuple[list[dict], list[str]]:
+    """hybrid_rerank 检索(query_faq v2 同款词面分工)→ (证据 items, blobs 不再用只保返回形)。
+
+    注:返回二元组是历史回归点——b 段曾把整只元组传进生成侧导致 AttributeError,
+    回归钉在 tests/test_rag_eval_generation.py;调用方必须解包。
+    """
     query_vector = await embed_query(embedder, query_dense, settings.embed_dim)
-    cand_top_k = max(settings.hybrid_candidates, settings.faq_top_k)
+    cand_top_k = max(settings.hybrid_candidates, K)
     cand = await store.hybrid_search_ids(query_bm25, query_vector, cand_top_k, None,
                                          settings.hybrid_candidates)
     cand_rows = await _fetch_rows(session_factory, [cid for cid, _ in cand])
     texts_by_id = {r.id: build_vector_text(r.category, r.questions, r.answer) for r in cand_rows}
     pairs = await retrieve_with_rerank(
         store=store, reranker=reranker, query_text=query_bm25, query_vector=query_vector,
-        top_k=settings.faq_top_k, texts_by_id=texts_by_id, candidates=settings.hybrid_candidates)
+        top_k=K, texts_by_id=texts_by_id, candidates=settings.hybrid_candidates)
     row_by_id = {r.id: r for r in cand_rows}
-    rows = [row_by_id[cid] for cid, _ in pairs if cid in row_by_id]  # 缺行滤掉,保排名序
-    return _evidence_items(rows, pairs), [chunk_blob(r) for r in rows]
+    rows = [row_by_id[cid] for cid, _ in pairs if cid in row_by_id]
+    return _evidence_items(rows, pairs), [f"{r.questions}:{r.answer}" for r in rows]
 
 
-async def run_retrieval_section(cases: list[dict], *, store, reranker, embedder,
-                                session_factory, settings: Settings):
-    """检索段:40 可答题 × 4 策略裸问法(评估不带改写)。
+async def _search(strategy: str, case: dict, *, store, reranker, embedder,
+                  session_factory, settings) -> list[dict] | None:
+    """单题单策略检索(裸问法)→ items;失败记 None(未评上)。"""
+    q = case["query"]
 
-    返回 (retrieval, overall, evidence):
-    - retrieval: {策略: {桶: {mrr, recall5, evidence_coverage}}},指标按 桶×策略 聚合;
-    - overall: {策略: 整体 MRR}(KPI best_mrr 用);
-    - evidence: {策略: {题 id: Top-10 证据 items}}(生成段 a 复用,不重检索)。
-    单题异常记 0 分(warn 继续):往桶里塞 ([], signals)——三指标对空 blobs 全 0,分母不缩,
-    「这题废了」如实进均值;检索器/store 异常不吞(整体异常由 main 兜成半份)。
-    """
-    bucket_cases = {s: {b: [] for b in ANSWERABLE_BUCKETS} for s in STRATEGIES}
-    all_cases = {s: [] for s in STRATEGIES}
-    evidence: dict[str, dict[str, list[dict]]] = {s: {} for s in STRATEGIES}
-    for i, case in enumerate(cases, start=1):
-        ranks = {}
-        for strategy in STRATEGIES:
-            try:
-                if strategy == "hybrid_rerank":
-                    items, blobs = await _hybrid_rerank(case["query"], case["query"],
-                                                        store=store, reranker=reranker,
-                                                        embedder=embedder,
-                                                        session_factory=session_factory,
-                                                        settings=settings)
-                else:
-                    query_vector = await embed_query(embedder, case["query"], settings.embed_dim)
-                    pairs = await retrieve(store=store, query_text=case["query"],
-                                           query_vector=query_vector, strategy=strategy,
-                                           top_k=settings.faq_top_k,
-                                           candidates=settings.hybrid_candidates)
-                    rows = await _fetch_rows(session_factory, [cid for cid, _ in pairs])
-                    blobs = [chunk_blob(r) for r in rows]
-                    items = _evidence_items(rows, pairs)
-            except Exception as exc:  # noqa: BLE001 — 单题记 0 分继续(计划钉死,不让一题炸全轮)
-                print(f"[warn] {case['id']} {strategy} 检索失败记 0 分: "
-                      f"{type(exc).__name__}: {exc}")
-                blobs, items = [], []
-            bucket_cases[strategy][case["bucket"]].append((blobs, case["signals"]))
-            all_cases[strategy].append((blobs, case["signals"]))
-            evidence[strategy][case["id"]] = items
-            ranks[strategy] = first_hit_rank(blobs, case["signals"])
-        print(f"[retrieve] {i}/{len(cases)} {case['id']} "
-              + " ".join(f"{s}=hit@{ranks[s]}" if ranks[s] else f"{s}=miss"
-                         for s in STRATEGIES))
-    retrieval = {s: {b: {"mrr": round(bucket_mrr(bucket_cases[s][b]), 4),
-                         "recall5": round(bucket_recall(bucket_cases[s][b], k=5), 4),
-                         "evidence_coverage": round(
-                             bucket_evidence_coverage(bucket_cases[s][b], k=10), 4)}
-                     for b in ANSWERABLE_BUCKETS}
-                 for s in STRATEGIES}
-    overall = {s: round(bucket_mrr(all_cases[s]), 4) for s in STRATEGIES}
-    return retrieval, overall, evidence
+    async def run():
+        if strategy == "hybrid_rerank":
+            items, _blobs = await _hybrid_rerank(q, q, store=store, reranker=reranker,
+                                                 embedder=embedder,
+                                                 session_factory=session_factory,
+                                                 settings=settings)
+            return items
+        query_vector = await embed_query(embedder, q, settings.embed_dim)
+        pairs = await retrieve(store=store, query_text=q, query_vector=query_vector,
+                               strategy=strategy, top_k=K, candidates=settings.hybrid_candidates)
+        rows = await _fetch_rows(session_factory, [cid for cid, _ in pairs])
+        return _evidence_items(rows, pairs)
+
+    async with _retr_sem:
+        return await _try(run, f"retrieve:{strategy}:{case['id']}")
 
 
-async def _generate_answer(llm, query: str, evidences: list[dict]) -> str:
-    """证据块 + 指令 + 用户问题 → 一次生成(温度 0;证据块复用裁判侧 _evidence_block,
-    生成与裁判看到的 [n] 编号形态同源)。"""
-    human = (f"【证据列表】\n{_evidence_block(evidences)}\n\n【指令】{EVAL_ANSWER_INSTRUCTION}"
-             f"\n\n【用户问题】\n{query}")
-    msg = await llm.ainvoke([HumanMessage(content=human)])
+# ── 段1+2:检索 Recall/MRR + 证据覆盖度(确定性) ──
+
+async def _deterministic(cases, *, store, reranker, embedder, session_factory, settings):
+    graded = [c for c in cases if c["bucket"] in GRADED_BUCKETS]
+    retrieval: dict = {s: {} for s in STRATEGIES}
+    evidence_coverage: dict = {s: {} for s in STRATEGIES}
+    hits_by: dict[str, dict[str, list[dict]]] = {s: {} for s in STRATEGIES}
+    print(f"=== 段1 检索:四策略 × 分桶 Recall@{RECALL_K} / MRR(检索深度 K={K})===", flush=True)
+    print(f"{'strategy':16s}" + "".join(f"{b.split('_')[0]:>16s}" for b in GRADED_BUCKETS) + f"{'OVERALL':>16s}", flush=True)
+    for strat in STRATEGIES:
+        hits_list = await asyncio.gather(
+            *(_search(strat, c, store=store, reranker=reranker, embedder=embedder,
+                      session_factory=session_factory, settings=settings) for c in graded))
+        hits_by[strat] = {c["id"]: h for c, h in zip(graded, hits_list) if h is not None}
+        row = f"{strat:16s}"
+        all_rec, all_rr = [], []
+        for b in GRADED_BUCKETS:
+            recs, rrs, covs = [], [], []
+            for c in graded:
+                if c["bucket"] != b:
+                    continue
+                hits = hits_by[strat].get(c["id"])
+                if hits is None:
+                    continue  # 未评上,不参平均
+                ranks = ranks_per_group(hits, c)
+                recs.append(recall_at(ranks, RECALL_K))
+                rrs.append(rr(ranks))
+            retrieval[strat][b] = {"recall": _round(mean(recs)), "mrr": _round(mean(rrs))}
+            row += f"  R{mean(recs):.2f}/M{mean(rrs):.2f}".rjust(16)
+            all_rec += recs
+            all_rr += rrs
+        retrieval[strat]["overall"] = {"recall": _round(mean(all_rec)), "mrr": _round(mean(all_rr))}
+        row += f"  R{mean(all_rec):.2f}/M{mean(all_rr):.2f}".rjust(16)
+        print(row, flush=True)
+        # 段2:证据覆盖度(机械匹配)
+        for b in GRADED_BUCKETS:
+            covs = []
+            for c in graded:
+                if c["bucket"] != b:
+                    continue
+                hits = hits_by[strat].get(c["id"])
+                if hits is None:
+                    continue
+                cov = coverage_mech(c["expect_points"], hits)
+                if cov is not None:
+                    covs.append(cov)
+            evidence_coverage[strat][b] = _round(mean(covs)) if covs else None
+        all_cov = [evidence_coverage[strat][b] for b in GRADED_BUCKETS
+                   if evidence_coverage[strat][b] is not None]
+        evidence_coverage[strat]["overall"] = _round(mean(all_cov)) if all_cov else None
+
+    print(f"\n=== 段2 证据覆盖度(Top-{K} 证据盖住标准要点的比例,机械匹配·确定性)===", flush=True)
+    print(f"{'strategy':16s}" + "".join(f"{b.split('_')[0]:>12s}" for b in GRADED_BUCKETS) + f"{'OVERALL':>12s}", flush=True)
+    for strat in STRATEGIES:
+        cells = "".join(("     未评上" if evidence_coverage[strat][b] is None
+                         else f"{evidence_coverage[strat][b]:>12.2f}") for b in GRADED_BUCKETS)
+        ov = evidence_coverage[strat]["overall"]
+        print(f"{strat:16s}" + cells + ("     未评上" if ov is None else f"{ov:>12.2f}"), flush=True)
+    return retrieval, evidence_coverage, hits_by
+
+
+# ── 段3:生成(覆盖度裁判 / 忠实度 / D 桶真工具拒答) ──
+
+async def _generate_answer(llm, query: str, hits: list[dict]) -> str:
+    msg = await llm.ainvoke([SystemMessage(content=EVAL_ANSWER_INSTRUCTION),
+                             HumanMessage(content=f"证据:\n{_evidence_block(hits)}\n\n用户问题:{query}")])
     return msg.text
 
 
-async def run_generation_section(cases: list[dict], answerable: list[dict], oob_cases: list[dict],
-                                 *, rewriter, judge, judge_model_name: str, evidence,
-                                 store, reranker, embedder, session_factory,
-                                 settings: Settings) -> tuple[dict, float]:
-    """生成段:a 四策略答案覆盖度 → b 上线管线 50 题 → c 忠实度裁判+台账 → d 库外拒答率。
+async def _coverage_one(llm, case: dict, answer: str) -> float:
+    """裁判数要点覆盖率:covered_count/要点总数(越界夹紧);解析失败抛给 _try 记未评上。"""
+    points = case["expect_points"]
+    msg = await llm.ainvoke([
+        SystemMessage(content=COVERAGE_JUDGE_SYSTEM_PROMPT),
+        HumanMessage(content=f"用户问题:{case['query']}\n\n标准答案要点(共 {len(points)} 个):\n"
+                             + "\n".join(f"{i}. {p}" for i, p in enumerate(points, 1))
+                             + f"\n\n客服答案:\n{answer}")])
+    data = parse_json_object(msg.text)
+    count = int(data.get("covered_count") or 0)
+    return max(0, min(count, len(points))) / len(points)
 
-    返回 (generation, online_coverage)——online_coverage 是上线管线 40 可答题覆盖度
-    (KPI answer_coverage;与四策略覆盖度分开,不混进产物 generation)。
-    单题生成异常 → 记拒答形态答案 warn 继续(计拒答,不炸);judge_answer 异常原样上抛
-    (T15 契约:绝不吞错伪装判定)→ main 兜成 generation=null 半份。
+
+async def _gen_one(strat: str, case: dict, hits: list[dict], *, llm, judge) -> dict:
+    """一题一策略:生成答案 → 覆盖度裁判;(hybrid_rerank)忠实度裁判 + 编造个案明细。"""
+    async with _gen_sem:
+        answer = await _try(lambda: _generate_answer(llm, case["query"], hits),
+                            f"gen:{strat}:{case['id']}")
+        if answer is None:
+            return {"strat": strat, "bucket": case["bucket"], "coverage": None,
+                    "faithful": None, "faith_detail": None}
+        coverage = await _try(lambda: _coverage_one(llm, case, answer),
+                              f"cov:{strat}:{case['id']}")
+        faithful = None
+        faith_detail = None
+        if strat == "hybrid_rerank":
+            verdict = await _try(lambda: judge_answer(judge, case["query"], hits, answer),
+                                 f"faith:{case['id']}")
+            if verdict is not None:
+                faithful = verdict.get("verdict") == "faithful"
+                if not faithful:  # 编造个案:留问题/答案/裁判理由/证据全集快照(n 与答案角标同源)
+                    faith_detail = {
+                        "eval_id": case["id"], "bucket": case["bucket"], "query": case["query"],
+                        "answer": answer, "reason": verdict.get("reason", ""),
+                        "citations": [{"n": h["n"], "chunk_id": h["chunk_id"],
+                                       "section_path": h["section_path"],
+                                       "question": h["question"], "answer": h["answer"]}
+                                      for h in hits],
+                    }
+        return {"strat": strat, "bucket": case["bucket"], "coverage": coverage,
+                "faithful": faithful, "faith_detail": faith_detail}
+
+
+async def _refusal_one(case: dict, *, tool, llm) -> dict | None:
+    """D 桶一题,走线上双闸:真工具(检索闸)放行后,再按线上同款指令生成看自评拒答标记。
+
+    工具调用失败(真上游挂了)返回 None 记未评上;不拒的留「被当成答案的证据」供报告追责。
     """
-    # ── a. 四策略答案覆盖度:40 可答题 × 4 策略,直接喂该策略检索 Top-10 证据 ──
-    coverage_by_strategy = {}
-    for strategy in STRATEGIES:
-        answers = []
-        for case in answerable:
-            try:
-                answers.append(await _generate_answer(rewriter, case["query"],
-                                                      evidence[strategy][case["id"]]))
-            except Exception as exc:  # noqa: BLE001 — 单题生成失败计拒答(计划钉死)
-                print(f"[warn] {case['id']} {strategy} 生成失败计拒答: "
-                      f"{type(exc).__name__}: {exc}")
-                answers.append(_GENERATION_FAILURE_ANSWER)
-        coverage_by_strategy[strategy] = round(answer_coverage(answers), 4)
-        print(f"[coverage] {strategy}: {coverage_by_strategy[strategy]}")
-
-    # ── b. 上线管线 50 题全跑:rewrite_query → hybrid_rerank → 同 a 的生成 ──
-    online_evidence: dict[str, list[dict]] = {}
-    online_answers: dict[str, str] = {}
-    for i, case in enumerate(cases, start=1):
-        try:
-            rewrite = await rewrite_query(rewriter, case["query"])  # 失败降级 (原话, []) 不挡检索
-            # _hybrid_rerank 返回 (items, blobs):b 段只要证据 items——T16 真跑抓过没解包
-            # 把整只元组传进生成侧的 AttributeError,回归钉在 tests/test_rag_eval_generation.py
-            items, _blobs = await _hybrid_rerank(
-                rewrite.normalized, " ".join([rewrite.normalized, *rewrite.synonyms]),
-                store=store, reranker=reranker, embedder=embedder,
-                session_factory=session_factory, settings=settings)
-        except Exception as exc:  # noqa: BLE001 — 检索异常按零召回兜,不炸整轮
-            print(f"[warn] {case['id']} 上线管线检索失败: {type(exc).__name__}: {exc}")
-            items = []
+    async with _gen_sem:
+        raw = await _try(lambda: tool.ainvoke({"keyword": case["query"]}),
+                         f"refuse:{case['id']}")
+        if raw is None:
+            return None
+        data = json.loads(raw) if isinstance(raw, str) else raw
+        items = data.get("results") or []
         if not items:
-            ans = "【无法回答】未检索到相关知识"  # 镜像检索闸零召回路径,不空外呼
-        elif (top1 := max((it.get("score", 0.0) for it in items), default=0.0)) < settings.rerank_refusal_threshold:
-            # 镜像生产低分检索闸(T20 裁决①):top1 低于阈值不生成,与生产同口径计拒答。
-            # 旧口径(仅自评闸)下 oob_refusal_rate=0.8 是下界;本口径是生产真实行为。
-            ans = f"【无法回答】检索证据不足(重排 top1 {top1:.3f} 低于阈值 {settings.rerank_refusal_threshold})"
-        else:
-            try:
-                ans = await _generate_answer(rewriter, case["query"], items)
-            except Exception as exc:  # noqa: BLE001
-                print(f"[warn] {case['id']} 上线管线生成失败计拒答: "
-                      f"{type(exc).__name__}: {exc}")
-                ans = _GENERATION_FAILURE_ANSWER
-        online_evidence[case["id"]] = items
-        online_answers[case["id"]] = ans
-        print(f"[online] {i}/{len(cases)} {case['id']} "
-              f"{'拒答' if is_refusal(ans) else '回答'} 证据 {len(items)} 条")
-
-    # ── c. 忠实度:只判上线管线(40 可答题),verdict 按 4 桶聚合;hallucination 落台账 ──
-    faithfulness = {b: {"faithful": 0, "total": 0} for b in ANSWERABLE_BUCKETS}
-    faith_cases: list[dict] = []
-    for case in answerable:
-        verdict = await judge_answer(judge, case["query"], online_evidence[case["id"]],
-                                     online_answers[case["id"]])
-        bucket = faithfulness[case["bucket"]]
-        bucket["total"] += 1
-        if verdict["verdict"] == "faithful":
-            bucket["faithful"] += 1
-            continue
-        print(f"[judge] {case['id']} hallucination: {verdict['reason']}")
-        record = {"eval_id": case["id"], "bucket": case["bucket"], "query": case["query"],
-                  "answer": online_answers[case["id"]], "reason": verdict["reason"],
-                  "citations": online_evidence[case["id"]], "judge_model": judge_model_name}
-        faith_cases.append(record)
-        # 每次落台账独立短 session(repo 自带 commit);返回 (id, recurred) 本轮不用
-        async with session_factory() as session:
-            await FaithCasesRepo(session).upsert_case(
-                eval_id=record["eval_id"], bucket=record["bucket"], query=record["query"],
-                strategy="hybrid_rerank", answer=record["answer"], reason=record["reason"],
-                citations=record["citations"], judge_model=record["judge_model"])
-
-    # ── d. 库外拒答率:D_oob 10 题的上线管线答案 is_refusal 占比 ──
-    oob_rate = round(oob_refusal_rate([online_answers[c["id"]] for c in oob_cases]), 4)
-    n_refusal = sum(1 for c in oob_cases if is_refusal(online_answers[c["id"]]))
-    print(f"[oob] D_oob 拒答 {n_refusal}/{len(oob_cases)} = {oob_rate}")
-    print(f"[faith] faithful "
-          f"{sum(b['faithful'] for b in faithfulness.values())}"
-          f"/{sum(b['total'] for b in faithfulness.values())}; "
-          + " ".join(f"{b}={faithfulness[b]['faithful']}/{faithfulness[b]['total']}"
-                     for b in ANSWERABLE_BUCKETS))
-    return {"answer_coverage": coverage_by_strategy,
-            "faithfulness": faithfulness,
-            "oob_refusal_rate": oob_rate,
-            "faithfulness_cases": faith_cases}, round(
-        answer_coverage([online_answers[c["id"]] for c in answerable]), 4)
+            return {"refused": True, "detail": None}      # 检索闸拒了
+        answer = await _try(lambda: _generate_answer(llm, case["query"], items),
+                            f"refuse-gen:{case['id']}")
+        if answer is None:
+            return None
+        if is_refusal(answer):
+            return {"refused": True, "detail": None}      # 自评闸拒了
+        top = items[0]
+        return {"refused": False, "detail": {
+            "id": case["id"], "query": case["query"],
+            "section_path": top.get("section_path", ""),
+            "evidence": f"{top.get('question', '')}:{top.get('answer', '')}"[:220]}}
 
 
-def _print_summary(retrieval: dict, overall: dict, kpis: dict, generation: dict | None) -> None:
-    """终端分桶摘要表(策略×桶 MRR 小表 + KPI 行);完整三指标在产物里。"""
-    print("\n==== 检索段 MRR(四策略 × 四桶;recall5/证据覆盖度见 data/rag_eval.json)====")
-    print(f"{'strategy':<16}{'A_policy':>10}{'B_model':>10}{'C_colloquial':>14}"
-          f"{'E_multi':>10}{'overall':>10}")
-    for s in STRATEGIES:
-        cells = "".join(f"{retrieval[s][b]['mrr']:>10.4f}" if b in retrieval[s] else f"{'-':>10}"
-                        for b in ANSWERABLE_BUCKETS)
-        print(f"{s:<16}{cells}{overall[s]:>10.4f}")
-    print("==== KPI ====")
-    tail = (f"answer_coverage={kpis['answer_coverage']} "
-            f"oob_refusal_rate={kpis['oob_refusal_rate']}"
-            if generation is not None else
-            "answer_coverage=null oob_refusal_rate=null(生成段本次未完成)")
-    gain = kpis["colloquial_mrr_gain"]
-    print(f"best_mrr={kpis['best_mrr']} ({kpis['best_mrr_strategy']}) | "
-          f"colloquial_mrr_gain={gain:+.4f} | {tail}")
+async def _ledger(cases: list[dict], *, session_factory) -> None:
+    """编造个案写台账(跨轮累计);写库失败不影响本轮报告(台账是附加管理视图)。"""
+    if not cases:
+        print("\n-- 编造个案台账:本轮 0 例,无需写入 --", flush=True)
+        return
+    try:
+        from app.repositories.faith_cases import FaithCasesRepo
+        reopened = 0
+        for c in cases:
+            async with session_factory() as s:
+                _, was_resolved = await FaithCasesRepo(s).upsert_case(
+                    eval_id=c["eval_id"], bucket=c["bucket"], query=c["query"],
+                    strategy="hybrid_rerank", answer=c["answer"], reason=c["reason"],
+                    citations=c.get("citations"), judge_model=None)
+            reopened += int(was_resolved)
+        print(f"\n-- 编造个案台账:本轮 {len(cases)} 例已写入"
+              + (f";其中 {reopened} 条是处置过又复发" if reopened else "") + " --", flush=True)
+    except Exception as e:  # noqa: BLE001 — 台账失败不拖没报告
+        print(f"\n-- 编造个案台账写入失败({type(e).__name__}: {e}),报告不受影响 --", flush=True)
+
+
+async def _generation(cases, hits_by, *, store, reranker, embedder, session_factory,
+                      settings, llm, judge, tool):
+    graded = [c for c in cases if c["bucket"] in GRADED_BUCKETS]
+    absent = [c for c in cases if c["bucket"] == OOB_BUCKET]
+    print(f"\n=== 段3 生成:四策略答案覆盖度(裁判判要点)+ Faithfulness + D 桶双闸拒答 ===", flush=True)
+
+    tasks = [_gen_one(strat, c, hits_by[strat][c["id"]], llm=llm, judge=judge)
+             for strat in STRATEGIES for c in graded if c["id"] in hits_by[strat]]
+    tasks += [_refusal_one(c, tool=tool, llm=llm) for c in absent]
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    n_gen = len(tasks) - len(absent)
+    gen_results = [r for r in results[:n_gen] if isinstance(r, dict)]
+    raw_ref = results[n_gen:]
+    refusals = [r for r in raw_ref if isinstance(r, dict) and "refused" in r]
+    refusal_skipped = [c["id"] for c, r in zip(absent, raw_ref)
+                       if not (isinstance(r, dict) and "refused" in r)]
+
+    # 上游整段挂掉时一条都判不出来:按「生成段未完成」处理,不能把一片 0.00 落进产物
+    any_scored = any(r["coverage"] is not None or r["faithful"] is not None for r in gen_results)
+    if not refusals and not any_scored:
+        raise RuntimeError(f"生成段 {len(_errs)} 次调用全部失败(上游不可用),不落零分")
+
+    # 四策略 × 分桶 答案覆盖度
+    answer_coverage: dict = {}
+    print("\n-- 答案覆盖度(裁判数:生成答案盖住标准要点的比例)--", flush=True)
+    print(f"{'strategy':16s}" + "".join(f"{b.split('_')[0]:>12s}" for b in GRADED_BUCKETS) + f"{'OVERALL':>12s}", flush=True)
+    for strat in STRATEGIES:
+        by = {}
+        allc = []
+        for b in GRADED_BUCKETS:
+            cs = [r["coverage"] for r in gen_results
+                  if r["strat"] == strat and r["bucket"] == b and r["coverage"] is not None]
+            by[b] = _round(mean(cs)) if cs else None
+            allc += cs
+        by["overall"] = _round(mean(allc)) if allc else None
+        answer_coverage[strat] = by
+        cells = "".join(("     未评上" if by[b] is None else f"{by[b]:>12.2f}") for b in GRADED_BUCKETS)
+        ov = "     未评上" if by["overall"] is None else f"{by['overall']:>12.2f}"
+        print(f"{strat:16s}" + cells + ov, flush=True)
+
+    # Faithfulness(hybrid_rerank)
+    faithfulness = {}
+    print("\n-- Faithfulness(hybrid_rerank,答案不编造)--", flush=True)
+    for b in GRADED_BUCKETS:
+        fs = [r["faithful"] for r in gen_results
+              if r["strat"] == "hybrid_rerank" and r["bucket"] == b and r["faithful"] is not None]
+        faithfulness[b] = {"v": _round(mean(fs)) if fs else None, "answered": len(fs)}
+        shown = "未评上" if not fs else f"{faithfulness[b]['v']:.3f}"
+        print(f"{b:14s} faithfulness={shown}(评 {len(fs)} 题)", flush=True)
+
+    faith_cases = [r["faith_detail"] for r in gen_results if r.get("faith_detail")]
+    faith_cases.sort(key=lambda c: c["eval_id"])
+    print(f"\n-- 被判不忠实(编造)个案:{len(faith_cases)} 例"
+          + (f" → {', '.join(c['eval_id'] for c in faith_cases)}" if faith_cases else "") + " --", flush=True)
+
+    # D 桶拒答率(线上双闸)
+    correct = sum(1 for r in refusals if r["refused"])
+    rate = _round(correct / len(refusals)) if refusals else None
+    shown_rate = "未评上" if rate is None else f"{rate:.3f}"
+    print(f"\n-- D 桶拒答率(线上双闸)= {shown_rate}({correct}/{len(refusals)} 正确拒答;"
+          f"评 {len(refusals)}/{len(absent)} 题)--", flush=True)
+    miss_cases = sorted((r["detail"] for r in refusals if r["detail"]), key=lambda c: c["id"])
+    for c in miss_cases:
+        print(f"   该拒没拒:{c['id']} 「{c['query']}」← 被当成答案的证据:{c['section_path']}", flush=True)
+    if not miss_cases:
+        print("   该拒没拒:0 例", flush=True)
+    if refusal_skipped:
+        print(f"   未评上(调用失败/超时):{', '.join(refusal_skipped)}", flush=True)
+
+    await _ledger(faith_cases, session_factory=session_factory)
+
+    return {"answer_coverage": answer_coverage, "faithfulness": faithfulness,
+            "faithfulness_cases": faith_cases,
+            "refusal": {"rate": rate, "total": len(refusals), "correct": correct,
+                        "cases": miss_cases, "skipped_ids": refusal_skipped},
+            "skipped": len(_errs)}
+
+
+# ── 产物与主流程 ──
+
+def _build_kpis(retrieval: dict, generation: dict | None) -> dict:
+    overall = {s: retrieval[s]["overall"]["mrr"] for s in STRATEGIES}
+    best = max(overall, key=lambda s: overall[s])
+    gen = generation or {}
+    return {
+        "best_mrr": retrieval[best]["overall"]["mrr"],
+        "best_mrr_strategy": best,
+        "colloquial_mrr_gain": _round(retrieval["hybrid_rerank"]["C_colloquial"]["mrr"]
+                                      - retrieval["dense"]["C_colloquial"]["mrr"]),
+        "answer_coverage": (gen.get("answer_coverage", {}).get("hybrid_rerank", {}).get("overall")
+                            if generation else None),
+        "oob_refusal_rate": gen.get("refusal", {}).get("rate") if generation else None,
+    }
+
+
+async def _count_chunks(session_factory) -> int:
+    from app.repositories.knowledge_chunks import KnowledgeChunkRepo
+    async with session_factory() as s:
+        return len(await KnowledgeChunkRepo(s).list_all())
 
 
 async def main(session_factory=None) -> int:
-    """CLI(make eval-rag)与 /api/jobs 的 eval-rag 作业同一入口;返回 0 全份 / 1 半份。
-
-    session_factory 注入(作业路径:复用 app 引擎,不 dispose 注入件)或缺省自建(CLI 路径:
-    finally dispose)。其余依赖现场构造:embedder/reranker 走唯一构造处(进程级缓存),
-    store 现建并先 ensure_collection(旧 schema fail-fast 带重建指引),双 LLM temperature=0
-    (rewriter 改写+生成;judge 裁判,judge_model 配了就用它,空取 llm_model)。
-    """
+    """CLI(make eval-rag)与 /api/jobs 的 eval-rag 作业同一入口;返回 0 全份 / 1 半份。"""
     settings = get_settings()
     engine = None
     if session_factory is None:
@@ -320,76 +435,69 @@ async def main(session_factory=None) -> int:
     reranker = get_reranker(settings)
     store = KnowledgeVectorStore(AsyncMilvusClient(settings.milvus_uri),
                                  settings.milvus_collection, settings.embed_dim)
-    rewriter = get_chat_model(settings, temperature=0)
+    llm = get_chat_model(settings, temperature=0)
     judge_model_name = settings.judge_model or settings.llm_model
     judge = get_chat_model(settings, temperature=0, model=judge_model_name)
-
     cases = load_cases()
-    answerable = [c for c in cases if c["bucket"] in ANSWERABLE_BUCKETS]
-    oob_cases = [c for c in cases if c["bucket"] == OOB_BUCKET]
-    print(f"[eval] 评估集 {len(cases)} 题(可答 {len(answerable)} + 库外 {len(oob_cases)}),"
-          f"embed={settings.embed_model} rerank={settings.rerank_model} judge={judge_model_name}")
+    print(f"[eval] 评估集 {len(cases)} 题;embed={settings.embed_model} rerank={settings.rerank_model} "
+          f"llm={settings.llm_model} judge={judge_model_name};"
+          f"检索并发 {RETR_CONCURRENCY} · 生成并发 {GEN_CONCURRENCY} · 单调用超时 {CALL_TIMEOUT:.0f}s",
+          flush=True)
+    generation = None
     try:
-        try:  # T5 部署注记:存量 ch03 旧 schema 会 fail-fast,给重建指引再原样抛
+        try:
             await store.ensure_collection()
         except SchemaMismatchError:
-            print(f"[fatal] 集合 {settings.milvus_collection} 是 ch03 旧 schema,"
-                  "先跑: uv run python -m app.jobs.build_knowledge --rebuild")
+            print(f"[fatal] 集合 {settings.milvus_collection} 是旧 schema,"
+                  "先跑: uv run python -m app.jobs.build_knowledge --rebuild", flush=True)
             raise
         chunk_count = await _count_chunks(session_factory)
 
-        # ── 检索段:单题异常记 0 分;整体异常 → 半份(generation=null)落盘 ──
-        retrieval = {s: {} for s in STRATEGIES}
-        overall = {s: 0.0 for s in STRATEGIES}
-        evidence: dict[str, dict[str, list[dict]]] = {s: {} for s in STRATEGIES}
-        retrieval_ok = True
-        try:
-            retrieval, overall, evidence = await run_retrieval_section(
-                answerable, store=store, reranker=reranker, embedder=embedder,
-                session_factory=session_factory, settings=settings)
-        except Exception as exc:  # noqa: BLE001 — 半份语义:检索段整体异常产物仍写
-            retrieval_ok = False
-            print(f"[warn] 检索段整体异常,generation=null 落半份: {type(exc).__name__}: {exc}")
+        retrieval, evidence_coverage, hits_by = await _deterministic(
+            cases, store=store, reranker=reranker, embedder=embedder,
+            session_factory=session_factory, settings=settings)
 
-        # ── 生成段:任一异常 → generation=null;检索段整体挂了直接跳过(证据全无,跑了也是垃圾) ──
-        generation = None
-        online_coverage = None
-        if retrieval_ok:
-            try:
-                generation, online_coverage = await run_generation_section(
-                    cases, answerable, oob_cases, rewriter=rewriter, judge=judge,
-                    judge_model_name=judge_model_name, evidence=evidence, store=store,
-                    reranker=reranker, embedder=embedder, session_factory=session_factory,
-                    settings=settings)
-            except Exception as exc:  # noqa: BLE001 — 半份语义(T15:裁判异常原样上抛由本层兜)
-                generation, online_coverage = None, None
-                print(f"[warn] 生成段整体异常,generation=null 落半份: "
-                      f"{type(exc).__name__}: {exc}")
-        best_strategy = max(STRATEGIES, key=lambda s: overall[s])  # 并列取 STRATEGIES 序靠前
-        colloquial = (retrieval["hybrid_rerank"].get("C_colloquial", {}).get("mrr", 0.0)
-                      - retrieval["dense"].get("C_colloquial", {}).get("mrr", 0.0))
-        artifact = {
-            "meta": {"eval_set_count": len(cases), "chunk_count": chunk_count,
-                     "embed_model": settings.embed_model, "rerank_model": settings.rerank_model,
-                     "judge_model": judge_model_name,
-                     "finished_at": datetime.now().isoformat(timespec="seconds")},
-            "retrieval": retrieval,
-            "generation": generation,
-            "kpis": {"best_mrr": overall[best_strategy],
-                     "best_mrr_strategy": best_strategy,
-                     "colloquial_mrr_gain": round(colloquial, 4),
-                     # 生成段挂了 → 生成侧 KPI 置 null(API 只读不重算,页面显示「本次未完成」)
-                     "answer_coverage": online_coverage,
-                     "oob_refusal_rate": generation["oob_refusal_rate"] if generation else None},
+        try:
+            tool = make_query_faq(session_factory, settings, embedder=embedder, store=store,
+                                  reranker=reranker, rewriter=llm, low_conf_sink=None)
+            generation = await _generation(cases, hits_by, store=store, reranker=reranker,
+                                           embedder=embedder, session_factory=session_factory,
+                                           settings=settings, llm=llm, judge=judge, tool=tool)
+        except Exception as e:  # noqa: BLE001 — 生成段任一异常 → 半份,检索段照常
+            print(f"[warn] 生成段整体异常,generation=null 落半份: {type(e).__name__}: {e}", flush=True)
+
+        meta = {
+            "n_samples": len(cases), "kb_chunks": chunk_count,
+            "embed_model": settings.embed_model, "rerank_model": settings.rerank_model,
+            "llm_model": settings.llm_model, "judge_model": judge_model_name,
+            "recall_k": RECALL_K, "retrieve_k": K, "concurrency": GEN_CONCURRENCY,
+            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
         }
-        write_rag_eval_atomic(artifact)
-        print(f"[done] 产物已写 data/rag_eval.json(chunk_count={chunk_count},"
-              f"{'全份' if generation is not None else '半份 generation=null'})")
-        _print_summary(retrieval, overall, artifact["kpis"], generation)
+        write_rag_eval_atomic({"meta": meta, "retrieval": retrieval,
+                               "evidence_coverage": evidence_coverage,
+                               "generation": generation,
+                               "kpis": _build_kpis(retrieval, generation)})
+        half = "半份 generation=null" if generation is None else ""
+        print(f"[done] 产物已写 data/rag_eval.json(chunk_count={chunk_count},{half})", flush=True)
+
+        print(f"\n==== 检索段 MRR(四策略 × 四桶;recall/证据覆盖度见产物)====", flush=True)
+        print(f"{'strategy':16s}" + "".join(f"{b.split('_')[0]:>12s}" for b in GRADED_BUCKETS) + f"{'overall':>12s}", flush=True)
+        for s in STRATEGIES:
+            cells = "".join(f"{retrieval[s][b]['mrr']:>12.4f}" for b in GRADED_BUCKETS)
+            print(f"{s:16s}{cells}{retrieval[s]['overall']['mrr']:>12.4f}", flush=True)
+        k = _build_kpis(retrieval, generation)
+        print("==== KPI ====", flush=True)
+        tail = (f"answer_coverage={k['answer_coverage']} oob_refusal_rate={k['oob_refusal_rate']}"
+                if generation is not None
+                else "answer_coverage=null oob_refusal_rate=null(生成段本次未完成)")
+        print(f"best_mrr={k['best_mrr']} ({k['best_mrr_strategy']}) | "
+              f"colloquial_mrr_gain={k['colloquial_mrr_gain']:+.4f} | {tail}", flush=True)
+        if _errs:
+            print(f"\n注:全轮有 {len(_errs)} 次调用超时/失败被记「未评上」(上游不稳),已按可用样本计。", flush=True)
         return 0 if generation is not None else 1
     finally:
-        await store.client.close()   # store 恒自建:作业路径也须收,否则长驻 uvicorn 每跑一轮漏一条 gRPC 连接
-        if engine is not None:  # 仅 CLI 自建引擎才收;作业路径的注入件归 app 管
+        await store.client.close()   # store 恒自建:作业路径也须收,否则长驻 uvicorn 每轮漏一条 gRPC 连接
+        if engine is not None:
             await engine.dispose()
 
 

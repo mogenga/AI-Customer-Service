@@ -1,85 +1,163 @@
 # tests/test_rag_eval_generation.py
-"""评估生成段回归钉:上线管线(b 段)证据解包 + 失败兜底答案的拒答形态。
+"""评估生成段回归钉(参考口径重做后):覆盖度裁判解析 / D 桶双闸拒答合并 / 解包契约 / KPI。
 
-T16 真跑抓到的 AttributeError:'list' object has no attribute 'get'——_hybrid_rerank 返回
-(items, blobs) 二元组,b 段没解包就把整只元组当证据列表传进 _generate_answer →
-_evidence_block 首元素是 list 不是 dict。本文件用 fake 检索件 + fake LLM 钉死解包契约:
-真跑冒烟证明不了的形态回归,这里必须红。
+历史回归点:_hybrid_rerank 返回 (items, blobs) 二元组,调用方必须解包——T16 真跑曾把
+整只元组传进生成侧导致 AttributeError。本文件用 fake 件钉死各契约;真跑冒烟证明不了的
+形态回归,这里必须红。
 """
+import json
+
+import pytest
 from langchain_core.messages import AIMessage
 
 import evals.run_rag_eval as rag_eval
-from app.core.config import Settings
 
-# query_faq v2 形态的单条证据(_evidence_block 只吃 n/section_path/question/answer)
-_ITEM = {"n": 1, "chunk_id": 101, "section_path": "售后政策 > 退换货",
-         "question": "七天无理由退货要满足什么条件", "answer": "七天可退",
-         "category": "售后政策", "score": 0.9}
-_BLOB = "售后政策 售后政策 > 退换货 七天无理由退货要满足什么条件"
+_ITEM = {"n": 1, "chunk_id": 101, "section_path": "退货退款政策 > 退换货运费承担",
+         "question": "退换货运费承担", "answer": "无理由退货的退回运费由买家承担",
+         "category": "退货退款政策", "score": 0.9}
 
-_CASES = [
-    {"id": "A01", "bucket": "A_policy", "query": "七天无理由退货要满足什么条件",
-     "signals": ["无理由退货"], "expect_refusal": False},
-    {"id": "D01", "bucket": "D_oob", "query": "你们在哪些城市有线下门店",
-     "signals": [], "expect_refusal": True},
-]
-_ANSWERABLE = [_CASES[0]]
-_OOB = [_CASES[1]]
+_CASE = {"id": "E03", "bucket": "E_multi", "query": "退货和换货的运费分别谁出",
+         "expect_section": ["退换货运费承担"],
+         "expect_sections_all": [["退换货运费承担"], ["换货运费"]],
+         "expect_points": ["由买家承担", "往返运费由买家承担", "平台承担"],
+         "should_refuse": False}
 
-_EVIDENCE = {s: {"A01": [_ITEM]} for s in rag_eval.STRATEGIES}
+_D_CASE = {"id": "D01", "bucket": "D_oob", "query": "你们在哪些城市有线下门店",
+           "expect_section": [], "expect_points": [], "should_refuse": True}
 
 
-def _settings() -> Settings:
-    return Settings(_env_file=None, llm_base_url="https://t", llm_api_key="sk-test",
-                    llm_model="fake-model")
+@pytest.fixture(autouse=True)
+def _clear_errs(monkeypatch):
+    monkeypatch.setattr(rag_eval, "_errs", [])
 
 
 class _FakeLLM:
-    """生成侧 fake:ainvoke 返回固定文本(实质回答,非拒答形态)。"""
+    """按队列返回文本;耗尽后重复最后一个。"""
+
+    def __init__(self, texts: list[str]) -> None:
+        self._texts = list(texts)
 
     async def ainvoke(self, messages):
-        return AIMessage(content="七天无理由退货,商品不影响二次销售即可 [1]")
+        text = self._texts.pop(0) if len(self._texts) > 1 else self._texts[0]
+        return AIMessage(content=text)
 
 
-async def test_online_pipeline_unpacks_hybrid_rerank_tuple(monkeypatch):
-    """b 段:_hybrid_rerank 的 (items, blobs) 二元组必须解包后才喂生成/裁判。
+# ── 覆盖度裁判:_coverage_one ──
 
-    突变自查:b 段改回 `items = await _hybrid_rerank(...)`(整只元组直传)→ 本用例红
-    (AttributeError: 'list' object has no attribute 'get')。
+async def test_coverage_one_fraction_and_clamp():
+    llm = _FakeLLM([json.dumps({"covered_count": 2, "reason": "覆盖两条"})])
+    assert await rag_eval._coverage_one(llm, _CASE, "答案") == pytest.approx(2 / 3)
+    llm = _FakeLLM([json.dumps({"covered_count": 99})])
+    assert await rag_eval._coverage_one(llm, _CASE, "答案") == 1.0      # 越界夹紧
+    llm = _FakeLLM([json.dumps({"reason": "没数出来"})])
+    assert await rag_eval._coverage_one(llm, _CASE, "答案") == 0.0      # 缺键按 0
+
+
+async def test_coverage_one_garbage_raises_for_try():
+    llm = _FakeLLM(["不是 JSON"])
+    with pytest.raises(ValueError):
+        await rag_eval._coverage_one(llm, _CASE, "答案")
+
+
+# ── D 桶双闸:_refusal_one ──
+
+class _FakeTool:
+    def __init__(self, payload=None, exc=None):
+        self._payload, self._exc = payload, exc
+
+    async def ainvoke(self, args):
+        if self._exc:
+            raise self._exc
+        return json.dumps(self._payload, ensure_ascii=False)
+
+
+async def test_refusal_gate_empty_results_is_refused():
+    tool = _FakeTool({"results": [], "hint": "检索证据不足"})
+    out = await rag_eval._refusal_one(_D_CASE, tool=tool, llm=_FakeLLM(["无所谓"]))
+    assert out == {"refused": True, "detail": None}
+
+
+async def test_refusal_selfcheck_marker_is_refused():
+    tool = _FakeTool({"results": [_ITEM]})
+    llm = _FakeLLM(["【无法回答】暂无对应知识,已记录反馈"])
+    out = await rag_eval._refusal_one(_D_CASE, tool=tool, llm=llm)
+    assert out["refused"] is True
+
+
+async def test_refusal_not_refused_keeps_detail():
+    tool = _FakeTool({"results": [_ITEM]})
+    llm = _FakeLLM(["我们支持全国大部分地区配送,偏远地区运费另计 [1]"])
+    out = await rag_eval._refusal_one(_D_CASE, tool=tool, llm=llm)
+    assert out["refused"] is False
+    assert out["detail"]["id"] == "D01"
+    assert out["detail"]["section_path"] == "退货退款政策 > 退换货运费承担"
+    assert "由买家承担" in out["detail"]["evidence"]
+
+
+async def test_refusal_tool_failure_is_unscored(monkeypatch):
+    monkeypatch.setattr(rag_eval.asyncio, "sleep", _noop_sleep)  # 省掉退避等待
+    tool = _FakeTool(exc=RuntimeError("upstream down"))
+    out = await rag_eval._refusal_one(_D_CASE, tool=tool, llm=_FakeLLM(["x"]))
+    assert out is None                       # 未评上,不是「拒了」也不是「没拒」
+    assert rag_eval._errs and "refuse:D01" in rag_eval._errs[0]
+
+
+async def _noop_sleep(_s):
+    return None
+
+
+# ── 解包契约:_search 的 hybrid_rerank 分支 ──
+
+async def test_search_unpacks_hybrid_rerank_tuple(monkeypatch):
+    """_hybrid_rerank 返回 (items, blobs);_search 必须解包后只回 items。
+
+    突变自查:改回 `return await _hybrid_rerank(...)`(整只二元组直传染给生成侧)→ 本用例红。
     """
 
     async def fake_hybrid_rerank(query_dense, query_bm25, **kwargs):
-        assert query_dense == "归一化问法"          # dense 路喂 normalized(T9 词面分工)
-        assert "同义词" in query_bm25               # BM25 路+重排喂 normalized+synonyms
-        return [_ITEM], [_BLOB]
+        return [_ITEM], ["blob"]
 
-    async def fake_rewrite(llm, query):
-        from app.knowledge.query_rewrite import RewriteResult
-        return RewriteResult("归一化问法", ["同义词"])
-
-    async def fake_judge(judge_llm, query, evidences, answer):
-        assert isinstance(evidences, list) and evidences == [_ITEM]   # 裁判收的是证据列表本体
-        return {"verdict": "faithful", "reason": "有出处"}
-
-    monkeypatch.setattr(rag_eval, "rewrite_query", fake_rewrite)
     monkeypatch.setattr(rag_eval, "_hybrid_rerank", fake_hybrid_rerank)
-    monkeypatch.setattr(rag_eval, "judge_answer", fake_judge)
-
-    generation, online_coverage = await rag_eval.run_generation_section(
-        _CASES, _ANSWERABLE, _OOB, rewriter=_FakeLLM(), judge=None,
-        judge_model_name="fake-model", evidence=_EVIDENCE, store=None, reranker=None,
-        embedder=None, session_factory=None, settings=_settings())
-
-    # 生成/裁判全程吃 list 形态证据:非拒答 → 覆盖度满格;faithful → 桶计数 1/1
-    assert generation["answer_coverage"] == {s: 1.0 for s in rag_eval.STRATEGIES}
-    assert generation["faithfulness"]["A_policy"] == {"faithful": 1, "total": 1}
-    assert sum(b["total"] for b in generation["faithfulness"].values()) == 1
-    assert generation["oob_refusal_rate"] == 0.0
-    assert generation["faithfulness_cases"] == []
-    assert online_coverage == 1.0
+    out = await rag_eval._search("hybrid_rerank", {"id": "A01", "query": "q"},
+                                 store=None, reranker=None, embedder=None,
+                                 session_factory=None, settings=None)
+    assert out == [_ITEM]
 
 
-def test_generation_failure_answer_is_refusal_form():
-    """单题生成失败的兜底答案必须被 is_refusal 认成拒答(计拒答,不炸的计数口径)。"""
-    from evals.rag_metrics import is_refusal
-    assert is_refusal(rag_eval._GENERATION_FAILURE_ANSWER)
+# ── 生成一题:_gen_one(含 hybrid_rerank 编造个案明细) ──
+
+class _FakeJudgeLLM:
+    def __init__(self, verdict: str, reason: str = "编在时效上") -> None:
+        self._verdict, self._reason = verdict, reason
+
+    async def ainvoke(self, messages):
+        return AIMessage(content=json.dumps({"verdict": self._verdict, "reason": self._reason},
+                                            ensure_ascii=False))
+
+
+async def test_gen_one_hallucination_keeps_citations():
+    # 队列顺序 = 调用顺序:先 _generate_answer(答案文本),后 _coverage_one(裁判 JSON)
+    llm = _FakeLLM(["答案文本 [1]", json.dumps({"covered_count": 1, "reason": ""})])
+    out = await rag_eval._gen_one("hybrid_rerank", _CASE, [_ITEM],
+                                  llm=llm, judge=_FakeJudgeLLM("hallucination"))
+    assert out["coverage"] == pytest.approx(1 / 3)
+    assert out["faithful"] is False
+    assert out["faith_detail"]["eval_id"] == "E03"
+    assert out["faith_detail"]["citations"][0]["n"] == 1
+    assert out["faith_detail"]["citations"][0]["section_path"] == _ITEM["section_path"]
+
+
+# ── KPI 组装 ──
+
+def test_build_kpis_from_retrieval_and_generation():
+    retrieval = {s: {"overall": {"mrr": 0.5}, "C_colloquial": {"mrr": 0.4}} for s in rag_eval.STRATEGIES}
+    retrieval["hybrid_rerank"]["overall"]["mrr"] = 0.9
+    retrieval["hybrid_rerank"]["C_colloquial"]["mrr"] = 0.8
+    generation = {"answer_coverage": {"hybrid_rerank": {"overall": 0.95}},
+                  "refusal": {"rate": 0.8}}
+    k = rag_eval._build_kpis(retrieval, generation)
+    assert k["best_mrr"] == 0.9 and k["best_mrr_strategy"] == "hybrid_rerank"
+    assert k["colloquial_mrr_gain"] == pytest.approx(0.4)
+    assert k["answer_coverage"] == 0.95 and k["oob_refusal_rate"] == 0.8
+    k2 = rag_eval._build_kpis(retrieval, None)          # 半份:生成侧 KPI 为 None
+    assert k2["answer_coverage"] is None and k2["oob_refusal_rate"] is None

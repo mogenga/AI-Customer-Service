@@ -318,7 +318,7 @@
         <div class="stat"><div class="v small" id="mt-embed">-</div><div class="k">嵌入模型</div></div>
         <div class="stat"><div class="v small" id="mt-rerank">-</div><div class="k">重排模型</div></div>
         <div class="stat"><div class="v small" id="mt-judge">-</div><div class="k">裁判模型</div></div>
-        <div class="stat"><div class="v small" id="mt-time">-</div><div class="k">上次跑时间(finished_at)</div></div>
+        <div class="stat"><div class="v small" id="mt-time">-</div><div class="k">上次跑时间(generated_at)</div></div>
       </div>
       <div class="explainer" style="margin-top:12px">
         评估口径:50 题 = <b>A 政策 / B 型号 / C 口语 / E 多约束</b> 四个可作答桶 ×10 + <b>D 库外</b> ×10;
@@ -378,7 +378,7 @@
             <div id="gen-cov"></div>
           </div>
           <div class="chart-card">
-            <div class="chart-title">忠实度 · 上线管线四桶(faithful/total)</div>
+            <div class="chart-title">忠实度 · 上线管线四桶(faithful 比例)</div>
             <div id="gen-faith"></div>
           </div>
           <div class="chart-card">
@@ -489,6 +489,14 @@ const STRAT_COLORS = { dense: "#2B6CB0", bm25: "#C2571A", hybrid: "#2E8B57", hyb
 const STRAT_NAMES = { dense: "dense 纯向量", bm25: "bm25 词面", hybrid: "hybrid 融合", hybrid_rerank: "hybrid_rerank +重排" };
 const BUCKET_LABEL = { A_policy: "A 政策类", B_model: "B 带型号", C_colloquial: "C 口语含糊", E_multi: "E 多约束" };
 const metricLabel = k => (METRICS.find(m => m.key === k) || {}).label || k;
+/* 指标取值统一入口(产物两段:retrieval 里 mrr/recall(参考口径),evidence_coverage 独立段) */
+function metricVal(d, st, b, mkey) {
+  if (mkey === "evidence_coverage") {
+    return ((((d || {}).evidence_coverage || {})[st]) || {})[b];   // 可能 null(未评上)
+  }
+  const cell = ((((d || {}).retrieval || {})[st]) || {})[b] || {};
+  return cell[mkey === "recall5" ? "recall" : mkey];
+}
 
 let REPORT = null;          // 最近一次 GET /api/rag-eval 的产物
 let ROUND_IDS = new Set();  // 本轮 faithfulness_cases 的 eval_id 集合(⑥ 两率的口径分子)
@@ -536,7 +544,6 @@ function groupBarSVG(d, mkey) {
   const W = 1000, H = 330;
   const pw = W - AXIS.l - AXIS.r, ph = H - AXIS.t - AXIS.b;
   const y = v => AXIS.t + ph * (1 - Math.max(0, Math.min(1, v)));
-  const ret = (d && d.retrieval) || {};
   let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${metricLabel(mkey)} 分组柱状图">`;
   s += gridLines(W, H, y);
   const gw = pw / BUCKETS.length;
@@ -545,11 +552,11 @@ function groupBarSVG(d, mkey) {
     const cx = AXIS.l + gw * gi + gw / 2;
     const total = STRATS.length * bw + (STRATS.length - 1) * 7;
     STRATS.forEach((st, si) => {
-      const cell = (ret[st] || {})[b] || {};
-      const v = Math.max(0, Math.min(1, Number(cell[mkey]) || 0));
+      const raw = metricVal(d, st, b, mkey);
+      const v = Math.max(0, Math.min(1, Number(raw) || 0));
       const x = cx - total / 2 + si * (bw + 7);
       s += `<rect x="${x.toFixed(1)}" y="${y(v).toFixed(1)}" width="${bw.toFixed(1)}" height="${(ph * v).toFixed(1)}" fill="${STRAT_COLORS[st]}" stroke="${st === "hybrid_rerank" ? "#D64C00" : "none"}" stroke-width="1.5" rx="2"/>`;
-      s += `<text x="${(x + bw / 2).toFixed(1)}" y="${(y(v) - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="#2B1A0E" font-family="Consolas, monospace">${fmt(cell[mkey], 3)}</text>`;
+      s += `<text x="${(x + bw / 2).toFixed(1)}" y="${(y(v) - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="#2B1A0E" font-family="Consolas, monospace">${raw == null ? "未评上" : fmt(raw, 3)}</text>`;
     });
     s += `<text x="${cx.toFixed(1)}" y="${H - 24}" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#2B1A0E">${BUCKET_LABEL[b] || b}</text>`;
     s += `<text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="9.5" fill="#6B5240" font-family="Consolas, monospace">${b}</text>`;
@@ -593,8 +600,7 @@ function ringSVG(v) {
 /* ════════ 数据处理(纯函数,node 离线自测可跑)════════ */
 /* 读图一句话:领先策略与幅度(四桶均值第一 + 对第二名差距 + 单桶最大差) */
 function readLine(d, mkey) {
-  const ret = (d && d.retrieval) || {};
-  const get = (st, b) => { const c = (ret[st] || {})[b] || {}; return Math.max(0, Math.min(1, Number(c[mkey]) || 0)); };
+  const get = (st, b) => Math.max(0, Math.min(1, Number(metricVal(d, st, b, mkey)) || 0));
   const means = STRATS.map(st => BUCKETS.reduce((a, b) => a + get(st, b), 0) / BUCKETS.length);
   const order = STRATS.map((st, i) => ({ st, m: means[i] })).sort((a, b) => b.m - a.m);
   const top = order[0], second = order[1];
@@ -626,8 +632,8 @@ function sumTableHtml(d) {
       <td><span class="lg-dot" style="background:${STRAT_COLORS[st]}"></span> <span class="mono">${st}</span></td>
       <td>${BUCKET_LABEL[b] || b} <span class="mono dim">${b}</span></td>
       <td class="num">${fmt(c.mrr, 4)}</td>
-      <td class="num">${fmt(c.recall5, 4)}</td>
-      <td class="num">${fmt(c.evidence_coverage, 4)}</td>
+      <td class="num">${fmt(metricVal(d, st, b, "recall5"), 4)}</td>
+      <td class="num">${fmt(metricVal(d, st, b, "evidence_coverage"), 4)}</td>
     </tr>`;
   }).join("")).join("");
   return `<table><thead><tr><th>策略</th><th>桶</th><th class="num">MRR</th>
@@ -723,17 +729,19 @@ function renderGen() {
   $("sec-gen").classList.toggle("half", !full);
   if (!full) return;
   const cov = gen.answer_coverage || {};
-  $("gen-cov").innerHTML = colChartSVG(STRATS.map(st => ({
-    label: st, sub: STRAT_NAMES[st] || "", value: Number(cov[st]) || 0,
-    color: STRAT_COLORS[st], cap: fmt(cov[st], 3),
-  })));
+  $("gen-cov").innerHTML = colChartSVG(STRATS.map(st => {
+    const ov = (cov[st] || {}).overall;
+    return { label: st, sub: STRAT_NAMES[st] || "", value: Number(ov) || 0,
+             color: STRAT_COLORS[st], cap: ov == null ? "未评上" : fmt(ov, 3) };
+  }));
   const faith = gen.faithfulness || {};
   $("gen-faith").innerHTML = colChartSVG(BUCKETS.map(b => {
-    const f = faith[b] || { faithful: 0, total: 0 };
+    const f = faith[b] || { v: null, answered: 0 };
     return { label: BUCKET_LABEL[b] || b, sub: b,
-             value: f.total ? f.faithful / f.total : 0, color: "#2E8B57", cap: `${f.faithful}/${f.total}` };
+             value: Number(f.v) || 0, color: "#2E8B57",
+             cap: f.v == null ? "未评上" : fmt(f.v, 3) };
   }));
-  $("gen-ring").innerHTML = ringSVG(gen.oob_refusal_rate);
+  $("gen-ring").innerHTML = ringSVG(gen.refusal ? gen.refusal.rate : null);
 }
 function renderReport(d) {
   STATE.mode = reportMode(d);
@@ -744,12 +752,12 @@ function renderReport(d) {
 
   /* ① 报告头 */
   const m = d.meta || {};
-  $("mt-evals").textContent = m.eval_set_count ?? "—";
-  $("mt-chunks").textContent = m.chunk_count ?? "—";
+  $("mt-evals").textContent = m.n_samples ?? "—";
+  $("mt-chunks").textContent = m.kb_chunks ?? "—";
   $("mt-embed").textContent = m.embed_model || "—";
   $("mt-rerank").textContent = m.rerank_model || "—";
   $("mt-judge").textContent = m.judge_model || "—";
-  $("mt-time").textContent = String(m.finished_at || "—").replace("T", " ");
+  $("mt-time").textContent = String(m.generated_at || "—").replace("T", " ");
   $("head-half").hidden = !!d.generation;
 
   /* ② 四 KPI */

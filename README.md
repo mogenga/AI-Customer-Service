@@ -225,10 +225,15 @@ NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python evals/run_rag_eva
 # 或 make eval-rag(该目标未带 NO_PROXY,本机建议用上面整行)
 ```
 
-- 约 60 分钟(160 次检索 + 300+ 次模型调用);产物 `data/rag_eval.json`(gitignore,各环境自生成)
-- 评估集 `evals/rag_eval_set.jsonl` 50 题 × 5 桶(政策/型号/口语/库外/多跳),结构校验:
-  `uv run python evals/validate_rag_eval_set.py`(退出码 0/1)
-- 半份语义:裁判/上游挂掉的那轮 `generation=null`,检索段照常落盘,页面生成区标「本次未完成」,补跑即齐
+- 分钟级(检索/生成并发 5,单调用 45s 超时);产物 `data/rag_eval.json`(gitignore,各环境自生成)
+- 指标口径(对齐参考实现):命中判 section_path;Recall@5 按「证据组」部分分;MRR 每组名次倒数取平均;
+  证据覆盖度 = 标准要点在 Top-K 证据里的逐字比例;答案覆盖度由裁判数要点;D 桶走真工具(检索闸)放行后
+  再按线上同款指令生成判自评拒答(双闸合并)
+- 评估集 `evals/rag_eval_set.jsonl` 50 题 × 5 桶(政策/型号/口语/库外/多跳),每题标 expect_section +
+  expect_points(E_multi 标 expect_sections_all);结构校验:
+  `uv run python evals/validate_rag_eval_set.py`(要点逐字在库/判松警告/退出码 0/1)
+- 失败语义:单调用超时重试一次,仍失败记「未评上」(不记 0 分);上游全挂时整段 `generation=null` 落半份,
+  检索段照常,页面生成区标「本次未完成」,补跑即齐
 - 模型可换:`.env` 的 `LLM_MODEL`(生成/改写)与 `JUDGE_MODEL`(裁判,留空取 LLM_MODEL)
 
 ## /rag-eval 报告页
