@@ -20,6 +20,7 @@ generation=null 落半份,不把一片 0.00 当结果。并发 GEN/RETR=5,给上
 import asyncio
 import json
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -331,9 +332,25 @@ async def _generation(cases, hits_by, *, store, reranker, embedder, session_fact
     tasks = [_gen_one(strat, c, hits_by[strat][c["id"]], llm=llm, judge=judge)
              for strat in STRATEGIES for c in graded if c["id"] in hits_by[strat]]
     tasks += [_refusal_one(c, tool=tool, llm=llm) for c in absent]
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-
     n_gen = len(tasks) - len(absent)
+
+    # 逐题进度行(每 10 题一条):生成段是本轮最长静默段——不打印看起来像卡死
+    total, err0, t0, done = len(tasks), len(_errs), time.monotonic(), 0
+
+    async def _tick(coro):
+        nonlocal done
+        try:
+            return await coro
+        finally:  # 任务抛异常也要计数(上方 gather 会收进结果,这里只负责进度可见)
+            done += 1
+            if done % 10 == 0 or done == total:
+                failed = len(_errs) - err0
+                print(f"[gen] {done}/{total} 用时 {(time.monotonic() - t0) / 60:.1f}min"
+                      + (f" 失败 {failed}" if failed else ""), flush=True)
+
+    print(f"[gen] 0/{total} 开始(生成 {n_gen} 题 + D 桶拒答 {len(absent)} 题,"
+          f"并发 {GEN_CONCURRENCY},单调用超时 {CALL_TIMEOUT:.0f}s)", flush=True)
+    results = await asyncio.gather(*(_tick(t) for t in tasks), return_exceptions=True)
     gen_results = [r for r in results[:n_gen] if isinstance(r, dict)]
     raw_ref = results[n_gen:]
     refusals = [r for r in raw_ref if isinstance(r, dict) and "refused" in r]

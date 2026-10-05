@@ -161,3 +161,37 @@ def test_build_kpis_from_retrieval_and_generation():
     assert k["answer_coverage"] == 0.95 and k["oob_refusal_rate"] == 0.8
     k2 = rag_eval._build_kpis(retrieval, None)          # 半份:生成侧 KPI 为 None
     assert k2["answer_coverage"] is None and k2["oob_refusal_rate"] is None
+
+
+# ── 生成段进度行:_generation ──
+
+async def test_generation_prints_progress_every_10(monkeypatch, capsys):
+    """静默期 UX 回归钉:开始行 + 每 10 题一条 [gen] n/total,末题必打。
+
+    突变自查:去掉 _tick 包装(直接 gather tasks)→ 本用例红(无 [gen] 进度行)。
+    """
+    graded = [{"id": f"{b}-{i}", "bucket": b, "query": "q"}
+              for b in rag_eval.GRADED_BUCKETS for i in range(3)]
+    absent = [{"id": f"D-{i}", "bucket": rag_eval.OOB_BUCKET, "query": "q"} for i in range(2)]
+    cases = graded + absent
+    hits_by = {s: {c["id"]: [] for c in graded} for s in rag_eval.STRATEGIES}
+
+    async def fake_gen_one(strat, case, hits, *, llm, judge):
+        return {"strat": strat, "bucket": case["bucket"], "coverage": 1.0,
+                "faithful": True, "faith_detail": None}
+
+    async def fake_refusal_one(case, *, tool, llm):
+        return {"refused": True, "detail": None}
+
+    monkeypatch.setattr(rag_eval, "_gen_one", fake_gen_one)
+    monkeypatch.setattr(rag_eval, "_refusal_one", fake_refusal_one)
+    out = await rag_eval._generation(cases, hits_by, store=None, reranker=None,
+                                     embedder=None, session_factory=None, settings=None,
+                                     llm=None, judge=None, tool=None)
+    text = capsys.readouterr().out
+    total = len(rag_eval.STRATEGIES) * len(graded) + len(absent)   # 4×12+2=50,整十
+    assert f"[gen] 0/{total} 开始" in text
+    lines = [ln for ln in text.splitlines() if ln.startswith("[gen] ")]
+    assert len(lines) == 1 + total // 10                           # 开始行 + 每 10 题一条
+    assert lines[-1].startswith(f"[gen] {total}/{total}")
+    assert out["refusal"]["correct"] == len(absent)
