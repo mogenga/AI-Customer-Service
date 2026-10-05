@@ -195,3 +195,84 @@ env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY PYTHONIOENCODING=u
 - **Milvus 连不上**:gRPC 端口 `19530`,`docker compose ps` 看 `cs-ch03-milvus` 是否 healthy(9091 只在容器内做健康检查,不映射宿主机)。
 - **实现注记(勿改坏)**:Milvus 写入必须 **upsert 不得 insert**——insert 不查重主键会产生重复行,覆盖语义的幂等
   (Phase B 中断重跑同 pk 重写闭环)依赖 upsert;pymilvus 官方文档核实。
+
+---
+
+# ch04 混合检索 + 重排 + 评估体系
+
+> Milvus 原生 BM25(chinese analyzer)+ dense 双路 Top-50 → RRF 融合 → bge-reranker-v2-m3 精排 Top-10;
+> 回答带 [n] 引用角标可点回原文;检索/自评双闸拒答落低置信度问题池;
+> 50 题评估集 × 四策略对比 → `/rag-eval` 报告页(只读产物,不重算)。
+
+## 启动前置(必读:一次 schema 迁移)
+
+ch04 把 Milvus 集合从 ch03 的 `{id, vector}` 升为五字段 v2 schema(id/text+BM25/sparse/vector/category)。
+**存量数据是旧 schema,任写路径会 fail-fast 报 SchemaMismatchError 并提示重建**——一次性恢复:
+
+```bash
+docker compose up -d
+uv run python -m app.jobs.build_knowledge --rebuild   # 清两库 + 重建 43 块到 v2 schema
+```
+
+rebuild 后:模型问题(BM25 命中型号如 MH-LP100)、混合检索、重排、引用角标全部生效。
+
+## 评估:四策略对比报告
+
+```bash
+# 本机 Windows 注意:注册表系统代理会被 httpx 自动拾取(转发 ark/豆包 TLS 必断),
+# 必须 NO_PROXY=* 前缀;curl 不读注册表代理,探活会误导
+NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python evals/run_rag_eval.py
+# 或 make eval-rag(该目标未带 NO_PROXY,本机建议用上面整行)
+```
+
+- 约 60 分钟(160 次检索 + 300+ 次模型调用);产物 `data/rag_eval.json`(gitignore,各环境自生成)
+- 评估集 `evals/rag_eval_set.jsonl` 50 题 × 5 桶(政策/型号/口语/库外/多跳),结构校验:
+  `uv run python evals/validate_rag_eval_set.py`(退出码 0/1)
+- 半份语义:裁判/上游挂掉的那轮 `generation=null`,检索段照常落盘,页面生成区标「本次未完成」,补跑即齐
+- 模型可换:`.env` 的 `LLM_MODEL`(生成/改写)与 `JUDGE_MODEL`(裁判,留空取 LLM_MODEL)
+
+## /rag-eval 报告页
+
+`http://127.0.0.1:8000/rag-eval` —— 七块:报告头 / 四 KPI / 检索质量(三指标切换 + 读图)/
+生成质量(覆盖度/忠实度/拒答率圆环)/ 完整数据(汇总表 + 编造个案折叠)/
+编造个案台账(两口径幻觉率 + 页签 + 分页 + 处置)/ 就地重跑(确认后走 `/api/jobs` name=`eval-rag`,
+日志窗口轮询,完成自动刷新)。
+
+- **页面只读产物**:所有数字来自 `data/rag_eval.json`,与终端跑的是同一份,无第二个真相
+- 没跑过 → 页面「去跑一次」卡片(不是白屏);产物写坏按没跑过处理
+
+## 聊天页:引用角标与反馈
+
+问政策题(如「退货政策是什么」):回答中的 [n] 是**可点角标**——点开看来源 chunk 的
+章节路径/问题/答案原文/分类与相关度;点外部关闭。每条回答左下角 👍/👎:点击点亮 +
+「已反馈」+ 一次性锁定(纯前端内存态,为数据飞轮留入口,本章不落库)。
+
+库外问题(如「你们卖手机吗」)会得到以「【无法回答】」开头的明确拒答(橙条 +「已记录待补知识」标签),
+问题同时落入低置信度池。
+
+## 低置信度池与编造个案台账(MySQL)
+
+```bash
+docker exec cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service -e \
+  "SELECT id, raw_question, source, reason, created_at FROM low_confidence_questions ORDER BY id DESC LIMIT 10;"
+docker exec cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service -e \
+  "SELECT eval_id, bucket, status, seen_count, last_seen_at FROM faith_cases ORDER BY last_seen_at DESC;"
+```
+
+- `low_confidence_questions.source`:检索闸=`retrieval_low_conf` / 自评闸=`self_check`(用户反馈=`user_feedback` 预留飞轮)
+- `faith_cases` 跨轮累计:一题一行,再判快照更新 + seen_count+1;已解决复发自动退回未解决
+
+## ch04 故障排查
+
+- **模型调用 TLS 断/全挂而 embed 正常**:注册表系统代理坑(见上)——所有真跑命令加 `NO_PROXY='*' no_proxy='*'`
+- **SchemaMismatchError**:旧 schema 集合——`build_knowledge --rebuild` 一次恢复(见启动前置)
+- **评估产物读不到**:跑过才有;`data/rag_eval.json` 缺失/半截 → 页面按「没跑过」处理属预期
+- **页面重跑 409**:已有作业在跑(JobRunner 全局串行)——等日志窗里的作业收尾再点
+
+## 本章不做与挂账(移交后续章节)
+
+- 指代消解、多轮改写(用户定死不做)
+- 满意度信号未落库(纯前端采集,数据飞轮后续章节接)
+- `low_confidence_questions` 的归并/派生(ch09 数据飞轮)
+- D09 类 deny 词表语义缺口(语义拒答靠自评闸,词表校验覆盖不到——评估集校验脚本已就地注明)
+- 评估 b 段镜像检索闸口径(2026-10-05 T20 起):`oob_refusal_rate` 按生产真实行为(双闸)测量

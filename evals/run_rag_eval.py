@@ -229,6 +229,10 @@ async def run_generation_section(cases: list[dict], answerable: list[dict], oob_
             items = []
         if not items:
             ans = "【无法回答】未检索到相关知识"  # 镜像检索闸零召回路径,不空外呼
+        elif (top1 := max((it.get("score", 0.0) for it in items), default=0.0)) < settings.rerank_refusal_threshold:
+            # 镜像生产低分检索闸(T20 裁决①):top1 低于阈值不生成,与生产同口径计拒答。
+            # 旧口径(仅自评闸)下 oob_refusal_rate=0.8 是下界;本口径是生产真实行为。
+            ans = f"【无法回答】检索证据不足(重排 top1 {top1:.3f} 低于阈值 {settings.rerank_refusal_threshold})"
         else:
             try:
                 ans = await _generate_answer(rewriter, case["query"], items)
