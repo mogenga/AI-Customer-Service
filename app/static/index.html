@@ -226,6 +226,104 @@
   .row.ai .md th { background: var(--orange-soft); font-weight: 700; }
   .row.ai .md tr:nth-child(even) td { background: #FFF9F2; }
 
+  /* ── 引用角标(ch04):done 后正文里的 [n] → 可点上标 ── */
+  .ref {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--orange-deep);
+    background: var(--orange-soft);
+    border: 1px solid var(--line);
+    border-bottom: 1px dashed var(--orange);
+    padding: 0 4px;
+    margin-left: 3px;
+    cursor: pointer;
+  }
+  .ref:hover {
+    color: var(--orange-bright);
+    border-color: var(--orange);
+    background: var(--white);
+  }
+
+  /* ── 引用弹层(ch04):气泡卡单例,绝对定位于角标下方,点外部关闭 ── */
+  .ref-pop {
+    position: absolute;
+    z-index: 40;   /* 页内唯一浮层:盖过正文与徽章即可(chat 区自带滚动裁剪) */
+    width: min(340px, 100%);
+    background: var(--white);
+    border: 2px solid var(--orange);
+    box-shadow: 4px 4px 0 var(--orange-soft);
+    padding: 10px 12px;
+    font-size: 12.5px;
+    line-height: 1.7;
+  }
+  .ref-pop .ref-pop-path {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--orange-deep);
+    margin-bottom: 6px;
+  }
+  .ref-pop .ref-pop-q { font-weight: 700; margin-bottom: 4px; }
+  .ref-pop .ref-pop-a { white-space: pre-wrap; word-break: break-word; }
+  .ref-pop .ref-pop-meta {
+    margin-top: 8px;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--ink-soft);
+  }
+
+  /* ── 拒答样式(ch04):自评闸「【无法回答】」前缀 → 左侧橙条 + 待补标签 ── */
+  .row.ai .bubble.refused {
+    border-left: 6px solid var(--orange);
+    background: #FFF4EB;
+  }
+  .refuse-note {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--orange-deep);
+    background: var(--orange-soft);
+    border: 1px solid var(--orange);
+    padding: 3px 8px;
+    margin: 0 0 8px;
+  }
+
+  /* ── 满意度反馈(ch04):👍/👎 内存态锁存,默认灰、选中点亮、落选压暗 ── */
+  .fb-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .fb-btn {
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1;
+    background: var(--white);
+    border: 1px solid var(--line);
+    padding: 3px 9px;
+    cursor: pointer;
+    filter: grayscale(1);   /* 默认灰 */
+    opacity: 0.6;
+  }
+  .fb-btn:hover:not(:disabled) { border-color: var(--orange); opacity: 1; }
+  .fb-btn.sel {              /* 选中点亮 */
+    filter: none;
+    opacity: 1;
+    border-color: var(--orange);
+    background: var(--orange-soft);
+  }
+  .fb-btn:disabled { cursor: not-allowed; }
+  .fb-btn:disabled:not(.sel) { opacity: 0.3; }
+  .fb-note {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--orange-deep);
+  }
+
   /* ── 欢迎快速提问 ────────────────────────── */
   .chips {
     display: flex;
@@ -470,6 +568,121 @@
     return out.join("");
   }
 
+  /* ══ ch04:引用角标弹层 + 拒答样式 + 满意度反馈 ════════════════════
+     sources 事件把证据全集挂到「这一条」助手消息上(每条独立,多轮互不串);
+     done 后(流关闭处)一次性收尾;反馈纯前端内存态,不落库不 POST,刷新即失 */
+
+  // 纯函数(离线 harness 复用):把 renderMD 产物里成对出现的 [n] 换成可点角标。
+  // renderMD 的动态内容只会落在文本位(属性全是固定 class 名),整串替换不会误伤
+  // 标签属性;n 不在该消息证据表里(模型引错/超界)→ 原样保留普通文本
+  function refsToSup(html, evidence) {
+    if (!evidence) return html;
+    return html.replace(/\[([0-9]{1,3})\]/g, (whole, num) => {
+      const n = Number(num);
+      return evidence[n] ? '<sup class="ref" data-n="' + n + '">' + n + "</sup>" : whole;
+    });
+  }
+
+  // 纯函数:自评闸拒答标记(与 app/services/chat_service.py 的 _REFUSAL_MARKER 逐字同源)
+  function isRefusalText(raw) {
+    return typeof raw === "string" && raw.startsWith("【无法回答】");
+  }
+
+  function applyRefs(ai) {
+    if (!ai.evidence) return;
+    ai.body.innerHTML = refsToSup(ai.body.innerHTML, ai.evidence);
+  }
+
+  function applyRefusal(ai) {
+    if (!isRefusalText(ai.raw)) return;
+    ai.box.classList.add("refused");
+    const note = document.createElement("div");
+    note.className = "refuse-note";
+    note.textContent = "已记录待补知识";
+    ai.box.insertBefore(note, ai.body);   // 与 tool-badge 同位:tag 下、正文上
+  }
+
+  function mountFeedback(ai) {
+    const group = document.createElement("div");
+    group.className = "fb-group";
+    const up = document.createElement("button");
+    up.type = "button";
+    up.className = "fb-btn";
+    up.textContent = "👍";
+    up.title = "有帮助";
+    const down = document.createElement("button");
+    down.type = "button";
+    down.className = "fb-btn";
+    down.textContent = "👎";
+    down.title = "没帮助";
+    const note = document.createElement("span");
+    note.className = "fb-note";
+    const pick = (btn) => {
+      if (up.disabled) return;            // 已反馈:整组一次性锁定,再点无效
+      btn.classList.add("sel");           // 选中态点亮,另一个禁用
+      up.disabled = true;
+      down.disabled = true;
+      note.textContent = "已反馈";
+    };
+    up.addEventListener("click", () => pick(up));
+    down.addEventListener("click", () => pick(down));
+    group.append(up, down, note);
+    ai.box.appendChild(group);            // 气泡内左下角(bubble 本就靠左)
+  }
+
+  // done 收尾(幂等):流关闭处统一调用,done 帧后正好走到;错误气泡不挂
+  function finishAiTurn(ai) {
+    if (ai.finished || ai.errored) return;
+    ai.finished = true;
+    applyRefs(ai);
+    applyRefusal(ai);
+    mountFeedback(ai);
+  }
+
+  /* ── 引用弹层:单例气泡卡,点角标开/换位,点外部关闭,同时只开一个 ── */
+  const refPop = document.createElement("div");
+  refPop.className = "ref-pop";
+  refPop.hidden = true;
+  const refPopPath = document.createElement("div");
+  refPopPath.className = "ref-pop-path";
+  const refPopQ = document.createElement("div");
+  refPopQ.className = "ref-pop-q";
+  const refPopA = document.createElement("div");
+  refPopA.className = "ref-pop-a";
+  const refPopMeta = document.createElement("div");
+  refPopMeta.className = "ref-pop-meta";
+  refPop.append(refPopPath, refPopQ, refPopA, refPopMeta);
+
+  function closeRefPop() {
+    refPop.hidden = true;
+    refPop.remove();
+  }
+
+  function openRefPop(ref) {
+    const body = ref.closest(".md");
+    const item = body && body.evidenceMap ? body.evidenceMap[Number(ref.dataset.n)] : null;
+    if (!item) return;                    // 无证据不会生成角标,这里只是双保险
+    refPopPath.textContent = item.section_path || "(无章节路径)";
+    refPopQ.textContent = "Q:" + (item.question || "—");
+    refPopA.textContent = "A:" + (item.answer || "—");
+    refPopMeta.textContent = "分类:" + (item.category || "—")
+      + " · 相关度 " + (typeof item.score === "number" ? item.score.toFixed(4) : "—");
+    const bubble = ref.closest(".bubble");
+    bubble.appendChild(refPop);           // 单例挪到当前角标所在气泡 → 永远只开一个
+    refPop.hidden = false;
+    // 定位:角标下方、右缘不出气泡(offsetParent 即 position:relative 的 bubble)
+    const maxLeft = Math.max(0, bubble.clientWidth - refPop.offsetWidth - 10);
+    refPop.style.left = Math.min(ref.offsetLeft, maxLeft) + "px";
+    refPop.style.top = (ref.offsetTop + ref.offsetHeight + 8) + "px";
+  }
+
+  // 全文档委托:角标点击开弹层;点弹层与角标以外任意处(含输入坞/快捷提问)关闭
+  document.addEventListener("click", (e) => {
+    const ref = e.target.closest(".ref");
+    if (ref) { openRefPop(ref); return; }
+    if (!refPop.hidden && !refPop.contains(e.target)) closeRefPop();
+  });
+
   /* ── 气泡构造 ─────────────────────────────── */
   function addBubble(role, text) {
     const row = document.createElement("div");
@@ -583,6 +796,13 @@
                 badge.classList.remove("running");
                 badge.textContent = "🔧 调用了 " + ev.name + (ev.ok ? "" : " ⚠ 失败");
               }
+            } else if (ev.type === "sources") {
+              // ch04:证据全集挂到「这一条」助手消息(n=重排序号做键);多轮各挂各的
+              ai.evidence = ai.evidence || {};
+              for (const it of (ev.items || [])) {
+                if (it && typeof it.n === "number") ai.evidence[it.n] = it;
+              }
+              ai.body.evidenceMap = ai.evidence;   // 弹层经角标 closest(.md) 反查
             } else if (ev.type === "delta") {
               received = true;
               ai.raw += ev.content;
@@ -593,16 +813,21 @@
               ai.raw += (ai.raw ? "\n" : "") + "[生成中断] " + ev.message;
               ai.body.innerHTML = renderMD(ai.raw);
             }
-            // done:仅收尾,无负载
+            // done:仅收尾,无负载(渲染收尾统一在流关闭后做,见下方 finishAiTurn)
           }
         }
       }
 
+      // done 帧已处理、流关闭 → 一次性收尾:引用角标 + 拒答样式 + 反馈组。
+      // 「上游无返回」错误气泡不挂反馈(置 errored 让 finishAiTurn 跳过)
       if (!received && !ai.raw) {
         ai.box.classList.add("error");
         ai.body.textContent = "[上游无返回内容]";
+        ai.errored = true;
       }
+      finishAiTurn(ai);
     } catch (err) {
+      ai.errored = true;                   // 连接失败:不挂角标/反馈,只显示错误
       ai.box.classList.add("error");
       ai.body.textContent = "[连接失败] " + (err.message || err);
     } finally {
