@@ -30,7 +30,7 @@ async def test_tool_path_event_order_and_convergence():
     ])
     store = InMemorySessionStore()
     service = ChatService(store=store, llm=model, token_budget=3000,
-                          tools_builder=lambda cid: [fake_query])
+                          tools_builder=lambda cid, user_message=None: [fake_query])
     cid = await service.ensure_conversation(None, "guest")
     events = await _drain(service, cid, "订单 1001 到哪了")
 
@@ -55,7 +55,7 @@ async def test_no_tool_path_streams_deltas():
     model2 = ScriptedChatModel(scripted=[AIMessage(content="您好呀")])
     store = InMemorySessionStore()
     service = ChatService(store=store, llm=model2, token_budget=3000,
-                          tools_builder=lambda cid: [fake_query])
+                          tools_builder=lambda cid, user_message=None: [fake_query])
     cid = await service.ensure_conversation(None, "guest")
     events = await _drain(service, cid, "在吗")
     assert events == [{"type": "delta", "content": "您好呀"}]
@@ -77,7 +77,7 @@ async def test_tool_failure_degrades_to_error_tool_message():
     ])
     store = InMemorySessionStore()
     service = ChatService(store=store, llm=model, token_budget=3000,
-                          tools_builder=lambda cid: [broken],
+                          tools_builder=lambda cid, user_message=None: [broken],
                           tool_max_retries=1, tool_retry_delay_seconds=0.0)
     cid = await service.ensure_conversation(None, "guest")
     events = await _drain(service, cid, "查一下")
@@ -94,7 +94,7 @@ async def test_disconnect_mid_tool_loop_repairs_orphan():
     ])
     store = InMemorySessionStore()
     service = ChatService(store=store, llm=model, token_budget=3000,
-                          tools_builder=lambda cid: [fake_query])
+                          tools_builder=lambda cid, user_message=None: [fake_query])
     cid = await service.ensure_conversation(None, "guest")
     gen = service.stream_reply(cid, "查一下")
     assert await gen.__anext__() == {"type": "tool", "name": "fake_query", "status": "running"}
@@ -112,7 +112,7 @@ async def test_tool_path_with_leading_text_keeps_content_in_assistant():
     ])
     store = InMemorySessionStore()
     service = ChatService(store=store, llm=model, token_budget=3000,
-                          tools_builder=lambda cid: [fake_query])
+                          tools_builder=lambda cid, user_message=None: [fake_query])
     cid = await service.ensure_conversation(None, "guest")
     events = await _drain(service, cid, "订单 1001 到哪了")
     assert events == [
@@ -131,7 +131,7 @@ async def test_history_included_in_first_call():
     model = ScriptedChatModel(scripted=[AIMessage(content="收到")])
     store = InMemorySessionStore()
     service = ChatService(store=store, llm=model, token_budget=3000,
-                          tools_builder=lambda cid: [])
+                          tools_builder=lambda cid, user_message=None: [])
     cid = await service.ensure_conversation(None, "guest")
     await store.append(cid, [HumanMessage(content="上一轮")])
     await _drain(service, cid, "新问题")

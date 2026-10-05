@@ -214,6 +214,10 @@ uv run python -m app.jobs.build_knowledge --rebuild   # 清两库 + 重建 43 �
 
 rebuild 后:模型问题(BM25 命中型号如 MH-LP100)、混合检索、重排、引用角标全部生效。
 
+- (存量库)低置信度池 2026-10-06 起新增 `original_question` 栏两栏留存(检索闸行:raw_question=模型蒸馏关键词 / original_question=用户原话;自评闸行两栏同源)——已有数据卷手工执行一次:
+  `docker exec cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service -e "ALTER TABLE low_confidence_questions ADD COLUMN original_question TEXT NULL COMMENT '用户原话;检索闸行 raw_question 存模型蒸馏关键词,此栏存原始问法' AFTER raw_question"`
+  (首建卷的 `sql/ch04.sql` 已含该列,无需操作)。
+
 ## 评估:四策略对比报告
 
 ```bash
@@ -256,7 +260,7 @@ NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python evals/run_rag_eva
 
 ```bash
 docker exec cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service -e \
-  "SELECT id, raw_question, source, reason, created_at FROM low_confidence_questions ORDER BY id DESC LIMIT 10;"
+  "SELECT id, raw_question, original_question, source, reason, created_at FROM low_confidence_questions ORDER BY id DESC LIMIT 10;"
 docker exec cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service -e \
   "SELECT eval_id, bucket, status, seen_count, last_seen_at FROM faith_cases ORDER BY last_seen_at DESC;"
 ```

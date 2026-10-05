@@ -21,7 +21,9 @@ def test_faith_case_columns_match_ddl():
 
 def test_low_confidence_columns_match_ddl():
     cols = {c.name: c for c in LowConfidenceQuestionORM.__table__.columns}
-    assert set(cols) == {"id", "conversation_id", "raw_question", "source", "reason", "created_at"}
+    # original_question 是 ch04 G4 的新增列(检索闸 raw_question 存蒸馏关键词,原话另存此栏)
+    assert set(cols) == {"id", "conversation_id", "raw_question", "original_question",
+                         "source", "reason", "created_at"}
     assert list(cols["source"].type.enums) == ["retrieval_low_conf", "self_check", "user_feedback"]
 
 

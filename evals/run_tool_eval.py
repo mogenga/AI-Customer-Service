@@ -36,7 +36,8 @@ async def run_case(settings, case) -> tuple[bool, str]:
     store = MysqlSessionStore(sf)
     service = ChatService(
         store=store, llm=get_chat_model(settings), token_budget=settings.history_token_budget,
-        tools_builder=lambda cid: build_tools(sf, cid),
+        # ChatService 以 (conversation_id, 用户原话) 两位置参调用(G4);本评估不落池,原话丢弃
+        tools_builder=lambda cid, user_message=None: build_tools(sf, cid),
         tool_timeout_seconds=settings.tool_timeout_seconds,
         tool_max_retries=settings.tool_max_retries,
         tool_retry_delay_seconds=settings.tool_retry_delay_seconds,

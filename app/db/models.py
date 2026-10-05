@@ -101,6 +101,8 @@ class LowConfidenceQuestionORM(Base):
         BIGINT(unsigned=True), ForeignKey("conversations.id"), nullable=True
     )
     raw_question: Mapped[str] = mapped_column(Text)
+    # ch04 G4:检索闸行 raw_question 存的是模型蒸馏出的工具关键词,用户原话另存此栏(补知识要用原话)
+    original_question: Mapped[str | None] = mapped_column(Text, nullable=True)
     source: Mapped[str] = mapped_column(ENUM("retrieval_low_conf", "self_check", "user_feedback"), index=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)

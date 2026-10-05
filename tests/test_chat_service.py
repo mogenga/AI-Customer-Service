@@ -132,19 +132,22 @@ query_faq_miss = _fake_query_faq([])
 
 
 class FakeSink:
-    """make_low_conf_sink 产物同签名 (raw_question, source, reason, conversation_id);只记录。"""
+    """make_low_conf_sink 产物同签名 (raw_question, source, reason, conversation_id,
+    *, original_question=None);只记录。"""
 
     def __init__(self):
         self.calls = []
 
-    async def __call__(self, raw_question, source, reason, conversation_id=None):
+    async def __call__(self, raw_question, source, reason, conversation_id=None,
+                       *, original_question=None):
         self.calls.append({"raw_question": raw_question, "source": source,
-                           "reason": reason, "conversation_id": conversation_id})
+                           "reason": reason, "conversation_id": conversation_id,
+                           "original_question": original_question})
 
 
 def _tool_service(model, store, tools, **kw) -> ChatService:
     return ChatService(store=store, llm=model, token_budget=3000,
-                       tools_builder=lambda cid: tools, **kw)
+                       tools_builder=lambda cid, user_message=None: tools, **kw)
 
 
 async def test_sources_event_emitted_after_tool_done(store):
@@ -194,6 +197,7 @@ async def test_self_check_gate_pools_on_marker(store):
     assert sink.calls == [{
         "raw_question": "外星商品怎么退", "source": "self_check",
         "reason": REFUSAL[:200], "conversation_id": cid,
+        "original_question": "外星商品怎么退",   # G4:自评闸同步带原话
     }]
 
 
@@ -234,6 +238,7 @@ async def test_self_check_gate_on_no_tool_reply(store):
     assert sink.calls == [{
         "raw_question": "你们卖手机吗", "source": "self_check",
         "reason": REFUSAL[:200], "conversation_id": cid,
+        "original_question": "你们卖手机吗",     # G4:无工具早退路径同样带原话
     }]
 
 
@@ -254,7 +259,7 @@ async def test_tool_timeouts_forwarded_to_registry(store):
             AIMessage(content="满 99 元包邮 [1]"),
         ])
         return ChatService(store=store, llm=model, token_budget=3000,
-                           tools_builder=lambda cid: [query_faq],
+                           tools_builder=lambda cid, user_message=None: [query_faq],
                            tool_timeout_seconds=0.2, tool_max_retries=0, **kw)
 
     base = build()

@@ -70,6 +70,32 @@ async def test_sink_links_numeric_conversation_id(clean_lc_tables):
     assert all(r.conversation_id == cid for r in rows)
 
 
+async def test_sink_passes_original_question_keyword(monkeypatch):
+    """G4:original_question 是 keyword-only 透传口——检索闸传用户原话、repo.insert 收到;
+    不传时默认 None(原 4 位置参调用形态原样兼容)。不触库:假工厂 + 捕获 insert 实参。"""
+    captured: dict = {}
+
+    async def fake_insert(self, **kw):
+        captured.update(kw)
+        return 1
+
+    @asynccontextmanager
+    async def dummy_factory():
+        yield None
+
+    monkeypatch.setattr("app.services.low_confidence_sink.LowConfidenceRepo.insert", fake_insert)
+    sink = make_low_conf_sink(dummy_factory)
+    await sink("代写论文", "retrieval_low_conf", "零召回", "c-1",
+               original_question="能帮我代写论文吗")
+    assert captured == {"conversation_id": None, "raw_question": "代写论文",
+                        "source": "retrieval_low_conf", "reason": "零召回",
+                        "original_question": "能帮我代写论文吗"}
+
+    captured.clear()
+    await sink("q", "self_check", "r")             # 旧四位置参形态:不传 → None
+    assert captured["original_question"] is None
+
+
 async def test_sink_swallows_errors(caplog, monkeypatch):
     """sink 是 best-effort:写池失败绝不打断对话/工具主流程,只 warn。
 

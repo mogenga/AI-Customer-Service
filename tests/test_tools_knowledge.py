@@ -83,14 +83,17 @@ class FakeRewriter:
 
 
 class FakeSink:
-    """make_low_conf_sink 产物同签名 (raw_question, source, reason, conversation_id);只记录。"""
+    """make_low_conf_sink 产物同签名 (raw_question, source, reason, conversation_id,
+    *, original_question=None);只记录。"""
 
     def __init__(self):
         self.calls = []
 
-    async def __call__(self, raw_question, source, reason, conversation_id=None):
+    async def __call__(self, raw_question, source, reason, conversation_id=None,
+                       *, original_question=None):
         self.calls.append({"raw_question": raw_question, "source": source,
-                           "reason": reason, "conversation_id": conversation_id})
+                           "reason": reason, "conversation_id": conversation_id,
+                           "original_question": original_question})
 
 
 class FakeSessionFactory:
@@ -132,11 +135,12 @@ class FakeStack:
     rewriter: FakeRewriter = field(default_factory=FakeRewriter)
     sink: FakeSink = field(default_factory=FakeSink)
 
-    def tool(self, conversation_id="c-1"):
+    def tool(self, conversation_id="c-1", user_message=None):
         return make_query_faq(FakeSessionFactory(), self.settings,
                               embedder=self.embedder, store=self.store,
                               reranker=self.reranker, rewriter=self.rewriter,
-                              low_conf_sink=self.sink, conversation_id=conversation_id)
+                              low_conf_sink=self.sink, conversation_id=conversation_id,
+                              user_message=user_message)
 
 
 @pytest.fixture
@@ -205,7 +209,34 @@ async def test_retrieval_gate_low_score(fake_stack, monkeypatch):
     assert fake_stack.sink.calls == [{
         "raw_question": "邮费多少钱", "source": "retrieval_low_conf",
         "reason": "重排 top1 分数 0.200 低于阈值 0.5", "conversation_id": "c-1",
+        "original_question": None,      # 未传 user_message(旧调用形态)→ 该栏为 NULL
     }]
+
+
+async def test_gate_pools_user_message_as_original_question(fake_stack, monkeypatch):
+    """G4 两栏留存:落池行 raw_question 仍是模型蒸馏出的工具 keyword,user_message
+    (用户原话)经 keyword-only 参数落 original_question——补知识时看得到用户当时怎么问的。"""
+    _patch_repo(monkeypatch, {11: FakeRepoRow(11, "问", "答", "类")})
+    fake_stack.store = FakeStore(hybrid=[(11, 0.05)])
+    fake_stack.reranker = FakeReranker(ranked=[(0, 0.2)])         # 低分闸
+    out = json.loads(await fake_stack.tool(user_message="能帮我代写论文吗")
+                     .ainvoke({"keyword": "代写论文"}))
+    assert out == {"results": [], "hint": HINT_GATE}
+    (call,) = fake_stack.sink.calls
+    assert call["raw_question"] == "代写论文"                      # 工具 keyword 原样
+    assert call["original_question"] == "能帮我代写论文吗"          # 用户原话另存
+
+
+async def test_gate_without_user_message_keeps_original_question_none(fake_stack, monkeypatch):
+    """兼容断言:不传 user_message(旧调用形态)→ sink 收到 original_question=None,
+    其余四参行为不变,闸照常拒答。"""
+    _patch_repo(monkeypatch, {})
+    fake_stack.store = FakeStore(hybrid=[])                        # 零召回闸
+    out = json.loads(await fake_stack.tool().ainvoke({"keyword": "代写论文"}))
+    assert out == {"results": [], "hint": HINT_GATE}
+    (call,) = fake_stack.sink.calls
+    assert call["raw_question"] == "代写论文"
+    assert call["original_question"] is None
 
 
 async def test_zero_recall_also_pools(fake_stack, monkeypatch):

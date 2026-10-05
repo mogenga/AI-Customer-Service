@@ -10,14 +10,16 @@
 ch01 契约保留:中途异常也把已生成的部分文本落历史,不丢已说话的部分。
 
 ch04:自评闸——最终回答正文以「【无法回答】」开头 → low_conf_sink(message,
-"self_check", 拒答文本摘录, conversation_id) 落池。两条路径都检测(T10 收口裁决:
-模型可能不调 query_faq 直接拒答):工具路径的第二次收敛、无工具早退的首答。旁路动作:
-检测在流结束后(拒答文本已对用户完整流出),sink 自身 best-effort(T2 契约),这里不包
-try。per-tool 超时预算经 tool_timeouts 透传 ToolRegistry(query_faq 20s,其余工具维持通用值)。
+"self_check", 拒答文本摘录, conversation_id, original_question=message) 落池
+(自评闸 raw_question 本就是原话,original_question 同步带上,G4)。两条路径都检测
+(T10 收口裁决:模型可能不调 query_faq 直接拒答):工具路径的第二次收敛、无工具早退的首答。
+旁路动作:检测在流结束后(拒答文本已对用户完整流出),sink 自身 best-effort(T2 契约),
+这里不包 try。per-tool 超时预算经 tool_timeouts 透传 ToolRegistry(query_faq 20s,
+其余工具维持通用值)。
 """
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from typing import Any
+from collections.abc import AsyncIterator, Callable, Sequence
+from typing import Any, Protocol
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -30,8 +32,12 @@ from app.tools.registry import ToolRegistry
 
 _CANCELLED_RESULT = json.dumps({"error": "cancelled"}, ensure_ascii=False)
 
-# 低置信度落池通道(make_low_conf_sink 产物):(raw_question, source, reason, conversation_id)
-LowConfSink = Callable[[str, str, str, int | str | None], Awaitable[None]]
+# 低置信度落池通道(make_low_conf_sink 产物):(raw_question, source, reason, conversation_id,
+# *, original_question=None);Callable 表达不了 keyword-only 增参,G4 起用 Protocol 钉全签名
+class LowConfSink(Protocol):
+    async def __call__(self, raw_question: str, source: str, reason: str,
+                       conversation_id: int | str | None = None,
+                       *, original_question: str | None = None) -> None: ...
 
 # 自评闸拒答标记(System Prompt 逐字约定,T8):正文以它开头 → 落池
 _REFUSAL_MARKER = "【无法回答】"
@@ -61,7 +67,8 @@ class ChatService:
         store: SessionStore,
         llm: BaseChatModel,
         token_budget: int,
-        tools_builder: Callable[[str], Sequence[BaseTool]] | None = None,  # None → 无工具(纯 ch01 行为)
+        # (conversation_id, 用户原话) 两个位置参;None → 无工具(纯 ch01 行为)
+        tools_builder: Callable[[str, str], Sequence[BaseTool]] | None = None,
         tool_timeout_seconds: float = 5.0,
         tool_max_retries: int = 2,
         tool_retry_delay_seconds: float = 0.3,
@@ -98,7 +105,8 @@ class ChatService:
         second_recorded = False
 
         try:
-            tools = self.tools_builder(conversation_id) if self.tools_builder else []
+            # 用户原话走第 2 位置参:build_tools 侧透传给检索闸,落池存 original_question(G4)
+            tools = self.tools_builder(conversation_id, message) if self.tools_builder else []
             caller = self.llm.bind_tools(tools) if tools else self.llm
 
             # ── 第一次调用:流式攒 chunk(有 tool_calls 的回答正文通常为空,delta 自然不吐)──
@@ -118,7 +126,8 @@ class ChatService:
                 # 类问题可能不调 query_faq 直接拒答,闸若只钉工具路径池子会漏收问题
                 text = "".join(first_parts)
                 if text.startswith(_REFUSAL_MARKER) and self.low_conf_sink is not None:
-                    await self.low_conf_sink(message, "self_check", text[:200], conversation_id)
+                    await self.low_conf_sink(message, "self_check", text[:200], conversation_id,
+                                             original_question=message)
                 return
 
             # ── 执行工具:状态帧 + 回灌;错误兜底成文本,不中断对话 ──
@@ -160,7 +169,8 @@ class ChatService:
             # 位于正常路径第二次流之后:中途异常时不判定(部分文本不构成拒答)
             text = "".join(second_parts)
             if text.startswith(_REFUSAL_MARKER) and self.low_conf_sink is not None:
-                await self.low_conf_sink(message, "self_check", text[:200], conversation_id)
+                await self.low_conf_sink(message, "self_check", text[:200], conversation_id,
+                                         original_question=message)
         finally:
             # ch01 部分保存契约:中途异常时,已生成的文本兜底入历史,不丢已说话的部分
             if not first_recorded and first_parts:

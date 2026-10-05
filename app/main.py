@@ -11,7 +11,9 @@
 - session_factory 注入而 store 缺省 → 用注入工厂建 MysqlSessionStore(引擎仍由本函数建,仍 ping)
 - tools_builder 注入 → 覆盖默认工具集(单测假工具);缺省时有 session_factory 则
   partial(build_tools, session_factory, low_conf_sink=…) 五件套,否则(InMemory 单测形态)
-  空工具集退回纯文本行为。low_conf_sink 同款规则:仅生产形态构造(检索闸+自评闸共用落池通道)
+  空工具集退回纯文本行为。ChatService 以 (conversation_id, 用户原话) 两个位置参调用
+  tools_builder,partial 之后正好落到 build_tools 的 (conversation_id, user_message) 位置。
+  low_conf_sink 同款规则:仅生产形态构造(检索闸+自评闸共用落池通道)
 
 组合语义:store 注入时以 store 为准(不建引擎、不 ping),且默认工具集为空——build_tools
 的数字串 cid 契约只有自建引擎的生产路径能满足;注入 session_factory 又要真工具,请同时
@@ -58,7 +60,8 @@ def create_app(
     extraction_runnable: Runnable | None = None,
     store: SessionStore | None = None,       # 注入则跳过 DB(单测 hermetic)
     session_factory: async_sessionmaker[AsyncSession] | None = None,  # 注入则用之;与 store 同缺省才建引擎
-    tools_builder: Callable[[str], Sequence[BaseTool]] | None = None,  # 注入则覆盖默认工具集(单测假工具)
+    # 注入则覆盖默认工具集(单测假工具);签名同 ChatService 调用形态 (conversation_id, 用户原话)
+    tools_builder: Callable[[str, str], Sequence[BaseTool]] | None = None,
     job_runner: JobRunner | None = None,  # 注入则无论引擎形态都挂 /api/jobs(测试 fake registry)
 ):
     settings = settings or get_settings()
@@ -80,7 +83,7 @@ def create_app(
         # 退回 ch01 纯文本行为——要真工具请显式注入 tools_builder
         tools_builder = (
             partial(build_tools, session_factory, low_conf_sink=low_conf_sink)
-            if engine is not None else lambda cid: []
+            if engine is not None else lambda cid, user_message=None: []
         )
 
     @asynccontextmanager

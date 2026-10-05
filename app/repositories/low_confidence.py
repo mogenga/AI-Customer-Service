@@ -12,11 +12,16 @@ class LowConfidenceRepo:
         self.session = session
 
     async def insert(self, *, conversation_id: int | None, raw_question: str,
-                     source: str, reason: str | None) -> int:
-        """插一条并提交,返回主键(仓方法自带提交,与 knowledge_chunks/qa_staging 同约定)。"""
+                     source: str, reason: str | None,
+                     original_question: str | None = None) -> int:
+        """插一条并提交,返回主键(仓方法自带提交,与 knowledge_chunks/qa_staging 同约定)。
+
+        original_question(ch04 G4,默认 None 兼容旧调用):检索闸行 raw_question 存模型蒸馏
+        关键词,用户原话存这里;自评闸两条本就是原话,可不传。
+        """
         row = LowConfidenceQuestionORM(
             conversation_id=conversation_id, raw_question=raw_question,
-            source=source, reason=reason,
+            original_question=original_question, source=source, reason=reason,
         )
         self.session.add(row)
         await self.session.commit()

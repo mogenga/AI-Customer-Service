@@ -68,8 +68,27 @@ def test_build_tools_names_match_prompt(monkeypatch):
     from app.tools import build_tools
     from tests.test_prompts import TOOL_NAMES
 
-    tools = build_tools(object(), "1")
+    tools = build_tools(object(), "1", "能帮我代写论文吗")   # 三位置参形态(G4 user_message)
     assert [t.name for t in tools] == list(TOOL_NAMES)
+
+
+def test_build_tools_positional_user_message_contract(monkeypatch):
+    """G4 位置参契约:main 用 partial(build_tools, session_factory, low_conf_sink=…) 装配,
+    ChatService 以 (conversation_id, 用户原话) 两个位置参调用——原话必须落到第 2 位置参
+    user_message,关键字装配的 low_conf_sink 不被挤位(错位会静默丢用户原话)。"""
+    seen: dict = {}
+    monkeypatch.setattr(app.tools, "make_query_faq",
+                        lambda session_factory, settings, **kw: seen.update(kw))
+    monkeypatch.setattr(app.tools, "get_settings", lambda: Settings(
+        _env_file=None, llm_base_url="https://x", llm_api_key="k", llm_model="m"))
+    from functools import partial
+
+    from app.tools import build_tools
+
+    builder = partial(build_tools, object(), low_conf_sink="SINK")
+    builder("7", "能帮我代写论文吗")   # ChatService 的调用形态:两个位置参
+    assert seen == {"low_conf_sink": "SINK", "conversation_id": "7",
+                    "user_message": "能帮我代写论文吗"}
 
 
 async def test_lifespan_ping_fails_fast_when_db_unreachable():

@@ -45,14 +45,18 @@ def make_query_faq(
     rewriter=None,
     low_conf_sink=None,
     conversation_id: str | None = None,
+    user_message: str | None = None,
 ):
     """生产路径依赖懒构造(首调缓存);测试全 fake 注入。
 
     rewriter:改写 LLM,缺省懒构造 get_chat_model(settings, temperature=0)——
     与 ExtractionService.override_runnable 同款注入面,测试注入 fake(返回固定 JSON 的
     RunnableLambda),否则单测会真外呼改写模型。
-    low_conf_sink:make_low_conf_sink 产物,签名 (raw_question, source, reason, conversation_id)——
-    conversation_id 由本工厂闭包绑定(build_tools 传入);None = 不落池(ch01/单测形态)。
+    low_conf_sink:make_low_conf_sink 产物,签名 (raw_question, source, reason, conversation_id,
+    *, original_question=None)——conversation_id 由本工厂闭包绑定(build_tools 传入);
+    None = 不落池(ch01/单测形态)。
+    user_message(ch04 G4):用户原话,落池时经 original_question 传下去——落池行的
+    raw_question 是模型蒸馏出的工具 keyword,补知识要看用户原话;None = 不写该栏(旧调用兼容)。
     """
     settings = settings or get_settings()
     state: dict = {"embedder": embedder, "store": store,
@@ -74,7 +78,9 @@ def make_query_faq(
 
     async def _pool(raw_question: str, reason: str) -> None:
         if low_conf_sink is not None:   # sink 本体 best-effort 不抛,闸主流程不受旁路写库影响
-            await low_conf_sink(raw_question, "retrieval_low_conf", reason, conversation_id)
+            # raw_question 是模型 keyword(蒸馏关键词),用户原话另经 original_question 落栏
+            await low_conf_sink(raw_question, "retrieval_low_conf", reason, conversation_id,
+                                original_question=user_message)
 
     @tool
     async def query_faq(keyword: str, category: str = "") -> str:

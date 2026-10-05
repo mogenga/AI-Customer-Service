@@ -183,7 +183,7 @@ async def test_tool_path_sse_frame_order_and_user_id_passthrough():
         AIMessage(content="您的订单已由顺丰发出"),
     ])
     store = RecordingUserStore()
-    app = _app(model, store, tools_builder=lambda cid: [fake_query])
+    app = _app(model, store, tools_builder=lambda cid, user_message=None: [fake_query])
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream(
