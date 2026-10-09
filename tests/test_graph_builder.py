@@ -160,6 +160,25 @@ async def test_knowledge_pass_end_to_end():
     assert "7 天无理由退货" in sys_msg.content and "0.87" in sys_msg.content
 
 
+async def test_intent_llm_defaults_to_llm():
+    """intent_llm 缺省分支(T7 评审 Minor ①):不传 intent_llm 时意图与主力 Agent
+    共用同一模型,scripted 消费次序 = 意图 JSON → 回复。次序若颠倒,意图解析会落
+    「商品咨询」兜底、回复文本进不了最终消息,两处断言都会当场翻车。"""
+    model = ScriptedChatModel(scripted=[
+        AIMessage(content='{"intent": "物流"}'),
+        AIMessage(content="您的订单 1001 已发货,预计今日送达~"),
+    ])
+    store = InMemorySessionStore()
+    graph = build_graph(llm=model, settings=_settings(), store=store)  # intent_llm 缺省
+    result = await graph.ainvoke(_input("订单 1001 到哪了"), _config(Toolkit([], None, None)))
+
+    assert result["intent"] == "物流"
+    final = result["messages"][-1]
+    assert isinstance(final, AIMessage)
+    assert final.content == "您的订单 1001 已发货,预计今日送达~"
+    assert model.scripted == []   # 同一模型按拓扑次序消费完两段,无余量
+
+
 async def test_business_multi_step_end_to_end():
     agent_scripted = [
         AIMessage(content="", tool_calls=[
