@@ -108,7 +108,8 @@ def test_is_refusal_marker():
 
 
 def test_refusal_marker_byte_identity():
-    from app.services.chat_service import _REFUSAL_MARKER
+    # ch05 起标记唯一出处是图 agent 节点(旧 chat_service 已删),评估侧与线上逐字同源
+    from app.graph.nodes.agent import _REFUSAL_MARKER
     assert _REFUSAL_MARKER == "【无法回答】"
 
 

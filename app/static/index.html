@@ -593,7 +593,7 @@
     });
   }
 
-  // 纯函数:自评闸拒答标记(与 app/services/chat_service.py 的 _REFUSAL_MARKER 逐字同源)
+  // 纯函数:自评闸拒答标记(与 app/graph/nodes/agent.py 的 _REFUSAL_MARKER 逐字同源)
   function isRefusalText(raw) {
     return typeof raw === "string" && raw.startsWith("【无法回答】");
   }

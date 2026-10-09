@@ -1,5 +1,5 @@
 # app/services/low_confidence_sink.py
-"""落池通道注入面:检索闸(工具内)与自评闸(ChatService)共用。
+"""落池通道注入面:检索闸(query_faq 工具内)与自评闸(图 agent 节点)共用。
 
 best-effort 契约:入池失败只 warn 不抛——拒答主流程不能因旁路写库挂掉。
 conversation_id 兼容三种形态:int 原样;DB 数字串转 int;InMemory 的 c- 前缀等其余形态落 NULL。

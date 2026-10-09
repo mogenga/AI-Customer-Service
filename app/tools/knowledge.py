@@ -12,8 +12,9 @@ rerank_refusal_threshold → 低分落池——两者都返回拒答 hint。Rera
 包体)不由工具吞,直接抛给 ToolRegistry 兜底:工具内看到空结果即「真没检到」。
 出参按重排分数序 n=1..k,数组按 interleave_first_last 首尾放置(lost-in-the-middle)。
 
-依赖全懒构造(首调才建,闭包缓存):装配期(build_tools)不依赖 EMBED_API_KEY/Milvus/
-LLM 在线——缺 key 的失败发生在调用时,走 ToolRegistry 兜底而非工具装配炸(ch03 评审修复沿用)。
+依赖全懒构造(首调才建,闭包缓存):装配期(make_toolkit_builder)不依赖
+EMBED_API_KEY/Milvus/LLM 在线——缺 key 的失败发生在调用时,走 ToolRegistry 兜底而非
+工具装配炸(ch03 评审修复沿用)。
 """
 import json
 
@@ -53,7 +54,7 @@ def make_query_faq(
     与 ExtractionService.override_runnable 同款注入面,测试注入 fake(返回固定 JSON 的
     RunnableLambda),否则单测会真外呼改写模型。
     low_conf_sink:make_low_conf_sink 产物,签名 (raw_question, source, reason, conversation_id,
-    *, original_question=None)——conversation_id 由本工厂闭包绑定(build_tools 传入);
+    *, original_question=None)——conversation_id 由本工厂闭包绑定(make_toolkit_builder 传入);
     None = 不落池(ch01/单测形态)。
     user_message(ch04 G4):用户原话,落池时经 original_question 传下去——落池行的
     raw_question 是模型蒸馏出的工具 keyword,补知识要看用户原话;None = 不写该栏(旧调用兼容)。

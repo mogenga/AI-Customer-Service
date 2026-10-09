@@ -3,7 +3,9 @@ from app.prompts.chat import CUSTOMER_SERVICE_SYSTEM_PROMPT
 from app.prompts.extraction import build_extraction_prompt
 from app.prompts.query_rewrite import QUERY_REWRITE_SYSTEM_PROMPT
 
-# ch02 工具集五件套;prompt 的工具规则与 build_tools 的产出永不漂移
+# ch02 旧单一大杂烩 prompt(CUSTOMER_SERVICE_SYSTEM_PROMPT)宣告的五件套工具名;
+# ch05 起编排换 LangGraph 图,工具面经 Toolkit 装配(见 app/tools/make_toolkit_builder),
+# 本文件只钉旧 prompt 常量自身与其宣告的工具名不漂移
 TOOL_NAMES = ("query_order", "query_product", "query_logistics", "query_faq", "create_ticket")
 
 
@@ -24,7 +26,8 @@ def test_chat_prompt_forbids_fabrication_and_drops_pre_tool_wording():
 
 
 def test_system_prompt_has_citation_and_refusal():
-    # ch04:引用角标 + 自评拒答标记逐字一致(ChatService 按 startswith("【无法回答】") 检测)
+    # ch04:引用角标 + 自评拒答标记逐字一致(线上按 startswith("【无法回答】") 检测,
+    # ch05 起检测点在图 agent 节点)
     p = CUSTOMER_SERVICE_SYSTEM_PROMPT
     assert "[n]" in p and "【无法回答】" in p
     assert "一般规则" not in p                 # ch03 兜底条款必须删干净

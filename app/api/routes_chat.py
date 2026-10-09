@@ -32,7 +32,7 @@ from fastapi.sse import EventSourceResponse, format_sse_event
 from pydantic import BaseModel, Field
 
 from app.core.config import Settings
-from app.services.chat_service import ChatService
+from app.services.graph_service import GraphChatService
 
 
 class ChatRequest(BaseModel):
@@ -48,7 +48,7 @@ def _sse(event: dict[str, Any]) -> bytes:
     return format_sse_event(data_str=json.dumps(event, ensure_ascii=False))
 
 
-def create_chat_router(chat_service: ChatService, settings: Settings) -> APIRouter:
+def create_chat_router(chat_service: GraphChatService, settings: Settings) -> APIRouter:
     router = APIRouter()
 
     @router.post("/api/chat")

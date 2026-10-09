@@ -8,9 +8,10 @@
   不用「最后一块到位」的名次,那样两证据题上限只有 0.5,和单证据题放同一张图会被误读)。
 - 证据覆盖度:标准要点(去空白)是否作为子串出现在 Top-K 证据文本(question:answer)里,
   连续比例;要点为空的题返回 None(不参平均)。
-- is_refusal:答案是否带线上同款拒答标记(lstrip 容忍前导空白;字节与 chat_service 同源钉死)。
+- is_refusal:答案是否带线上同款拒答标记(lstrip 容忍前导空白;字节与线上自评闸同源
+  钉死——ch05 起标记唯一出处是 app.graph.nodes.agent._REFUSAL_MARKER,旧 chat_service 已删)。
 """
-from app.services.chat_service import _REFUSAL_MARKER
+from app.graph.nodes.agent import _REFUSAL_MARKER
 
 __all__ = [
     "norm", "hit_rank", "groups_of", "ranks_per_group", "recall_at", "rr",
