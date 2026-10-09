@@ -1,3 +1,108 @@
+# ch05 LangGraph Workflow 编排(意图路由 + ReAct 主力 Agent)
+
+> ch05 把 ch02 起的手写编排(ChatService)退役,`/api/chat` 唯一编排换成 LangGraph 图:
+> 七类意图路由四出口——知识路(检索预取 + 证据闸)、业务路(图内手绘 ReAct 环主力 Agent,
+> 查订单/物流/售后,步数/token 双停止条件防跑飞)、投诉/闲聊两模板路(固定话术,不进 LLM);
+> 聊天页新增「转人工/建工单」双按钮,SSE 新增 `reply`/`actions` 事件(见文末帧一览)。
+
+## 启动与建库
+
+```bash
+cp .env.example .env   # 若已配置 .env 则跳过(ch04 段评估三件套另需 JUDGE_MODEL 等)
+uv sync
+docker compose up -d   # MySQL 8.4 @3307 + Milvus standalone @19530(先起库,否则 fail-fast 拒启)
+uv run python -m app.jobs.build_knowledge --rebuild   # 知识库为空(刚跑完测试/评估)时先恢复 43 块演示态
+uv run uvicorn app.main:app --port 8000
+```
+
+**要看节点日志(验收 1/2/5)须让根 logger 可见**:uvicorn 默认日志配置不挂 root handler,
+`[node:...]` INFO 行默认不出现(`--log-level info` 只作用于 uvicorn 自己的 logger,同样无效)。
+验收演示用这条替代启动命令(节点行落 uvicorn.log,可直接 grep;直接看控制台输出亦可):
+
+```bash
+NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python -c \
+  "import logging; logging.basicConfig(level=logging.INFO); import uvicorn; uvicorn.run('app.main:app', port=8000, log_config=None)" \
+  2> uvicorn.log
+```
+
+## 五条验收(curl;中文 body 走文件,见 ch02 段 Windows 注意)
+
+### 验收 1 政策题:意图路由 + 强制检索节点
+
+```bash
+printf '{"user_id":"ch05-demo","message":"退货政策是什么"}' > body.json
+curl -sN --noproxy '*' -X POST localhost:8000/api/chat -H "Content-Type: application/json" --data-binary @body.json
+grep "node:" uvicorn.log | tail -4
+```
+
+SSE 帧序 `meta` → `sources`(证据全集,前端角标 [n] 数据源)→ 多条 `delta`(回答带 [n] 角标,
+引 7 天无理由退货、定制/生鲜除外等政策原文)→ `done`——**引证据作答,不是「【无法回答】」兜底**
+(若兜底 → 知识库为空,先 `build_knowledge --rebuild`)。日志形如:
+
+```
+INFO:app.graph.nodes.preprocess:[node:classify_intent] intent=退款退货 route=knowledge
+INFO:app.graph.nodes.retrieval:[node:retrieve_knowledge] n_evidence=10 top1_score=0.9607 thread_id=993
+INFO:app.graph.nodes.agent:[node:agent] route=knowledge steps=0/5 tokens+1357 over_limit=False tools=[]
+INFO:app.graph.nodes.turn_log:[node:log_turn] route=knowledge intent=退款退货 steps=1 tokens=1357 actions=[]
+```
+
+### 验收 2 订单物流题:ReAct 自调工具
+
+「订单 1001 的物流到哪了」(同上写 body.json 发送):SSE 帧序 `meta` → `delta`(开场白,可有可无)→
+`tool(query_logistics) running` → `tool done ok:true` → 多条 `delta`(承运商/运单号/最新动态)→ `done`;
+日志见 `[node:agent] route=business ... tools=['query_logistics']`。
+
+### 验收 3 投诉题:安抚话术 + 双按钮(行为分离)
+
+「我要投诉」:SSE 帧序 `meta` → `reply(kind=complaint)`(安抚话术整帧)→
+`actions(options=["human","ticket"], reason="complaint")` → `done`,零 tool/delta——投诉路不进 LLM。
+聊天页气泡后挂「转人工」「建工单」两钮:转人工纯前端模拟(系统提示条 + 客服气泡,零网络请求);
+建工单 POST /api/tickets 落 tickets 表(curl 等价复现):
+
+```bash
+curl -s -X POST localhost:8000/api/tickets -H "Content-Type: application/json" \
+  -d '{"conversation_id":"<meta 帧里的 cid>","description":"我要投诉","ticket_type":"投诉"}'
+# → {"ticket_no":"T...","message":"..."};查库确认(建单同时把会话置「已转人工」):
+docker exec cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service -e \
+  "SELECT ticket_no, ticket_type, status, conversation_id, created_at FROM tickets ORDER BY created_at DESC LIMIT 5;"
+```
+
+### 验收 4 闲聊:固定话术零模型
+
+「你好呀」:SSE 帧序 `meta` → `reply(kind=chitchat)`(「哈哈,和你聊天也很开心~ …」固定话术)→ `done`,
+零 tool/delta/sources;日志 `[node:log_turn] route=chitchat intent=闲聊 steps=0 tokens=0`——意图识别之外零模型调用。
+
+### 验收 5 复杂题:多步 ReAct
+
+「订单 1001 买的什么,现在到哪了」:SSE 两条 tool 轨迹(`query_order` running/done + `query_logistics`
+running/done)→ 多条 `delta`(商品 + 物流合答)→ `done`;日志形如:
+
+```
+INFO:app.graph.nodes.preprocess:[node:classify_intent] intent=订单 route=business
+INFO:app.graph.nodes.agent:[node:agent] route=business steps=0/5 tokens+379 over_limit=False tools=['query_order', 'query_logistics']
+INFO:app.graph.nodes.agent:[node:agent] route=business steps=1/5 tokens+767 over_limit=False tools=[]
+INFO:app.graph.nodes.turn_log:[node:log_turn] route=business intent=订单 steps=2 tokens=1146 actions=[]
+```
+
+`[node:log_turn] steps=2` 即 agent⇄tools ≥2 步(本例模型一步并发两查、次轮收敛;分步串行则 steps=3,同样达标)。
+
+## ch05 测试
+
+```bash
+uv run pytest -q   # 全量 379 passed、零 skip(MySQL+Milvus 起齐;库没起时集成用例自动 skip)
+# ⚠️ 集成测试会清空知识库(ch03 起惯例):跑完先 --rebuild 恢复演示态,再做任何演示/验收
+```
+
+## SSE 帧一览(ch05 新增 reply/actions)
+
+`delta`(流式正文)/ `tool`(工具徽章,ch02 起)/ `sources`(检索证据角标,ch04 起)/
+`low_conf`(拒答入池提示,ch04 起)之外,ch05 新增两帧:`reply` 携带固定话术整文
+(`kind`=complaint/chitchat/fallback,前端整帧渲染不逐字)、`actions` 携带建议动作按钮组
+(`options`=human/ticket 子集,`reason`=complaint/agent)——投诉出口固定给双动作,业务路由
+Agent 的 suggest_actions 控制工具(零副作用,只记录不执行)按需给。
+
+---
+
 # AI 客服系统 · ch02 Function Calling 工具链
 
 > ch01 纯对话 + ch02 单轮工具调用:模型自己决定调什么工具(查订单/商品/物流、FAQ 检索、建人工工单),
