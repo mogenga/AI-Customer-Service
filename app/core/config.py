@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     hybrid_candidates: int = 50             # hybrid 两路各召回条数
     faq_tool_timeout_seconds: float = 20.0  # query_faq 单独超时预算:含改写 LLM+embed+hybrid+rerank 多外呼,通用 5s 撑不住且重试 ×3
 
+    # ── ch05:LangGraph 编排(主力 Agent 双停止条件)──
+    agent_max_steps: int = 5        # agent 单轮工具调用步数上限:触顶不再 bind_tools 强制收敛
+    agent_max_tokens: int = 20000   # agent 单轮 token 消耗上限:触顶同上(防跑飞烧钱)
+
     @property
     def db_url(self) -> URL:
         # URL.create 而非字符串拼接:密码含 @ / : 等特殊字符时不会被截断错位

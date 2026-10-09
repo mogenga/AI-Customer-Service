@@ -1,0 +1,189 @@
+# app/graph/nodes/agent.py
+"""ReAct 主力 Agent 的两节点:agent(图内手绘 ReAct 环的「想」半步)与 tools(「做」半步),
+外加条件边路由 route_after_agent 与控制工具 suggest_actions。
+
+环的走法(组装任务连线):agent →(有 tool_calls)→ tools →(回灌)→ agent → … →
+(无 tool_calls)→ log_turn。停不下来就烧钱,双停止条件兜底:步数 agent_max_steps /
+token agent_max_tokens,判定用累加前的 state 值(即本步已耗);任一触顶不再 bind_tools,
+单调用强制收敛——模型没工具可调,只能给文本。
+
+工具面(协调裁定):agent 绑 business_tools + suggest_actions,不含 query_faq——知识路
+证据由检索节点预取(证据预取架构),agent 不补检索。suggest_actions 是控制工具:本体零
+副作用只回执文本,tools 节点拦截合成 ToolMessage 不真执行,动作全集 VALID_ACTIONS 过滤。
+
+自评闸沿 ch04 契约:最终收敛文本(无 tool_calls)以「【无法回答】」开头 → low_conf_sink
+落池(best-effort,None 跳过),拒答文本此时已对用户完整流出。token 计量:优先 provider
+的 usage_metadata.total_tokens,无计量场景(fake 单测/未回计量)用 tiktoken cl100k 近似,
+与 trimmer 同口径。
+"""
+import logging
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import tool
+from langgraph.types import StreamWriter
+
+from app.core.config import Settings
+from app.graph.prompts import (
+    AGENT_BUSINESS_SYSTEM_PROMPT,
+    AGENT_KNOWLEDGE_SYSTEM_PROMPT,
+    VALID_ACTIONS,
+)
+from app.graph.state import ChatGraphState, Toolkit
+from app.services.trimmer import _default_counter, trim_history
+from app.tools.registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
+
+SUGGEST_ACTIONS_NAME = "suggest_actions"
+
+# 自评闸拒答标记(System Prompt 逐字约定;与 app/services/chat_service.py 同源,过渡期并存)
+_REFUSAL_MARKER = "【无法回答】"
+
+# suggest_actions 的固定出参:合法动作为空给提示,非空确认记录(工具本体零副作用)
+_SUGGEST_EMPTY_HINT = "未包含合法建议动作(可用:human=转人工客服、ticket=建工单跟进),已忽略。"
+_SUGGEST_RECORDED = "已记录建议动作,会在回复中告知用户。"
+
+
+def _legal_actions(options: object) -> list[str]:
+    """VALID_ACTIONS 子集过滤:非法动作(如 police)丢弃;保序,不去重(去重归调用侧)。"""
+    if isinstance(options, str):   # 单测/弱模型可能给裸串,兜成单项
+        options = [options]
+    if not isinstance(options, list):
+        return []
+    return [o for o in options if o in VALID_ACTIONS]
+
+
+@tool
+async def suggest_actions(options: list[str]) -> str:
+    """在回复里向用户给出建议动作(只记录、不执行,绝无副作用,绝不自行建单)。
+    options 从合法动作中选:human=转人工客服,ticket=建工单跟进。
+    用户明确要人工、或你处理不了其诉求时调用。"""
+    legal = _legal_actions(options)
+    return _SUGGEST_RECORDED if legal else _SUGGEST_EMPTY_HINT
+
+
+def _system_prompt(state: ChatGraphState) -> str:
+    """按路由选 system prompt:knowledge 追加证据块(显式编号 [1]..[n] 从 1 起——
+    角标规则依赖证据列表序号,渲染含 question/answer/score);其余路原样,不带证据块。"""
+    if state.get("route") != "knowledge":
+        return AGENT_BUSINESS_SYSTEM_PROMPT
+    evidence = state.get("evidence") or []
+    if not evidence:
+        return AGENT_KNOWLEDGE_SYSTEM_PROMPT
+    lines = [
+        f"[{i}] Q: {e.get('question', '')} A: {e.get('answer', '')} (score: {e.get('score', '')})"
+        for i, e in enumerate(evidence, start=1) if isinstance(e, dict)
+    ]
+    return (AGENT_KNOWLEDGE_SYSTEM_PROMPT
+            + "\n\n## 本轮检索证据(引用哪条就在句末标注对应角标 [n],序号即下列编号)\n"
+            + "\n".join(lines))
+
+
+def _usage_tokens(acc: AIMessageChunk | None, in_messages: list[BaseMessage]) -> int:
+    """本步 token 消耗:优先 provider 的 usage_metadata.total_tokens(chunk 相加时
+    langchain 自动合并);无计量时 tiktoken cl100k 对输入各消息文本+输出正文近似。"""
+    usage = acc.usage_metadata if acc is not None else None
+    if usage and usage.get("total_tokens") is not None:
+        return int(usage["total_tokens"])
+    count = _default_counter()
+    out_text = acc.text if acc is not None else ""
+    in_text = sum(count(m.text if isinstance(m.text, str) else str(m.text)) for m in in_messages)
+    return in_text + count(out_text)
+
+
+def make_agent_node(llm: BaseChatModel, settings: Settings):
+    """agent 节点(闭包注入 LLM 与 Settings);LangGraph 注入 config(RunnableConfig,
+    configurable 里取 Toolkit/thread_id)与 writer(StreamWriter,发 SSE 事件帧)。"""
+
+    async def agent(state: ChatGraphState, config: RunnableConfig, writer: StreamWriter) -> dict:
+        configurable = config["configurable"]
+        toolkit: Toolkit = configurable["toolkit"]
+        thread_id = configurable.get("thread_id")
+
+        # 双停止条件:用累加前的 state 值判定(即本步已耗),>= 而非 >
+        over_limit = (state.get("agent_steps", 0) >= settings.agent_max_steps
+                      or state.get("agent_tokens", 0) >= settings.agent_max_tokens)
+
+        messages: list[BaseMessage] = [SystemMessage(content=_system_prompt(state))]
+        messages += trim_history(list(state.get("messages") or []), settings.history_token_budget)
+
+        # 超限强制收敛:不 bind_tools,模型没工具可调,只能给文本
+        caller = llm if over_limit else llm.bind_tools(list(toolkit.business_tools) + [suggest_actions])
+
+        acc: AIMessageChunk | None = None
+        async for chunk in caller.astream(messages, config):
+            if chunk.text:   # tool_calls 的回答正文通常为空,delta 自然不吐(与旧编排一致)
+                writer({"type": "delta", "content": chunk.text})
+            acc = chunk if acc is None else acc + chunk
+
+        tool_calls = list(acc.tool_calls or []) if acc is not None else []
+        text = acc.text if acc is not None else ""
+        usage = _usage_tokens(acc, messages)
+        final_ai = AIMessage(content=text, tool_calls=tool_calls)
+
+        logger.info("[node:agent] route=%s steps=%s/%s tokens+%s over_limit=%s tools=%s",
+                    state.get("route"), state.get("agent_steps", 0), settings.agent_max_steps,
+                    usage, over_limit, [tc.get("name") for tc in tool_calls])
+
+        # 自评闸(仅最终收敛文本判定;sink best-effort,None 跳过)
+        if not tool_calls and text.startswith(_REFUSAL_MARKER) and toolkit.low_conf_sink is not None:
+            user_message = state.get("user_message") or ""
+            await toolkit.low_conf_sink(user_message, "self_check", text[:200], thread_id,
+                                        original_question=user_message)
+
+        # agent_steps/agent_tokens 无 reducer,返回绝对值(累加前值 + 本步)
+        return {
+            "messages": [final_ai],
+            "turn_messages": [final_ai],
+            "agent_steps": state.get("agent_steps", 0) + 1,
+            "agent_tokens": state.get("agent_tokens", 0) + usage,
+        }
+
+    return agent
+
+
+def make_tools_node(settings: Settings):
+    """tools 节点(闭包注入 Settings):逐个消化最后一条 AIMessage 的 tool_calls。
+    suggest_actions 拦截合成 ToolMessage 不真执行;其余交 ToolRegistry(永不抛契约),
+    给前端发 running/done 状态帧。"""
+
+    async def tools(state: ChatGraphState, config: RunnableConfig, writer: StreamWriter) -> dict:
+        toolkit: Toolkit = config["configurable"]["toolkit"]
+        last = state["messages"][-1]
+        registry = ToolRegistry(toolkit.business_tools, settings.tool_timeout_seconds,
+                                settings.tool_max_retries, settings.tool_retry_delay_seconds)
+        tmsgs: list[ToolMessage] = []
+        actions: list[str] = []
+        for tc in last.tool_calls or []:
+            if tc.get("name") == SUGGEST_ACTIONS_NAME:
+                args = tc.get("args")
+                legal = _legal_actions(args.get("options") if isinstance(args, dict) else None)
+                actions += [a for a in legal if a not in actions]
+                writer({"type": "actions", "options": legal, "reason": "agent"})
+                tmsgs.append(ToolMessage(content=_SUGGEST_RECORDED if legal else _SUGGEST_EMPTY_HINT,
+                                         tool_call_id=tc.get("id") or ""))
+            else:
+                writer({"type": "tool", "name": tc.get("name", ""), "status": "running"})
+                tmsg, ok = await registry.execute(tc)
+                writer({"type": "tool", "name": tc.get("name", ""), "status": "done", "ok": ok})
+                tmsgs.append(tmsg)
+
+        out: dict = {"messages": tmsgs, "turn_messages": tmsgs}
+        if actions:
+            # 与既有 suggested_actions 合并(键无 reducer,整键覆盖会丢早前轮次动作)
+            prior = [a for a in (state.get("suggested_actions") or []) if a in VALID_ACTIONS]
+            out["suggested_actions"] = prior + [a for a in actions if a not in prior]
+        logger.info("[node:tools] tools=%s actions=%s",
+                    [tc.get("name") for tc in last.tool_calls or []], out.get("suggested_actions"))
+        return out
+
+    return tools
+
+
+def route_after_agent(state: ChatGraphState) -> str:
+    """条件边路由:最后一条消息带 tool_calls → tools(执行回灌再战);否则 → log_turn
+    (收敛,落库出图)。"""
+    messages = state.get("messages") or []
+    return "tools" if messages and getattr(messages[-1], "tool_calls", None) else "log_turn"
