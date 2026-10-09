@@ -1,13 +1,13 @@
 # app/graph/state.py
 """ch05 LangGraph 编排的地基:图状态 ChatGraphState、意图路由表、Toolkit 骨架。
 
-编排从手写服务类(ch02 ChatService)换成 StateGraph:节点只读写这份状态,
+编排原为手写服务类(ch02 ChatService,ch05 起退役),整体换成 StateGraph:节点只读写这份状态,
 边与路由由后续任务在这套键名上组装。键名/类型是全章契约,后续节点任务逐字引用,
 改动即漂移—— reducer 只配两条:messages 用 LangGraph 的 add_messages(对话历史
 按消息语义合并),turn_messages 用 operator.add(本轮新产生的消息纯追加,落历史用)。
 
-LowConfSink 与 app/services/chat_service.py 的同名 Protocol 在过渡期原样并存
-(旧文件 Task 9 才删),两处互不 import。
+LowConfSink 原与 ch02 ChatService 的同名 Protocol 逐字一致;旧文件已退役删除,
+本 Protocol 是唯一定义。
 """
 import operator
 from dataclasses import dataclass, field
@@ -17,7 +17,7 @@ from langchain_core.messages import BaseMessage
 from langchain_core.tools import BaseTool
 from langgraph.graph.message import add_messages
 
-# 低置信度落池通道(与 app/services/chat_service.py 现版逐字一致;Callable 表达不了
+# 低置信度落池通道(沿 ch04 落池通道签名;Callable 表达不了
 # keyword-only 增参,用 Protocol 钉全签名)
 class LowConfSink(Protocol):
     async def __call__(self, raw_question: str, source: str, reason: str,

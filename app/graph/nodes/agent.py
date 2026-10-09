@@ -46,10 +46,10 @@ logger = logging.getLogger(__name__)
 
 SUGGEST_ACTIONS_NAME = "suggest_actions"
 
-# 自评闸拒答标记(System Prompt 逐字约定;与 app/services/chat_service.py 同源,过渡期并存)
+# 自评闸拒答标记(System Prompt 逐字约定;沿 ch04 自评闸契约)
 _REFUSAL_MARKER = "【无法回答】"
 
-# 孤儿消毒的合成回执正文(逐字同 chat_service._CANCELLED_RESULT;旧文件 Task 9 才删,两处并存)
+# 孤儿消毒的合成回执正文(断连时合成 cancelled 回执,ch02 ChatService 语义移植)
 _CANCELLED_RESULT = json.dumps({"error": "cancelled"}, ensure_ascii=False)
 
 
@@ -57,7 +57,7 @@ def _sanitize_orphan_tool_calls(messages: list[BaseMessage]) -> list[BaseMessage
     """孤儿消毒:AIMessage(tool_calls) 申请了、却没有对应 ToolMessage 的 call id,
     合成回执 **就地插到该条 AIMessage 之后**,返回新列表(原列表零改动、不回写 state)。
 
-    检测语义逐字同 app/services/chat_service.py 的 _orphan_tool_call_ids(移植,R1 裁定);
+    检测语义移植自 ch02 ChatService 的 _orphan_tool_call_ids(R1 裁定);
     插入位置为 R2 复审更正:tool 须紧跟带 tool_calls 的 assistant,补尾会隔出下轮
     HumanMessage([... , AI(tc), Human, Tool])仍违反协议,就地插得 [..., AI(tc), Tool, Human]
     才双合规。多孤儿各自就地插(同条 AI 的多个申请单按 tool_calls 序紧邻补齐)。

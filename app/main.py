@@ -47,6 +47,7 @@ from app.api.routes_extract import create_extract_router
 from app.api.routes_jobs import create_jobs_router
 from app.api.routes_kb import create_kb_router
 from app.api.routes_rag_eval import create_rag_eval_router
+from app.api.routes_tickets import create_tickets_router
 from app.core.config import Settings, get_settings
 from app.core.jobs import JobRunner, build_default_registry
 from app.core.llm import get_chat_model
@@ -134,6 +135,9 @@ def create_app(
         # ch04 评估报告/编造台账(/api/rag-eval):同款条件;artifact_path 用默认
         # data/rag_eval.json 真文件(只读产物,指标不在 web 层重算)
         app.include_router(create_rag_eval_router(session_factory, settings))
+        # ch05 工单端点(/api/tickets):前端「建工单」按钮的后端面,内部直调 ch02
+        # make_create_ticket 工具本体(写 tickets 表 + 会话置「已转人工」),同款条件
+        app.include_router(create_tickets_router(session_factory))
 
     # ch04 作业运行器(白名单见 app/core/jobs.py):显式注入(测试 fake registry)→ 无论引擎
     # 形态都挂(设计决定:显式注入即强制挂载);缺省仅生产形态构造 build_default_registry

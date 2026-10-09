@@ -4,7 +4,7 @@ from app.prompts.extraction import build_extraction_prompt
 from app.prompts.query_rewrite import QUERY_REWRITE_SYSTEM_PROMPT
 
 # ch02 旧单一大杂烩 prompt(CUSTOMER_SERVICE_SYSTEM_PROMPT)宣告的五件套工具名;
-# ch05 起编排换 LangGraph 图,工具面经 Toolkit 装配(见 app/tools/make_toolkit_builder),
+# ch05 起编排换 LangGraph 图,工具面经 Toolkit 装配(见 app/tools/__init__.py),
 # 本文件只钉旧 prompt 常量自身与其宣告的工具名不漂移
 TOOL_NAMES = ("query_order", "query_product", "query_logistics", "query_faq", "create_ticket")
 
