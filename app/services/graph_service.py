@@ -26,6 +26,7 @@ from collections.abc import AsyncIterator, Callable
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import Overwrite
 
 from app.core.config import Settings
 from app.graph.state import Toolkit
@@ -75,7 +76,12 @@ class GraphChatService:
             "agent_steps": 0,
             "agent_tokens": 0,
             "suggested_actions": [],
-            "turn_messages": [],
+            # turn_messages 是 operator.add 通道:裸 [] 清不掉跨轮残留(checkpointer 逐轮
+            # 累加,第二轮起 log_turn 会把上一轮消息再落一遍库,store 历史 O(n²) 膨胀、
+            # 违反零重复落库)。Overwrite 在 input 超步整键替换为 [](langgraph 1.2.11
+            # BinaryOperatorAggregate 原生语义,实测两轮 store 恰好完整两轮)——与
+            # agent_steps/agent_tokens「input 显式清零」裁定同旨,机制因 reducer 而异。
+            "turn_messages": Overwrite(value=[]),
         }
 
         delta_parts: list[str] = []

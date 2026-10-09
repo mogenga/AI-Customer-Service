@@ -122,6 +122,29 @@ async def test_agent_multi_step_loop():
     assert any(isinstance(m, ToolMessage) for m in model.seen[1])
 
 
+async def test_agent_sanitizes_orphan_tool_calls_in_prompt_copy():
+    """孤儿消毒(R1 Important):state 里 AI(tool_calls) 无回执(checkpointer 断连残留
+    形态)时,喂模型的副本在孤儿后补合成回执,残缺序列不回灌 400;只消毒副本,
+    节点返回值零污染(不回写 state、不经 log_turn)。"""
+    model = ScriptedChatModel(scripted=[AIMessage(content="订单已发货,请查收~")])
+    node = make_agent_node(model, _settings())
+    state = {"route": "business",
+             "messages": [HumanMessage("订单 1001 到哪了"),
+                          AIMessage(content="", tool_calls=[
+                              {"name": "query_order", "args": {"order_id": "1001"}, "id": "call_x"}]),
+                          HumanMessage("再问一次,订单 1001 到哪了")]}
+    out = await node(state, _config(Toolkit([], None, None)), [].append)
+
+    # 喂模型的副本:孤儿 AI 之后有合成回执(末尾),协议序列完整
+    assert [type(m).__name__ for m in model.seen[0]] == [
+        "SystemMessage", "HumanMessage", "AIMessage", "HumanMessage", "ToolMessage"]
+    receipt = model.seen[0][-1]
+    assert receipt.tool_call_id == "call_x"
+    assert receipt.content == '{"error": "cancelled"}'
+    # 只动副本:节点产出仍是单条 AIMessage,消毒痕迹不进 state
+    assert [type(m).__name__ for m in out["messages"]] == ["AIMessage"]
+
+
 async def test_agent_stops_binding_tools_at_step_limit():
     # 首步已耗(agent_steps=1 >= agent_max_steps=1)→ 不 bind_tools,单调用强制收敛
     model = ScriptedChatModel(scripted=[AIMessage(content="步数已到上限,只能如实相告")])

@@ -8,7 +8,7 @@ LLM)、正常轮由 log_turn 落库(service finally 零重复追加)、中途炸
 互不污染(重灌语义依赖「checkpointer 空」前提)。
 """
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.core.config import Settings
@@ -127,3 +127,84 @@ async def test_events_yielded_verbatim():
 
     assert events == [{"type": "reply", "text": CHITCHAT_REPLY, "kind": "chitchat"}]
     assert agent_model.seen == [] and agent_model.binds == []   # 闲聊路 agent 未执行
+
+
+async def test_checkpointer_orphan_sanitized_next_turn():
+    """R1 Important 端到端:checkpointer 残留孤儿半轮(断连落在 agent→tools 窗口的
+    形态,update_state 等价注入),下轮 agent 喂模型的副本孤儿后有合成回执,残缺
+    序列不回灌 400;消毒只动副本,checkpointer 终态零污染。"""
+    intent_model = ScriptedChatModel(scripted=[AIMessage(content='{"intent": "物流"}')])
+    agent_model = ScriptedChatModel(scripted=[AIMessage(content="您的订单 1001 已发货~")])
+    store = InMemorySessionStore()
+    graph = build_graph(llm=agent_model, settings=_settings(), store=store,
+                        checkpointer=InMemorySaver(), intent_llm=intent_model)
+    toolkit = Toolkit([], None, None)
+    config = {"configurable": {"thread_id": "88", "toolkit": toolkit}}
+    await graph.aupdate_state(config, {"messages": [
+        HumanMessage(content="订单 1001 到哪了"),
+        AIMessage(content="", tool_calls=[
+            {"name": "query_order", "args": {"order_id": "1001"}, "id": "call_x"}]),
+    ]})
+
+    service = GraphChatService(graph, store, _settings(), lambda cid, msg: toolkit)
+    [ev async for ev in service.stream_reply("88", "再问一次,订单 1001 到哪了")]
+
+    # 喂模型的副本:孤儿 AI 之后有合成回执
+    receipt = agent_model.seen[0][-1]
+    assert isinstance(receipt, ToolMessage)
+    assert receipt.tool_call_id == "call_x"
+    assert receipt.content == '{"error": "cancelled"}'
+    # 只消毒副本:checkpointer 终态无 ToolMessage(孤儿序列不被回写),本轮正常收敛
+    state_msgs = (await graph.aget_state(config)).values["messages"]
+    assert [type(m).__name__ for m in state_msgs] == [
+        "HumanMessage", "AIMessage", "HumanMessage", "AIMessage"]
+
+
+async def test_aborted_stream_without_delta_saves_human_only():
+    """R1 Minor①:abort 且零 delta(首块前即炸,一帧未出)→ store 只新增 [HumanMessage]
+    (用户消息不丢,无空正文 AIMessage)。"""
+    intent_model = ScriptedChatModel(scripted=[AIMessage(content='{"intent": "物流"}')])
+    agent_model = ScriptedChatModel(pieces=["您好"], fail_at=0)   # 首块前即炸
+    store = InMemorySessionStore()
+    graph = build_graph(llm=agent_model, settings=_settings(), store=store,
+                        checkpointer=InMemorySaver(), intent_llm=intent_model)
+    service = GraphChatService(graph, store, _settings(), _no_tools)
+
+    got: list[dict] = []
+    with pytest.raises(RuntimeError, match="upstream exploded"):
+        async for ev in service.stream_reply("88", "订单到哪了"):
+            got.append(ev)
+
+    assert got == []   # 一帧未出
+    history = await store.get_history("88")
+    assert [type(m).__name__ for m in history] == ["HumanMessage"]
+    assert history[0].content == "订单到哪了"
+
+
+async def test_second_turn_skips_rehydrate_history_once():
+    """R1 Minor②:同一 service 连发两轮,第一轮正常落 checkpointer 后第二轮不再从
+    store 重灌(RF2 不重灌分支)——agent seen 里历史只出现一次(双灌会 count==2);
+    顺带钉两轮零重复落库(完成标志位语义不回归)。"""
+    intent_model = ScriptedChatModel(scripted=[
+        AIMessage(content='{"intent": "物流"}'), AIMessage(content='{"intent": "物流"}')])
+    agent_model = ScriptedChatModel(scripted=[
+        AIMessage(content="第一批已发货~"), AIMessage(content="第二批也发货了~")])
+    store = InMemorySessionStore()
+    graph = build_graph(llm=agent_model, settings=_settings(), store=store,
+                        checkpointer=InMemorySaver(), intent_llm=intent_model)
+    service = GraphChatService(graph, store, _settings(), _no_tools)
+
+    [ev async for ev in service.stream_reply("88", "第一批到哪了")]
+    [ev async for ev in service.stream_reply("88", "第二批到哪了")]
+
+    second = [m.content for m in agent_model.seen[1]]
+    assert second.count("第一批到哪了") == 1   # 不重灌:checkpointer 历史只进一次
+    assert second.count("第二批到哪了") == 1
+    # 喂模型序列(跳过打头 SystemMessage):历史 Human+AI + 本轮 Human,恰好在场一次
+    assert second[1:] == ["第一批到哪了", "第一批已发货~", "第二批到哪了"]
+    # 两轮零重复落库:store 恰好完整两轮,无重复追加
+    history = await store.get_history("88")
+    assert [type(m).__name__ for m in history] == [
+        "HumanMessage", "AIMessage", "HumanMessage", "AIMessage"]
+    assert [m.content for m in history] == [
+        "第一批到哪了", "第一批已发货~", "第二批到哪了", "第二批也发货了~"]
