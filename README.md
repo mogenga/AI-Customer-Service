@@ -17,12 +17,13 @@ uv run uvicorn app.main:app --port 8000
 
 **要看节点日志(验收 1/2/5)须让根 logger 可见**:uvicorn 默认日志配置不挂 root handler,
 `[node:...]` INFO 行默认不出现(`--log-level info` 只作用于 uvicorn 自己的 logger,同样无效)。
-验收演示用这条替代启动命令(节点行落 uvicorn.log,可直接 grep;直接看控制台输出亦可):
+验收演示用这条替代启动命令(节点行落 `/tmp/uvicorn.log`;想在控制台直接看,去掉末尾的
+`2> /tmp/uvicorn.log` 即可——带重定向后控制台就不再输出):
 
 ```bash
 NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python -c \
   "import logging; logging.basicConfig(level=logging.INFO); import uvicorn; uvicorn.run('app.main:app', port=8000, log_config=None)" \
-  2> uvicorn.log
+  2> /tmp/uvicorn.log
 ```
 
 ## 五条验收(curl;中文 body 走文件,见 ch02 段 Windows 注意)
@@ -32,7 +33,7 @@ NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python -c \
 ```bash
 printf '{"user_id":"ch05-demo","message":"退货政策是什么"}' > body.json
 curl -sN --noproxy '*' -X POST localhost:8000/api/chat -H "Content-Type: application/json" --data-binary @body.json
-grep "node:" uvicorn.log | tail -4
+grep "node:" /tmp/uvicorn.log | tail -4
 ```
 
 SSE 帧序 `meta` → `sources`(证据全集,前端角标 [n] 数据源)→ 多条 `delta`(回答带 [n] 角标,
@@ -48,33 +49,56 @@ INFO:app.graph.nodes.turn_log:[node:log_turn] route=knowledge intent=退款退�
 
 ### 验收 2 订单物流题:ReAct 自调工具
 
-「订单 1001 的物流到哪了」(同上写 body.json 发送):SSE 帧序 `meta` → `delta`(开场白,可有可无)→
-`tool(query_logistics) running` → `tool done ok:true` → 多条 `delta`(承运商/运单号/最新动态)→ `done`;
+```bash
+printf '{"user_id":"ch05-demo","message":"订单 1001 的物流到哪了"}' > body.json
+curl -sN --noproxy '*' -X POST localhost:8000/api/chat -H "Content-Type: application/json" --data-binary @body.json
+grep "node:" /tmp/uvicorn.log | tail -5
+```
+
+SSE 帧序 `meta` → `delta`(开场白,可有可无)→ `tool(query_logistics) running` →
+`tool done ok:true` → 多条 `delta`(承运商/运单号/最新动态)→ `done`;
 日志见 `[node:agent] route=business ... tools=['query_logistics']`。
 
 ### 验收 3 投诉题:安抚话术 + 双按钮(行为分离)
 
-「我要投诉」:SSE 帧序 `meta` → `reply(kind=complaint)`(安抚话术整帧)→
+```bash
+printf '{"user_id":"ch05-demo","message":"我要投诉"}' > body.json
+curl -sN --noproxy '*' -X POST localhost:8000/api/chat -H "Content-Type: application/json" --data-binary @body.json
+```
+
+SSE 帧序 `meta` → `reply(kind=complaint)`(安抚话术整帧)→
 `actions(options=["human","ticket"], reason="complaint")` → `done`,零 tool/delta——投诉路不进 LLM。
 聊天页气泡后挂「转人工」「建工单」两钮:转人工纯前端模拟(系统提示条 + 客服气泡,零网络请求);
-建工单 POST /api/tickets 落 tickets 表(curl 等价复现):
+建工单 POST /api/tickets 落 tickets 表(curl 等价复现,cid 填上面 `meta` 帧里的 conversation_id):
 
 ```bash
-curl -s -X POST localhost:8000/api/tickets -H "Content-Type: application/json" \
-  -d '{"conversation_id":"<meta 帧里的 cid>","description":"我要投诉","ticket_type":"投诉"}'
-# → {"ticket_no":"T...","message":"..."};查库确认(建单同时把会话置「已转人工」):
+printf '{"conversation_id":"<meta 帧里的 cid>","description":"我要投诉","ticket_type":"投诉"}' > body_ticket.json
+curl -s --noproxy '*' -X POST localhost:8000/api/tickets -H "Content-Type: application/json" --data-binary @body_ticket.json
+# → {"ticket_no":"T20261009011","message":"工单已创建,人工客服会尽快联系您"}(票号为日期+当日序号);查库确认(建单同时把会话置「已转人工」):
 docker exec cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service -e \
   "SELECT ticket_no, ticket_type, status, conversation_id, created_at FROM tickets ORDER BY created_at DESC LIMIT 5;"
 ```
 
 ### 验收 4 闲聊:固定话术零模型
 
-「你好呀」:SSE 帧序 `meta` → `reply(kind=chitchat)`(「哈哈,和你聊天也很开心~ …」固定话术)→ `done`,
+```bash
+printf '{"user_id":"ch05-demo","message":"你好呀"}' > body.json
+curl -sN --noproxy '*' -X POST localhost:8000/api/chat -H "Content-Type: application/json" --data-binary @body.json
+grep "node:" /tmp/uvicorn.log | tail -2
+```
+
+SSE 帧序 `meta` → `reply(kind=chitchat)`(「哈哈,和你聊天也很开心~ …」固定话术)→ `done`,
 零 tool/delta/sources;日志 `[node:log_turn] route=chitchat intent=闲聊 steps=0 tokens=0`——意图识别之外零模型调用。
 
 ### 验收 5 复杂题:多步 ReAct
 
-「订单 1001 买的什么,现在到哪了」:SSE 两条 tool 轨迹(`query_order` running/done + `query_logistics`
+```bash
+printf '{"user_id":"ch05-demo","message":"订单 1001 买的什么,现在到哪了"}' > body.json
+curl -sN --noproxy '*' -X POST localhost:8000/api/chat -H "Content-Type: application/json" --data-binary @body.json
+grep "node:" /tmp/uvicorn.log | tail -6
+```
+
+SSE 两条 tool 轨迹(`query_order` running/done + `query_logistics`
 running/done)→ 多条 `delta`(商品 + 物流合答)→ `done`;日志形如:
 
 ```
@@ -89,7 +113,8 @@ INFO:app.graph.nodes.turn_log:[node:log_turn] route=business intent=订单 steps
 ## ch05 测试
 
 ```bash
-uv run pytest -q   # 全量 379 passed、零 skip(MySQL+Milvus 起齐;库没起时集成用例自动 skip)
+NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run pytest -q   # 全量 379 passed、零 skip(MySQL+Milvus 起齐;库没起时集成用例自动 skip)
+# 前缀防本机注册表系统代理被 httpx 拾取(集成用例含真 embed 外呼,同 ch04 段先例)
 # ⚠️ 集成测试会清空知识库(ch03 起惯例):跑完先 --rebuild 恢复演示态,再做任何演示/验收
 ```
 
