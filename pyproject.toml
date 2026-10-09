@@ -8,6 +8,7 @@ dependencies = [
     "uvicorn[standard]>=0.34",
     "langchain>=1.0",
     "langchain-openai>=1.0",
+    "langgraph>=1.2",
     "pydantic-settings>=2.7",
     "tiktoken>=0.9",
     "sqlalchemy>=2.0",
