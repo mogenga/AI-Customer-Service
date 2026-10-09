@@ -334,6 +334,53 @@
     color: var(--orange-deep);
   }
 
+  /* ── 建议动作按钮组(ch05):reply 正文后的「转人工 / 建工单」独立钮 ── */
+  .act-group {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .act-btn {
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1;
+    padding: 6px 12px;
+    color: var(--orange-deep);
+    background: var(--white);
+    border: 2px solid var(--orange);
+    box-shadow: 3px 3px 0 var(--orange-soft);
+    cursor: pointer;
+    transition: transform 0.06s steps(2), box-shadow 0.06s steps(2), background 0.1s;
+  }
+  .act-btn:hover:not(:disabled) { background: var(--orange-soft); }
+  .act-btn:active:not(:disabled) { transform: translate(3px, 3px); box-shadow: 0 0 0 var(--orange-soft); }
+  .act-btn:disabled {
+    color: var(--ink-soft);
+    background: var(--line);
+    border-color: var(--ink-soft);
+    box-shadow: none;
+    cursor: not-allowed;
+  }
+
+  /* ── 系统提示条(ch05):转人工/建单结果等本地动作的居中系统气泡 ── */
+  .sys-note {
+    align-self: center;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--ink-soft);
+    background: #F4EFE5;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 4px 12px;
+    animation: pop 0.18s steps(3) both;
+  }
+  .sys-note.ok {
+    color: var(--orange-deep);
+    background: var(--orange-soft);
+    border-color: var(--orange);
+  }
+
   /* ── 欢迎快速提问 ────────────────────────── */
   .chips {
     display: flex;
@@ -661,6 +708,70 @@
     mountFeedback(ai);
   }
 
+  /* ══ ch05:reply/actions 事件 + 转人工/建工单按钮 ════════════════════
+     reply 帧整帧渲染进当前回合气泡(SSE 分支内);actions 帧挂建议动作按钮组:
+     转人工纯前端模拟(零网络请求),建工单才打 POST /api/tickets。
+     两钮互不绑定:各点各的,点了自身置灰,另一钮照常可点;不点则按钮组
+     随历史留在气泡里,继续发消息就是普通对话。 */
+
+  // 居中系统提示条(非对话双方,类似聊天软件的系统行;ok 点亮为橙色)
+  function addSysNote(text, ok) {
+    const note = document.createElement("div");
+    note.className = "sys-note" + (ok ? " ok" : "");
+    note.textContent = text;
+    chatEl.appendChild(note);
+    scrollBottom(true);
+    return note;
+  }
+
+  // actions 帧 → 当前回合气泡正文之后挂按钮组;建工单的 description 取
+  // 本回合用户消息原文(send 时记在 ai.userText),ticket_type 按建议来源分
+  function mountActions(ai, options, reason) {
+    if (!options.length) return;
+    const group = document.createElement("div");
+    group.className = "act-group";
+    const makeBtn = (label, onPick) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "act-btn";
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        if (b.disabled) return;
+        b.disabled = true;               // 只锁自己:互不绑定,另一钮照常
+        onPick();
+      });
+      return b;
+    };
+    if (options.includes("human")) {
+      group.appendChild(makeBtn("转人工", () => {
+        addSysNote("已转接人工客服");
+        addBubble("ai", "您好,我是客服小猫,请问有什么可以帮您的", "HUMAN");
+      }));
+    }
+    if (options.includes("ticket")) {
+      group.appendChild(makeBtn("建工单", async () => {
+        try {
+          const resp = await fetch("/api/tickets", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              conversation_id: conversationId,
+              description: ai.userText || "",
+              ticket_type: reason === "complaint" ? "投诉" : "咨询",
+            }),
+          });
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          const data = await resp.json();
+          addSysNote("工单已创建:" + data.ticket_no, true);
+        } catch {
+          addSysNote("建单失败,请稍后再试");
+        }
+      }));
+    }
+    ai.box.appendChild(group);
+    scrollBottom(false);
+  }
+
   /* ── 引用弹层:单例气泡卡,点角标开/换位,点外部关闭,同时只开一个 ── */
   const refPop = document.createElement("div");
   refPop.className = "ref-pop";
@@ -706,14 +817,14 @@
   });
 
   /* ── 气泡构造 ─────────────────────────────── */
-  function addBubble(role, text) {
+  function addBubble(role, text, tagText) {
     const row = document.createElement("div");
     row.className = "row " + role;
     const box = document.createElement("div");
     box.className = "bubble";
     const tag = document.createElement("div");
     tag.className = "tag";
-    tag.textContent = role === "user" ? "YOU" : "CAT·BOT";
+    tag.textContent = tagText || (role === "user" ? "YOU" : "CAT·BOT");
     let body;
     let raw = null;
     if (role === "ai") {
@@ -757,6 +868,7 @@
     addBubble("user", text);
 
     const ai = addBubble("ai", "");
+    ai.userText = text;   // ch05:本回合用户消息原文,建工单按钮的 description 取这里
     const cursor = document.createElement("span");
     cursor.className = "cursor";
     ai.body.after(cursor);
@@ -834,6 +946,18 @@
               ai.raw += ev.content;
               ai.body.innerHTML = renderMD(ai.raw);  // 流中整体重渲,demo 量级无压力
               scrollBottom(false);
+            } else if (ev.type === "reply") {
+              // ch05:固定话术整帧到(reply 不逐字),落当前回合气泡;
+              // 角标/反馈等收尾统一在流关闭后的 finishAiTurn 照常做
+              received = true;
+              ai.raw = ai.raw ? ai.raw + "\n" + ev.text : ev.text;
+              ai.body.innerHTML = renderMD(ai.raw);
+              scrollBottom(false);
+            } else if (ev.type === "actions") {
+              // ch05:建议动作按钮组(human=转人工 / ticket=建工单),
+              // 挂当前回合气泡正文之后;reason 决定建单的 ticket_type
+              received = true;
+              mountActions(ai, Array.isArray(ev.options) ? ev.options : [], ev.reason);
             } else if (ev.type === "error") {
               ai.box.classList.add("error");
               ai.raw += (ai.raw ? "\n" : "") + "[生成中断] " + ev.message;
