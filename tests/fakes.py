@@ -28,7 +28,9 @@ class ScriptedChatModel(BaseChatModel):
     def _llm_type(self) -> str:
         return "scripted-fake"
 
-    def _generate(self, messages: list[BaseMessage], **kwargs) -> ChatResult:
+    def _generate(self, messages: list[BaseMessage], *args, **kwargs) -> ChatResult:
+        # *args 兼容 langchain-core 1.x ainvoke 经 run_in_executor 的多位置实参
+        # (ch05 起意图节点 ainvoke 消费 scripted,此前只有 astream 走 _astream)
         if self.fail_at is not None:
             raise RuntimeError("upstream down" if self.fail_at == 0 else "upstream exploded")
         if self.scripted:
