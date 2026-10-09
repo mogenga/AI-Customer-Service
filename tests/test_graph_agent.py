@@ -123,9 +123,9 @@ async def test_agent_multi_step_loop():
 
 
 async def test_agent_sanitizes_orphan_tool_calls_in_prompt_copy():
-    """孤儿消毒(R1 Important):state 里 AI(tool_calls) 无回执(checkpointer 断连残留
-    形态)时,喂模型的副本在孤儿后补合成回执,残缺序列不回灌 400;只消毒副本,
-    节点返回值零污染(不回写 state、不经 log_turn)。"""
+    """孤儿消毒(R1 Important/R2 更正):state 里 AI(tool_calls) 无回执(checkpointer
+    断连残留形态)时,喂模型的副本里合成回执**紧跟孤儿 AI**(就地插入,R2 前的补尾
+    会隔出本轮 Human、OpenAI 协议仍 400);只消毒副本,节点返回值零污染。"""
     model = ScriptedChatModel(scripted=[AIMessage(content="订单已发货,请查收~")])
     node = make_agent_node(model, _settings())
     state = {"route": "business",
@@ -135,14 +135,30 @@ async def test_agent_sanitizes_orphan_tool_calls_in_prompt_copy():
                           HumanMessage("再问一次,订单 1001 到哪了")]}
     out = await node(state, _config(Toolkit([], None, None)), [].append)
 
-    # 喂模型的副本:孤儿 AI 之后有合成回执(末尾),协议序列完整
+    # 位置敏感断言:回执在孤儿 AI 之后、本轮 Human 之前([... AI(tc), Tool, Human])
     assert [type(m).__name__ for m in model.seen[0]] == [
-        "SystemMessage", "HumanMessage", "AIMessage", "HumanMessage", "ToolMessage"]
-    receipt = model.seen[0][-1]
+        "SystemMessage", "HumanMessage", "AIMessage", "ToolMessage", "HumanMessage"]
+    receipt = model.seen[0][3]
     assert receipt.tool_call_id == "call_x"
     assert receipt.content == '{"error": "cancelled"}'
     # 只动副本:节点产出仍是单条 AIMessage,消毒痕迹不进 state
     assert [type(m).__name__ for m in out["messages"]] == ["AIMessage"]
+
+    # 多孤儿各自就地插:每个孤儿 AI 后各跟自己的回执
+    model2 = ScriptedChatModel(scripted=[AIMessage(content="两单都已发货~")])
+    node2 = make_agent_node(model2, _settings())
+    state2 = {"route": "business",
+              "messages": [HumanMessage("订单 1 到哪了"),
+                           AIMessage(content="", tool_calls=[
+                               {"name": "query_order", "args": {"order_id": "1"}, "id": "c1"}]),
+                           HumanMessage("订单 2 到哪了"),
+                           AIMessage(content="", tool_calls=[
+                               {"name": "query_order", "args": {"order_id": "2"}, "id": "c2"}])]}
+    await node2(state2, _config(Toolkit([], None, None)), [].append)
+    assert [type(m).__name__ for m in model2.seen[0]] == [
+        "SystemMessage", "HumanMessage", "AIMessage", "ToolMessage",
+        "HumanMessage", "AIMessage", "ToolMessage"]
+    assert [m.tool_call_id for m in model2.seen[0] if isinstance(m, ToolMessage)] == ["c1", "c2"]
 
 
 async def test_agent_stops_binding_tools_at_step_limit():

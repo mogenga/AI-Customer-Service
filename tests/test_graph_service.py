@@ -149,8 +149,10 @@ async def test_checkpointer_orphan_sanitized_next_turn():
     service = GraphChatService(graph, store, _settings(), lambda cid, msg: toolkit)
     [ev async for ev in service.stream_reply("88", "再问一次,订单 1001 到哪了")]
 
-    # 喂模型的副本:孤儿 AI 之后有合成回执
-    receipt = agent_model.seen[0][-1]
+    # 位置敏感(R2):回执紧跟孤儿 AI,本轮 Human 在其后(OpenAI 协议合规序)
+    assert [type(m).__name__ for m in agent_model.seen[0]] == [
+        "SystemMessage", "HumanMessage", "AIMessage", "ToolMessage", "HumanMessage"]
+    receipt = agent_model.seen[0][3]
     assert isinstance(receipt, ToolMessage)
     assert receipt.tool_call_id == "call_x"
     assert receipt.content == '{"error": "cancelled"}'

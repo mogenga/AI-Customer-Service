@@ -18,8 +18,10 @@ token agent_max_tokens,判定用累加前的 state 值(即本步已耗);任一�
 
 喂模型前孤儿消毒(R1 评审裁定,移植 ch02 ChatService 同款):断连/异常落在 agent→tools
 窗口时,checkpointer 残留「AI(tool_calls) 无回执」半轮,原样回灌给上游会 400 且该会话
-每轮复现。每次 LLM 调用前对喂给模型的 messages 副本消毒:孤儿 call id 补合成回执
-ToolMessage;只动副本(trim_history 产物,append 不触 state)、不回写、不经 log_turn 落库。
+每轮复现。每次 LLM 调用前对喂给模型的 messages 副本消毒:合成回执 ToolMessage **就地
+插到孤儿 AIMessage 之后**(R2 复审更正:tool 须紧跟带 tool_calls 的 assistant——下轮
+HumanMessage 经 add_messages 已排在孤儿之后,补尾得 [..., AI(tc), Human, Tool] 照样
+400);只动副本(重建新列表)、不回写、不经 log_turn 落库。
 """
 import json
 import logging
@@ -51,22 +53,26 @@ _REFUSAL_MARKER = "【无法回答】"
 _CANCELLED_RESULT = json.dumps({"error": "cancelled"}, ensure_ascii=False)
 
 
-def _orphan_tool_call_ids(messages: list[BaseMessage]) -> list[str]:
-    """孤儿 tool call id:AIMessage(tool_calls) 申请了、却没有对应 ToolMessage 的 call id。
+def _sanitize_orphan_tool_calls(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """孤儿消毒:AIMessage(tool_calls) 申请了、却没有对应 ToolMessage 的 call id,
+    合成回执 **就地插到该条 AIMessage 之后**,返回新列表(原列表零改动、不回写 state)。
 
-    断连/异常落在 agent→tools 窗口(agent 已 checkpoint、回执未入)时,checkpointer
-    里的残缺序列下轮原样回灌给上游会 400(逐字移植 app/services/chat_service.py 同名函数)。
+    检测语义逐字同 app/services/chat_service.py 的 _orphan_tool_call_ids(移植,R1 裁定);
+    插入位置为 R2 复审更正:tool 须紧跟带 tool_calls 的 assistant,补尾会隔出下轮
+    HumanMessage([... , AI(tc), Human, Tool])仍违反协议,就地插得 [..., AI(tc), Tool, Human]
+    才双合规。多孤儿各自就地插(同条 AI 的多个申请单按 tool_calls 序紧邻补齐)。
     """
     answered = {m.tool_call_id for m in messages if isinstance(m, ToolMessage)}
-    orphans: list[str] = []
+    out: list[BaseMessage] = []
     for m in messages:
+        out.append(m)
         if not isinstance(m, AIMessage):
             continue
         for tc in m.tool_calls or []:
             call_id = tc.get("id")
-            if call_id and call_id not in answered and call_id not in orphans:
-                orphans.append(call_id)
-    return orphans
+            if call_id and call_id not in answered:
+                out.append(ToolMessage(content=_CANCELLED_RESULT, tool_call_id=call_id))
+    return out
 
 # suggest_actions 的固定出参:合法动作为空给提示,非空确认记录(工具本体零副作用)
 _SUGGEST_EMPTY_HINT = "未包含合法建议动作(可用:human=转人工客服、ticket=建工单跟进),已忽略。"
@@ -136,10 +142,10 @@ def make_agent_node(llm: BaseChatModel, settings: Settings):
         messages: list[BaseMessage] = [SystemMessage(content=_system_prompt(state))]
         messages += trim_history(list(state.get("messages") or []), settings.history_token_budget)
 
-        # 孤儿消毒:只动喂模型的副本(trim_history 已返回新列表,append 不触 state),
-        # 合成回执补在消息列表末尾(残留形态下孤儿 AI 恒为末条,恰构成合法回灌协议)
-        for call_id in _orphan_tool_call_ids(messages):
-            messages.append(ToolMessage(content=_CANCELLED_RESULT, tool_call_id=call_id))
+        # 孤儿消毒(R2 复审更正):合成回执**就地插到孤儿 AIMessage 之后**——下轮
+        # HumanMessage 经 add_messages 已排在孤儿之后,补尾得 [..., AI(tc), Human, Tool]
+        # 照样 400;重建新列表,零回写 state、不经 log_turn 落库
+        messages = _sanitize_orphan_tool_calls(messages)
 
         # 超限强制收敛:不 bind_tools,模型没工具可调,只能给文本
         caller = llm if over_limit else llm.bind_tools(list(toolkit.business_tools) + [suggest_actions])
