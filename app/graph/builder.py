@@ -28,7 +28,7 @@ from app.core.config import Settings
 from app.graph.nodes.agent import make_agent_node, make_tools_node, route_after_agent
 from app.graph.nodes.preprocess import make_classify_intent, resolve_ctx, route_by_intent
 from app.graph.nodes.replies import chitchat_reply, complaint_reply, fallback_reply
-from app.graph.nodes.retrieval import confidence_gate, gate_route, retrieve_knowledge
+from app.graph.nodes.retrieval import confidence_gate, gate_route, make_retrieve_knowledge
 from app.graph.nodes.turn_log import make_log_turn
 from app.graph.state import ChatGraphState
 from app.services.session_store import SessionStore
@@ -47,7 +47,7 @@ def build_graph(*, llm: BaseChatModel, settings: Settings, store: SessionStore,
     # 节点注册名逐字(名字即拓扑契约,路由函数返回值按名字寻址)
     builder.add_node("resolve_ctx", resolve_ctx)
     builder.add_node("classify_intent", make_classify_intent(intent_llm))
-    builder.add_node("retrieve_knowledge", retrieve_knowledge)
+    builder.add_node("retrieve_knowledge", make_retrieve_knowledge(settings))
     builder.add_node("confidence_gate", confidence_gate)
     builder.add_node("agent", make_agent_node(llm, settings))
     builder.add_node("tools", make_tools_node(settings))

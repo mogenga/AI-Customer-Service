@@ -2,7 +2,7 @@
 # /api/chat 端到端(ch05:LangGraph 图是唯一编排)。
 # 注:路由层断连兜底(gen finally 中 aclose)无法经 httpx ASGITransport 模拟 ——
 # 该传输在客户端提前退出时仍把 app 跑完,断连不会到达应用。
-# 服务层断连契约已由 tests/test_graph_service.py::test_aborted_stream_saves_partial_reply 钉住;
+# 服务层断连契约已由 tests/test_graph_service.py::test_aborted_stream_saves_partial_text 钉住;
 # 路由层兜底由 T8 规格评审以直接探针验证(弃 aclose → 历史 2 条 vs 0 条)。
 #
 # 模型注入形态:意图识别与主力 Agent 缺省共用注入的 chat_model,scripted 按拓扑次序

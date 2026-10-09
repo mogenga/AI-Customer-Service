@@ -59,7 +59,7 @@ def test_route_nodes_mapping():
 def test_state_declares_all_keys():
     assert set(ChatGraphState.__annotations__) == {
         "messages", "user_message", "resolved_question", "intent", "route",
-        "evidence", "evidence_ok", "reply_text", "agent_steps", "agent_tokens",
+        "evidence", "evidence_ok", "evidence_pooled", "reply_text", "agent_steps", "agent_tokens",
         "suggested_actions", "turn_messages",
     }
 

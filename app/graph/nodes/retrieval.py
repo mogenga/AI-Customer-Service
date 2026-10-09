@@ -1,54 +1,77 @@
 # app/graph/nodes/retrieval.py
-"""知识路两件:检索节点 retrieve_knowledge、置信度闸 confidence_gate(附条件边路由
-gate_route)。复用 ch04 检索器与检索闸,本章零检索逻辑重写——节点只是程序化调用
-query_faq 工具本体(ch04 make_query_faq 产物),改写/检索/落池全在工具内继承;
-闸做最简判定(证据非空即过),零召回/低分在 ch04 工具内已落池,这里只看空不空,
-拦截交给 fallback_reply 节点回固定兜底话术,不进 Agent。
+"""知识路两件:检索节点 retrieve_knowledge(工厂 make_retrieve_knowledge)、置信度闸
+confidence_gate(附条件边路由 gate_route)。复用 ch04 检索器与检索闸,本章零检索逻辑
+重写——节点只是程序化调用 query_faq 工具本体(ch04 make_query_faq 产物),改写/检索/
+落池全在工具内继承;闸做最简判定(证据非空即过),零召回/低分在 ch04 工具内已落池,
+这里只看空不空,拦截交给 fallback_reply 节点回固定兜底话术,不进 Agent。
 
 依赖取用沿全章约定:config: RunnableConfig 由 LangGraph 注入,configurable 里拿
 Toolkit 与 thread_id;writer: StreamWriter 由 LangGraph 注入(单参 callable),
-单测直接传 list.append 收集。
+单测直接传 list.append 收集。Settings 经工厂闭包注入(make_agent_node/make_tools_node
+同款闭包模式)——faq_tool_timeout_seconds 是 query_faq 整段外呼预算(改写 LLM+embed+
+hybrid+rerank 多次外呼),asyncio.wait_for 到点即降级,上游抖动不再挂死整轮。
 """
+import asyncio
 import json
 import logging
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import StreamWriter
 
+from app.core.config import Settings
 from app.graph.state import ChatGraphState
+from app.tools.knowledge import _HINT_GATE
 
 logger = logging.getLogger(__name__)
 
 
-async def retrieve_knowledge(state: ChatGraphState, config: RunnableConfig,
-                             writer: StreamWriter) -> dict:
-    """检索节点:resolved_question 交 query_faq(ch04 工具本体),出参 JSON 取 results。
+def make_retrieve_knowledge(settings: Settings):
+    """检索节点工厂(闭包注入 Settings);图内节点名 retrieve_knowledge 保持不变。"""
 
-    有证据 → writer 发一次 sources 事件(items 即证据全集,前端角标 [n] 引用与
-    Agent 侧同源)+ 返回 {"evidence": results};query_faq 缺席/调用抛错/出参 JSON 坏
-    一律降级 {"evidence": []}——绝不向图抛异常(预处理节点同款纪律),空证据由闸
-    拦去兜底话术,宁拒答不炸图。
-    """
-    configurable = config["configurable"]
-    thread_id = configurable.get("thread_id")
-    query_faq = configurable["toolkit"].query_faq
-    results: list[dict] = []
-    if query_faq is not None:
-        try:
-            raw = await query_faq.ainvoke(
-                {"keyword": state["resolved_question"], "category": ""})
-            results = json.loads(raw).get("results") or []
-        except Exception:  # noqa: BLE001 —— 工具挂/RerankInvalidError/出参坏都降级,不炸图
-            logger.warning("[node:retrieve_knowledge] query_faq 调用/出参异常,证据置空",
-                           exc_info=True)
-            results = []
+    async def retrieve_knowledge(state: ChatGraphState, config: RunnableConfig,
+                                 writer: StreamWriter) -> dict:
+        """检索节点:resolved_question 交 query_faq(ch04 工具本体),出参 JSON 取 results。
+
+        有证据 → writer 发一次 sources 事件(items 即证据全集,前端角标 [n] 引用与
+        Agent 侧同源)+ 返回 {"evidence": results};query_faq 缺席/调用抛错/超时/出参
+        JSON 坏一律降级 {"evidence": []}——绝不向图抛异常(预处理节点同款纪律),空证据
+        由闸拦去兜底话术,宁拒答不炸图。
+
+        evidence_pooled:证据空时「是否确已在检索闸落池」的唯一事实源。出参 hint 与
+        ch04 落池分支逐字同源(_HINT_GATE 即落池 hint;_HINT_MISS 是空关键词的不落池
+        守卫),异常/None/非闸 hint 一律 False;有证据时恒 False。fallback_reply 只在此
+        为真时发 low_conf 帧——后两源没落池,谎报「已入池」会误导用户。
+        """
+        configurable = config["configurable"]
+        thread_id = configurable.get("thread_id")
+        query_faq = configurable["toolkit"].query_faq
+        results: list[dict] = []
+        hint: str | None = None
+        if query_faq is not None:
+            try:
+                raw = await asyncio.wait_for(   # 整段外呼预算,到点 TimeoutError 走下面降级
+                    query_faq.ainvoke({"keyword": state["resolved_question"], "category": ""}),
+                    settings.faq_tool_timeout_seconds)
+                payload = json.loads(raw)
+                results = payload.get("results") or []
+                hint = payload.get("hint")
+            except Exception:  # noqa: BLE001 —— 工具挂/超时/RerankInvalidError/出参坏都降级,不炸图
+                logger.warning("[node:retrieve_knowledge] query_faq 调用/出参异常或超时"
+                               "(>%ss),证据置空", settings.faq_tool_timeout_seconds,
+                               exc_info=True)
+                results = []
+        evidence_pooled = False
         if results:   # 空证据不发空 sources 事件(零召回/低分闸在 ch04 工具内已落池)
             writer({"type": "sources", "conversation_id": thread_id, "items": results})
-    scores = [e.get("score") for e in results
-              if isinstance(e, dict) and isinstance(e.get("score"), (int, float))]
-    logger.info("[node:retrieve_knowledge] n_evidence=%s top1_score=%s thread_id=%s",
-                len(results), max(scores) if scores else "-", thread_id)
-    return {"evidence": results}
+        else:
+            evidence_pooled = hint == _HINT_GATE   # 只有闸拦这一源真落了池
+        scores = [e.get("score") for e in results
+                  if isinstance(e, dict) and isinstance(e.get("score"), (int, float))]
+        logger.info("[node:retrieve_knowledge] n_evidence=%s top1_score=%s pooled=%s thread_id=%s",
+                    len(results), max(scores) if scores else "-", evidence_pooled, thread_id)
+        return {"evidence": results, "evidence_pooled": evidence_pooled}
+
+    return retrieve_knowledge
 
 
 async def confidence_gate(state: ChatGraphState) -> dict:

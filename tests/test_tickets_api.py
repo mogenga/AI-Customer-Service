@@ -1,12 +1,13 @@
 # tests/test_tickets_api.py
-"""POST /api/tickets 集成测试(ch05 T10):真 MySQL,先 docker compose up -d。
+"""POST /api/tickets 测试(ch05 T10):只有真库通路径挂 integration(先 docker compose up -d)。
 
 端点是前端「建工单」按钮的后端面,内部直调 ch02 make_create_ticket 工具本体,本文件
-只钉三件事:①真库通路径——先经 conversations 表造一通会话拿数字 id,POST 后查
-tickets 新行(description/ticket_type/conversation_id 对得上)与 conversations.status
-==「已转人工」;②conversation_id 非数字串 → 400(分支在探库前,session_factory 不被触);
-③工具失败 → 503(bomb 工厂开 session 前即炸,前端展示「建单失败」)。跑后按具体
-ticket_no/会话 id 删除清理恢复现场(先例 test_repositories)。
+只钉三件事:①真库通路径(integration 标记)——先经 conversations 表造一通会话拿数字
+id,POST 后查 tickets 新行(description/ticket_type/conversation_id 对得上)与
+conversations.status ==「已转人工」;②conversation_id 非数字串 → 400(分支在探库前,
+session_factory 不被触,不依赖真库);③工具失败 → 503(bomb 工厂开 session 前即炸,
+前端展示「建单失败」,不依赖真库)。②③ 无库可跑,留在快测链(-m "not integration");
+跑①后按具体 ticket_no/会话 id 删除清理恢复现场(先例 test_repositories)。
 """
 import uuid
 
@@ -14,8 +15,6 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import delete
-
-pytestmark = pytest.mark.integration
 
 from app.api.routes_tickets import create_tickets_router
 from app.db.models import ConversationORM, TicketORM
@@ -34,6 +33,7 @@ def _boom_factory(*_a, **_k):
     raise RuntimeError("db down")
 
 
+@pytest.mark.integration
 async def test_create_ticket_writes_row_and_flips_status(session_factory):
     """通路径:200 + ticket_no/message;tickets 新行三字段对得上;会话置「已转人工」。"""
     async with session_factory() as s:

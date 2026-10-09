@@ -72,6 +72,7 @@ class GraphChatService:
             "route": None,
             "evidence": None,
             "evidence_ok": None,
+            "evidence_pooled": None,
             "reply_text": None,
             "agent_steps": 0,
             "agent_tokens": 0,

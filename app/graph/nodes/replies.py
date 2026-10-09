@@ -5,7 +5,8 @@
 经 writer: StreamWriter 把事件帧流出(reply 正文帧,投诉再补 actions 帧、兜底再补
 low_conf 信号帧),把 AIMessage 写进状态。fallback 只发信号不落池:零召回/低分的
 入池在 ch04 检索闸(query_faq 工具内)已完成,这里 conversation_id 取 config 注入
-的 thread_id,只补前端提示信号。
+的 thread_id;low_conf 帧**仅当 state.evidence_pooled 为真**(即证据空确因闸拦落池)
+才发——空关键词/超时等未落池的空证据源不帧,信号帧与真实落池一一对应。
 
 消息落库分工(裁定,全章勿改):每个产消息节点自己同时写 messages 与 turn_messages
 两键;log_turn(turn_log.py)只持久化 + 打日志,不再产出消息。
@@ -44,10 +45,13 @@ async def complaint_reply(state: ChatGraphState, writer: StreamWriter) -> dict:
 
 async def fallback_reply(state: ChatGraphState, config: RunnableConfig,
                          writer: StreamWriter) -> dict:
-    """兜底出口(知识路证据闸拦截后):流拒答话术,补 low_conf 信号帧(池已在检索闸落库)。"""
+    """兜底出口(知识路证据闸拦截后):流拒答话术;仅当真在检索闸落了池
+    (evidence_pooled=True,检索节点与 ch04 闸逐字同源解析 hint 得来)才补 low_conf
+    信号帧——空关键词/工具超时等空证据源没落池,发帧即谎报「已入池」。"""
     thread_id = config["configurable"].get("thread_id")
     writer({"type": "reply", "text": FALLBACK_REPLY, "kind": "fallback"})
-    writer({"type": "low_conf", "conversation_id": thread_id, "source": "retrieval_low_conf"})
+    if state.get("evidence_pooled"):
+        writer({"type": "low_conf", "conversation_id": thread_id, "source": "retrieval_low_conf"})
     return {
         "reply_text": FALLBACK_REPLY,
         "messages": [AIMessage(content=FALLBACK_REPLY)],

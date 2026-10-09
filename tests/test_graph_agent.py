@@ -162,23 +162,26 @@ async def test_agent_sanitizes_orphan_tool_calls_in_prompt_copy():
 
 
 async def test_agent_stops_binding_tools_at_step_limit():
-    # 首步已耗(agent_steps=1 >= agent_max_steps=1)→ 不 bind_tools,单调用强制收敛
+    # 首步已耗(agent_steps=1 >= agent_max_steps=1)→ 业务工具全屏蔽,只绑 suggest_actions
+    # 单工具强制收敛(F4:spec §5「不能答则明说并建议转人工」在超限时仍须可达)
     model = ScriptedChatModel(scripted=[AIMessage(content="步数已到上限,只能如实相告")])
     node = make_agent_node(model, _settings(agent_max_steps=1))
     tk = Toolkit([fake_query_order], None, None)
     state = {"route": "business", "messages": [HumanMessage("q")], "agent_steps": 1, "agent_tokens": 0}
     out = await node(state, _config(tk), [].append)
 
-    assert model.binds == []                       # 全程没绑过工具
+    bound = [t.name for t in model.binds[-1]]
+    assert bound == [SUGGEST_ACTIONS_NAME]                             # 恰为单工具
+    assert not set(bound) & {t.name for t in tk.business_tools}        # 业务工具不可达(收敛不变式)
     assert not out["messages"][0].tool_calls
     assert out["agent_steps"] == 2
 
-    # 第二停止条件(token 预算触顶)同款:也不绑
+    # 第二停止条件(token 预算触顶)同款:同样只留 suggest_actions
     model2 = ScriptedChatModel(scripted=[AIMessage(content="预算已到,如实相告")])
     node2 = make_agent_node(model2, _settings(agent_max_tokens=100))
     state2 = {"route": "business", "messages": [HumanMessage("q")], "agent_steps": 0, "agent_tokens": 100}
     await node2(state2, _config(tk), [].append)
-    assert model2.binds == []
+    assert [t.name for t in model2.binds[-1]] == [SUGGEST_ACTIONS_NAME]
 
 
 async def test_agent_knowledge_path_injects_evidence_into_system():
@@ -196,6 +199,38 @@ async def test_agent_knowledge_path_injects_evidence_into_system():
     assert "退货政策是什么" in sys_msg.content   # 证据 question 进了 system
     assert "0.87" in sys_msg.content            # 证据 score 进了 system
     assert "[1]" in sys_msg.content             # 显式角标从 1 起
+
+
+async def test_agent_evidence_labels_follow_n_not_position():
+    """F2:证据块角标取 e["n"](重排分序 = 前端 sources 事件的角标键),不取列表位置——
+    列表是 interleave_first_last 重排产物(位置 i 的 n ≠ i),按位置编号会让前端点 [2]
+    弹出另一条证据;非 dict 畸形条目渲染前滤掉,不占号。"""
+    model = ScriptedChatModel(scripted=[AIMessage(content="共三条 [1][10][2]")])
+    node = make_agent_node(model, _settings())
+    evidence = [{"n": 1, "question": "q1", "answer": "a1", "score": 0.9},
+                {"n": 10, "question": "q10", "answer": "a10", "score": 0.8},   # interleave 尾→中段
+                {"n": 2, "question": "q2", "answer": "a2", "score": 0.7}]
+    state = {"route": "knowledge", "evidence": evidence, "messages": [HumanMessage("q")]}
+    await node(state, _config(Toolkit([], None, None)), [].append)
+
+    def _labels(content: str) -> list[str]:
+        block = content.split("## 本轮检索证据")[1]   # 只数证据块里的行首编号
+        return [ln.split("]")[0][1:] for ln in block.splitlines() if ln.startswith("[")]
+
+    labels = _labels(model.seen[0][0].content)
+    assert labels == ["1", "10", "2"]                              # 逐位取 n,不是 1/2/3 位置序
+    assert set(labels) == {str(e["n"]) for e in evidence}          # 集合恒等于前端角标键集
+
+    # 畸形条目(非 dict)滤掉不占号:[1] 后直接 [2],没有位置序的假 [2]/[3] 漂移
+    model2 = ScriptedChatModel(scripted=[AIMessage(content="ok [2]")])
+    node2 = make_agent_node(model2, _settings())
+    state2 = {"route": "knowledge",
+              "evidence": [{"n": 1, "question": "q1", "answer": "a1", "score": 0.9},
+                           "junk",                                          # 非 dict:渲染前滤掉
+                           {"n": 2, "question": "q2", "answer": "a2", "score": 0.7}],
+              "messages": [HumanMessage("q")]}
+    await node2(state2, _config(Toolkit([], None, None)), [].append)
+    assert _labels(model2.seen[0][0].content) == ["1", "2"]
 
 
 async def test_agent_business_path_no_evidence_block():

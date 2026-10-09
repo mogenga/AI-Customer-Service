@@ -4,8 +4,8 @@
 
 环的走法(组装任务连线):agent →(有 tool_calls)→ tools →(回灌)→ agent → … →
 (无 tool_calls)→ log_turn。停不下来就烧钱,双停止条件兜底:步数 agent_max_steps /
-token agent_max_tokens,判定用累加前的 state 值(即本步已耗);任一触顶不再 bind_tools,
-单调用强制收敛——模型没工具可调,只能给文本。
+token agent_max_tokens,判定用累加前的 state 值(即本步已耗);任一触顶只绑
+suggest_actions 单工具强制收敛——业务工具全屏蔽,spec §5 的转人工建议仍可达。
 
 工具面(协调裁定):agent 绑 business_tools + suggest_actions,不含 query_faq——知识路
 证据由检索节点预取(证据预取架构),agent 不补检索。suggest_actions 是控制工具:本体零
@@ -98,16 +98,19 @@ async def suggest_actions(options: list[str]) -> str:
 
 
 def _system_prompt(state: ChatGraphState) -> str:
-    """按路由选 system prompt:knowledge 追加证据块(显式编号 [1]..[n] 从 1 起——
-    角标规则依赖证据列表序号,渲染含 question/answer/score);其余路原样,不带证据块。"""
+    """按路由选 system prompt:knowledge 追加证据块(逐条渲染 question/answer/score,
+    块头约定「序号即下列编号」;编号取 e["n"]);其余路原样,不带证据块。"""
     if state.get("route") != "knowledge":
         return AGENT_BUSINESS_SYSTEM_PROMPT
     evidence = state.get("evidence") or []
     if not evidence:
         return AGENT_KNOWLEDGE_SYSTEM_PROMPT
+    items = [e for e in evidence if isinstance(e, dict)]   # 畸形条目先滤掉,不占号
+    # 编号必须用 n(rerank 序)=前端角标键:evidence 列表是 interleave_first_last 重排
+    # 产物(位置 i 的 n ≠ i),按位置 enumerate 编号会让前端点 [2] 弹出另一条证据
     lines = [
-        f"[{i}] Q: {e.get('question', '')} A: {e.get('answer', '')} (score: {e.get('score', '')})"
-        for i, e in enumerate(evidence, start=1) if isinstance(e, dict)
+        f"[{e.get('n', i)}] Q: {e.get('question', '')} A: {e.get('answer', '')} (score: {e.get('score', '')})"
+        for i, e in enumerate(items, start=1)
     ]
     return (AGENT_KNOWLEDGE_SYSTEM_PROMPT
             + "\n\n## 本轮检索证据(引用哪条就在句末标注对应角标 [n],序号即下列编号)\n"
@@ -147,8 +150,11 @@ def make_agent_node(llm: BaseChatModel, settings: Settings):
         # 照样 400;重建新列表,零回写 state、不经 log_turn 落库
         messages = _sanitize_orphan_tool_calls(messages)
 
-        # 超限强制收敛:不 bind_tools,模型没工具可调,只能给文本
-        caller = llm if over_limit else llm.bind_tools(list(toolkit.business_tools) + [suggest_actions])
+        # 超限强制收敛:业务工具全屏蔽,只留 suggest_actions——spec §5「不能答则明说
+        # 并建议转人工」在超限时仍须可达(模型调它 → tools 节点记建议发 actions 帧)。
+        # 仍收敛:业务工具不可达,至多一次建议往返,烧钱环停得住。
+        caller = (llm.bind_tools([suggest_actions]) if over_limit
+                  else llm.bind_tools(list(toolkit.business_tools) + [suggest_actions]))
 
         acc: AIMessageChunk | None = None
         async for chunk in caller.astream(messages, config):

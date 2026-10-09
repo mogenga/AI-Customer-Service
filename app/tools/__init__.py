@@ -8,7 +8,7 @@ GraphChatService 每轮以 (conversation_id, 用户原话) 两个位置参调用
 现做——conversation_id 与 user_message 由本工厂闭包绑定(检索闸落池要用户原话,G4);
 low_conf_sink 原样透传(None = 不落池,单测形态)。
 create_ticket 不再进 toolkit:建单动作改由 suggest_actions 控制工具上报、路由层接走
-(app/tools/ticketing.py 保留,待路由层任务接线)。
+(app/tools/ticketing.py 本体保留,已由 /api/tickets 端点直接调用,T10 接线完毕)。
 """
 from collections.abc import Callable
 

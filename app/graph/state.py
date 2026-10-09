@@ -35,8 +35,11 @@ class ChatGraphState(TypedDict):
     route: str | None            # 路由标签(INTENT_ROUTES 的值),未路由为 None
     evidence: list[dict] | None  # query_faq 检索证据全集(角标 [n] 的来源)
     evidence_ok: bool | None     # 证据闸裁决:True 命中放行,False 拒答,None 未走知识路
+    # 证据空时是否已在检索闸落池(仅闸拦=True;空关键词/工具超时等空证据源=False)
+    # ——fallback_reply 的 low_conf 帧只在此为真时发,绝不谎报「已入池」
+    evidence_pooled: bool | None
     reply_text: str | None       # 最终回复正文(出图前回写 messages 用)
-    agent_steps: int             # 主力 Agent 的工具调用轮数(成本观测)
+    agent_steps: int             # 主力 Agent 的节点(LLM 调用)次数(成本观测)
     agent_tokens: int            # 主力 Agent 消耗的 token 数(成本观测)
     suggested_actions: list[str] # 建议动作(VALID_ACTIONS 的子集),由 suggest_actions 工具产出
     turn_messages: Annotated[list[BaseMessage], operator.add]  # 本轮新增消息(落历史用)
