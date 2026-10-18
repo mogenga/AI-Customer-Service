@@ -13,10 +13,20 @@
 是行动意图;「我想咨询一下退货政策」「怎么申请退货」是问政策/流程,按 policy 处理。
 只有售后词、既无指代也无行动短语的「退款要多久到账」同样 policy。
 
-取单:make_after_sales_fetch_order 闭包注入工具列表与 Settings,经 ToolRegistry(同款
-超时/重试/异常兜底,execute 永不抛)调 query_order;成功且出参不是 {"error": ...} →
-order_data + order_lookup_ok=True,其余(未知单号/工具抛错/缺工具/坏 JSON/无单号)一律
-order_lookup_ok=False——绝不向图抛异常(spec §9)。
+取单:make_after_sales_fetch_order 闭包注入 Settings,业务工具每轮经
+config["configurable"]["toolkit"].business_tools 注入(图只 build 一次,工具面与
+agent/tools 节点同款逐轮装配),经 ToolRegistry(同款超时/重试/异常兜底,execute 永不
+抛)调 query_order;成功且出参不是 {"error": ...} → order_data + order_lookup_ok=True,
+其余(未知单号/工具抛错/缺工具/坏 JSON/无单号)一律 order_lookup_ok=False——绝不向图
+抛异常(spec §9)。
+
+售后检索:make_after_sales_retrieve_node 闭包注入 Settings 与扩写 LLM(可 None)。
+scope=order 且 toolkit 带多查询检索工具 → 先 expand_query(订单摘要进扩写语境,受
+preprocess_timeout_seconds 预算)再调 after_sales_retrieve 多路检索;policy scope 或
+工具缺席 → 与 ch05 检索节点同款 query_faq 单路(query_faq 受 faq_tool_timeout_seconds
+预算)。出参两工具同形,证据/sources/evidence_pooled 口径逐字同 retrieve_knowledge:
+任何异常/超时一律 {"evidence": []} 不炸图,evidence_pooled = (hint == _HINT_GATE)
+(只有检索闸这一源真落了池),扩写结果落 expanded_queries 键供观测/评估。
 
 订单卡片:after_sales_pick_order 调 langgraph.types.interrupt,items 取
 config["configurable"]["toolkit"].order_options。**interrupt 前不得 writer / 返回消息**:
@@ -28,18 +38,21 @@ resume 时节点从头重跑,interrupt 前发出的事件会重放(订单卡片�
 取消出口 after_sales_cancel_reply 走固定话术 AFTER_SALES_CANCEL_REPLY,消息落库分工与
 replies.py 一致(messages 与 turn_messages 双写)。
 """
+import asyncio
 import json
 import logging
 import re
 
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.runnables import RunnableConfig
-from langchain_core.tools import BaseTool
 from langgraph.types import StreamWriter, interrupt
 
 from app.core.config import Settings
 from app.graph.prompts import AFTER_SALES_CANCEL_REPLY
 from app.graph.state import ChatGraphState, Toolkit
+from app.knowledge.query_expand import expand_query
+from app.tools.knowledge import _HINT_GATE
 from app.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -135,22 +148,27 @@ def route_after_slot(state: ChatGraphState) -> str:
     return "after_sales_fetch_order" if state.get("order_id") else "after_sales_pick_order"
 
 
-def make_after_sales_fetch_order(tools: list[BaseTool], settings: Settings):
-    """取单节点工厂(闭包注入工具列表与 Settings):调 query_order,返回订单数据。
+def make_after_sales_fetch_order(settings: Settings):
+    """取单节点工厂(闭包注入 Settings):调 query_order,返回订单数据。
 
-    ToolRegistry.execute 永不抛(超时/重试/异常兜成错误 JSON ToolMessage);节点侧再兜
-    一层:ok=False、出参带 "error"(未知单号 order_not_found)、坏 JSON、缺 order_id 一律
-    order_lookup_ok=False,由售后 Agent 如实说明(spec §9),绝不猜单/编造。
+    业务工具列表每轮经 config["configurable"]["toolkit"].business_tools 注入(图只
+    build 一次,Toolkit 逐轮换装,与 agent/tools 节点同款),故 ToolRegistry 在调用时
+    按当轮工具面构建。ToolRegistry.execute 永不抛(超时/重试/异常兜成错误 JSON
+    ToolMessage);节点侧再兜一层:ok=False、出参带 "error"(未知单号 order_not_found)、
+    坏 JSON、缺 order_id 一律 order_lookup_ok=False,由售后 Agent 如实说明(spec §9),
+    绝不猜单/编造。
     """
-    registry = ToolRegistry(tools, settings.tool_timeout_seconds,
-                            settings.tool_max_retries, settings.tool_retry_delay_seconds)
 
-    async def after_sales_fetch_order(state: ChatGraphState) -> dict:
+    async def after_sales_fetch_order(state: ChatGraphState, config: RunnableConfig) -> dict:
         order_id = state.get("order_id")
         if not order_id:
             logger.info("[node:after_sales_fetch_order] order_id=%s ok=False (无单号)", order_id)
             return {"order_data": None, "order_lookup_ok": False}
 
+        toolkit: Toolkit | None = (config.get("configurable") or {}).get("toolkit")
+        registry = ToolRegistry(list(getattr(toolkit, "business_tools", None) or []),
+                                settings.tool_timeout_seconds,
+                                settings.tool_max_retries, settings.tool_retry_delay_seconds)
         tool_message, ok = await registry.execute({
             "name": "query_order", "args": {"order_id": order_id}, "id": "fetch_order"})
         order_data: dict | None = None
@@ -166,6 +184,89 @@ def make_after_sales_fetch_order(tools: list[BaseTool], settings: Settings):
         return {"order_data": order_data, "order_lookup_ok": lookup_ok}
 
     return after_sales_fetch_order
+
+
+def _order_summary(order: object) -> str:
+    """扩写语境的订单摘要(spec §5.3:订单号/状态/商品/签收日期):只渲染在场的字段,
+    order_data 缺失/非 dict → 空串(expand_query 对空摘要不渲染「订单摘要」段)。"""
+    if not isinstance(order, dict):
+        return ""
+    parts: list[str] = []
+    if order.get("order_id"):
+        parts.append(f"订单号:{order['order_id']}")
+    if order.get("status"):
+        parts.append(f"状态:{order['status']}")
+    goods = "、".join(str(item["title"]) for item in (order.get("items") or [])
+                      if isinstance(item, dict) and item.get("title"))
+    if goods:
+        parts.append(f"商品:{goods}")
+    if order.get("signed_at"):
+        parts.append(f"签收日期:{order['signed_at']}")
+    return ";".join(parts)
+
+
+def make_after_sales_retrieve_node(settings: Settings, expand_llm: BaseChatModel | None):
+    """售后检索节点工厂(闭包注入 Settings 与扩写 LLM):订单相关走扩写+多路检索,
+    纯政策走 query_faq 单路(spec §3)。
+
+    scope=order 且 toolkit.after_sales_retrieve 在场 → expand_query 出多条查询
+    (expand_llm None = 不扩写,单查询原话)再调多查询工具;policy scope 或工具缺席 →
+    与 ch05 retrieve_knowledge 同款 query_faq 单路降级。两工具出参同形,证据/sources/
+    evidence_pooled 口径逐字同 retrieve_knowledge:调用/出参异常或超时一律
+    {"evidence": []},绝不向图抛异常;evidence_pooled = (hint == _HINT_GATE),只有检索
+    闸这一源真落了池,绝不谎报「已入池」。扩写受 preprocess_timeout_seconds、检索受
+    faq_tool_timeout_seconds 预算,到点即降级。
+    """
+
+    async def after_sales_retrieve(state: ChatGraphState, config: RunnableConfig,
+                                   writer: StreamWriter) -> dict:
+        configurable = config["configurable"]
+        thread_id = configurable.get("thread_id")
+        toolkit: Toolkit = configurable["toolkit"]
+        resolved = state.get("resolved_question") or ""
+        scope = state.get("after_sales_scope")
+        multi_tool = toolkit.after_sales_retrieve
+        use_multi = scope == "order" and multi_tool is not None
+        tool = multi_tool if use_multi else toolkit.query_faq
+        queries: list[str] = [resolved]
+        results: list[dict] = []
+        hint: str | None = None
+        if tool is not None:
+            try:
+                if use_multi:
+                    if expand_llm is not None:
+                        queries = await asyncio.wait_for(   # 扩写是增益:到点降级单查询
+                            expand_query(expand_llm, resolved,
+                                         _order_summary(state.get("order_data")),
+                                         settings.after_sales_max_queries),
+                            settings.preprocess_timeout_seconds)
+                    raw = await asyncio.wait_for(   # 多查询整段预算(embed+hybrid+rerank 多外呼)
+                        tool.ainvoke({"queries": queries}), settings.faq_tool_timeout_seconds)
+                else:
+                    raw = await asyncio.wait_for(
+                        tool.ainvoke({"keyword": resolved, "category": ""}),
+                        settings.faq_tool_timeout_seconds)
+                payload = json.loads(raw)
+                results = payload.get("results") or []
+                hint = payload.get("hint")
+            except Exception:  # noqa: BLE001 —— 工具挂/超时/RerankInvalidError/出参坏都降级,不炸图
+                logger.warning("[node:after_sales_retrieve] 检索调用/出参异常或超时"
+                               "(scope=%s multi=%s),证据置空", scope, use_multi, exc_info=True)
+                results = []
+        evidence_pooled = False
+        if results:   # 空证据不发空 sources 事件(零召回/低分闸在工具内已落池)
+            writer({"type": "sources", "conversation_id": thread_id, "items": results})
+        else:
+            evidence_pooled = hint == _HINT_GATE   # 只有闸拦这一源真落了池
+        scores = [e.get("score") for e in results
+                  if isinstance(e, dict) and isinstance(e.get("score"), (int, float))]
+        logger.info("[node:after_sales_retrieve] scope=%s queries=%s n_evidence=%s "
+                    "top1_score=%s pooled=%s", scope, queries, len(results),
+                    max(scores) if scores else "-", evidence_pooled)
+        return {"evidence": results, "evidence_pooled": evidence_pooled,
+                "expanded_queries": queries}
+
+    return after_sales_retrieve
 
 
 def after_sales_pick_order(state: ChatGraphState, config: RunnableConfig) -> dict:

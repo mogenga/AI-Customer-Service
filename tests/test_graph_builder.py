@@ -1,25 +1,39 @@
 # tests/test_graph_builder.py
-"""build_graph 整机端到端(Task 7):七节点三条件边四出口首次连跑,钉 spec §3 拓扑。
+"""build_graph 整机端到端:ch06 拓扑(预处理/意图路由 + 售后确定性子流程内联)连跑钉 spec §3。
 
-五个场景用例覆盖四条出口:闲聊(ainvoke 看终态+store 历史)、投诉(astream custom 收
+ch05 五场景覆盖四条出口:闲聊(ainvoke 看终态+store 历史)、投诉(astream custom 收
 事件帧钉 reply→actions 次序)、知识路证据闸拦截(兜底话术,agent 不沾边)、知识路放行
 (证据进 system、答案引角标)、业务路多步 ReAct 环(两假工具三步收敛)。
+ch06 六场景钉售后两分支:纯政策(policy → 知识路 sources)、订单相关有单号(取单→
+多查询检索→售后 Agent 只绑 suggest_actions、refund 事件带 order_id)、订单相关无单号
+(首跑停在订单卡片 __interrupt__,resume 续跑恰落一轮)、取消(固定话术出口)、
+怪问题(其他 → 知识路不变)、resolve_llm 注入(消解补全实体后槽位直达取单);
+另钉 expand_llm 注入的扩写查询面。
 
-钉死的是整机拓扑与节点衔接语义,不掺真模型/真外呼:意图与 agent 分别喂
-ScriptedChatModel(build_graph 有 intent_llm 参,两 fake 各管一段,scripted 无跨段次序
-耦合),工具/落池通道用 @tool/闭包假件(先例:tests/test_graph_agent.py)。
+钉死的是整机拓扑与节点衔接语义,不掺真模型/真外呼:意图/消解/扩写/agent 各喂
+ScriptedChatModel(build_graph 注入参分喂,scripted 无跨段次序耦合),工具/落池通道用
+@tool/闭包假件(先例:tests/test_graph_agent.py)。
 事件断言经 `astream(stream_mode="custom")` 收集——实测(langgraph 1.2.11)单字符串
-stream_mode 下 chunk 即 writer 载荷本身(bare dict,无 {"type":"custom","data":…} 包装)。
+stream_mode 下 chunk 即 writer 载荷本身(bare dict,无 {"type":"custom","data":…} 包装);
+interrupt 断言用 `stream_mode=["custom","updates"]`,updates 流的 __interrupt__ 由
+服务层翻译成 order_options 帧(节点不发卡片)。
 """
 import json
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
+from langgraph.types import Command
 
 from app.core.config import Settings
 from app.graph.builder import build_graph
-from app.graph.prompts import CHITCHAT_REPLY, COMPLAINT_REPLY, FALLBACK_REPLY
+from app.graph.prompts import (
+    AFTER_SALES_CANCEL_REPLY,
+    AGENT_KNOWLEDGE_SYSTEM_PROMPT,
+    CHITCHAT_REPLY,
+    COMPLAINT_REPLY,
+    FALLBACK_REPLY,
+)
 from app.graph.state import Toolkit
 from app.services.session_store import InMemorySessionStore
 from tests.fakes import ScriptedChatModel
@@ -70,6 +84,20 @@ def _make_graph(intent_json: str, agent_scripted: list[AIMessage] | None = None)
     return graph, intent_model, agent_model, store
 
 
+def _after_sales_graph(agent_scripted: list[AIMessage] | None = None, *,
+                       intent_json: str = '{"intent": "退款退货", "confidence": 0.9}',
+                       resolve_model=None, expand_model=None):
+    """售后场景整机图:意图默认退款退货(走售后子流程),resolve/expand 可选注入
+    各自的 ScriptedChatModel(None = build_graph 对应注入参缺省形态)。"""
+    intent_model = ScriptedChatModel(scripted=[AIMessage(content=intent_json)])
+    agent_model = ScriptedChatModel(scripted=list(agent_scripted or []))
+    store = InMemorySessionStore()
+    graph = build_graph(llm=agent_model, settings=_settings(), store=store,
+                        intent_llm=intent_model, resolve_llm=resolve_model,
+                        expand_llm=expand_model)
+    return graph, intent_model, agent_model, store
+
+
 def make_fake_query_faq(payload: str):
     """@tool 包固定出参假检索(先例:tests/test_graph_retrieval.py 同调用面)。"""
 
@@ -79,6 +107,19 @@ def make_fake_query_faq(payload: str):
         return payload
 
     return fake_query_faq
+
+
+def make_fake_after_sales_retrieve(payload: str):
+    """固定出参的多查询假检索:记录每次收到的 queries(调用面观测点)。"""
+    calls: list[list[str]] = []
+
+    @tool("after_sales_retrieve")
+    async def fake_after_sales_retrieve(queries: list[str]) -> str:
+        """多查询政策检索(单测假件)。"""
+        calls.append(list(queries))
+        return payload
+
+    return fake_after_sales_retrieve, calls
 
 
 @tool("query_order")
@@ -202,3 +243,182 @@ async def test_business_multi_step_end_to_end():
     final = result["messages"][-1]
     assert isinstance(final, AIMessage) and not final.tool_calls
     assert final.content.startswith("您的订单 1001 已发货")
+
+
+# ── ch06:售后确定性子流程两分支(spec §3 拓扑) ────────────────────────────
+
+async def test_after_sales_policy_scope_takes_knowledge_path():
+    """①纯政策问法:「退货政策是什么」→ policy → 普通知识路(sources 帧打头 + agent
+    带证据收敛),不弹订单卡片、不查单。"""
+    evidence = [{"question": "退货政策", "answer": "7 天无理由退货", "score": 0.87, "n": 1}]
+    query_faq = make_fake_query_faq(json.dumps({"results": evidence}, ensure_ascii=False))
+    graph, _, agent_model, _ = _after_sales_graph([AIMessage(content="咱家支持 7 天无理由退货~ [1]")])
+    config = _config(Toolkit([], query_faq, None))
+    events: list[dict] = []
+    async for chunk in graph.astream(_input("退货政策是什么"), config, stream_mode="custom"):
+        events.append(chunk)
+
+    # 政策路走检索节点:sources 帧打头,证据进 agent system,答案引角标
+    assert events[0] == {"type": "sources", "conversation_id": "88", "items": evidence}
+    snapshot = await graph.aget_state(config)
+    assert snapshot.next == ()                      # 正常走完,零待定中断(没弹卡片)
+    state = snapshot.values
+    assert state["after_sales_scope"] == "policy" and state["order_id"] is None
+    assert state["evidence_ok"] is True
+    assert "7 天无理由退货" in state["messages"][-1].content
+    sys_msg = agent_model.seen[0][0]
+    assert isinstance(sys_msg, SystemMessage)
+    assert "0.87" in sys_msg.content                # 证据块注入(售后路同一套渲染)
+
+
+async def test_after_sales_order_with_id_fetch_retrieves_and_binds_suggest_only():
+    """②订单相关有单号:「订单 1001 能退吗」→ 取单(query_order 出参进 order_data)
+    → after_sales_retrieve 多查询检索(expand_llm 缺省 = 单查询原话)→ 售后 Agent
+    只绑 suggest_actions;refund 动作事件附 order_id(spec §6.1)。"""
+    evidence = [{"question": "七天无理由退货条件", "answer": "签收后 7 天内可退", "score": 0.91, "n": 1}]
+    asr_tool, asr_calls = make_fake_after_sales_retrieve(
+        json.dumps({"results": evidence}, ensure_ascii=False))
+    agent_scripted = [
+        AIMessage(content="", tool_calls=[
+            {"name": "suggest_actions", "args": {"options": ["refund"]}, "id": "call_1"}]),
+        AIMessage(content="订单 1001 签收未满 7 天,支持无理由退货,已为您打开退款入口 [1]"),
+    ]
+    graph, _, agent_model, _ = _after_sales_graph(agent_scripted)
+    toolkit = Toolkit(business_tools=[fake_query_order], after_sales_retrieve=asr_tool)
+    config = _config(toolkit)
+    events: list[dict] = []
+    async for chunk in graph.astream(_input("订单 1001 能退吗"), config, stream_mode="custom"):
+        events.append(chunk)
+
+    state = (await graph.aget_state(config)).values
+    # 取单:槽位单号进 fetch,query_order 出参落 order_data
+    assert state["after_sales_scope"] == "order" and state["order_id"] == "1001"
+    assert state["order_lookup_ok"] is True
+    assert state["order_data"]["status"] == "已发货"
+    # 检索:expand_llm None → 单查询 = 消解后原话;sources 帧与知识路同口径
+    assert asr_calls == [["订单 1001 能退吗"]]
+    assert state["expanded_queries"] == ["订单 1001 能退吗"]
+    assert events[0] == {"type": "sources", "conversation_id": "88", "items": evidence}
+    # suggest_actions 绑面:售后路业务工具一律不绑(spec §5.4)
+    assert [t.name for t in agent_model.binds[0]] == ["suggest_actions"]
+    actions = [e for e in events if e["type"] == "actions"]
+    assert actions == [{"type": "actions", "options": ["refund"], "reason": "agent",
+                        "order_id": "1001"}]
+
+
+async def test_after_sales_order_without_id_interrupts_then_resumes():
+    """③订单相关无单号:「我想退货」→ 首跑停在订单卡片(updates 流 __interrupt__,
+    payload 形状即 interrupt value),store 零落库;resume 点选 1002 续跑,store 恰
+    落本轮 [Human, AI] 一轮(spec §3:中断轮不走 log_turn)。"""
+    evidence = [{"question": "退货条件", "answer": "签收后 7 天内可退", "score": 0.9, "n": 1}]
+    asr_tool, asr_calls = make_fake_after_sales_retrieve(
+        json.dumps({"results": evidence}, ensure_ascii=False))
+    graph, _, agent_model, store = _after_sales_graph(
+        [AIMessage(content="订单 1002 支持七天无理由退货 [1]")])
+    options = [
+        {"order_id": "1001", "title": "真无线降噪耳机", "status": "已签收",
+         "amount": "¥599.00", "signed_at": "2026-10-15 14:30"},
+        {"order_id": "1002", "title": "104键机械键盘", "status": "运输中",
+         "amount": "¥658.00", "signed_at": None},
+    ]
+    toolkit = Toolkit(business_tools=[fake_query_order], after_sales_retrieve=asr_tool,
+                      order_options=options)
+    config = _config(toolkit)
+
+    interrupt_values: list[dict] = []
+    async for mode, chunk in graph.astream(_input("我想退货"), config,
+                                           stream_mode=["custom", "updates"]):
+        if mode == "updates" and "__interrupt__" in chunk:
+            (intr,) = chunk["__interrupt__"]
+            interrupt_values.append(intr.value)
+
+    # 首跑只停在订单卡片:候选来自 toolkit.order_options,服务层原样翻译成 SSE
+    assert interrupt_values == [{"type": "order_options", "items": options}]
+    assert await store.get_history("88") == []      # 未到 log_turn,零落库
+    assert agent_model.binds == []                  # agent 未跑
+
+    result = await graph.ainvoke(Command(resume={"order_id": "1002"}), config)
+    assert result["order_id"] == "1002" and result["order_lookup_ok"] is True
+    assert asr_calls == [["我想退货"]]              # resume 后检索用原话(expand 缺省)
+    history = await store.get_history("88")
+    assert [type(m).__name__ for m in history] == ["HumanMessage", "AIMessage"]
+    assert history[-1].content == "订单 1002 支持七天无理由退货 [1]"
+
+
+async def test_after_sales_cancel_resume_replies_fixed_text():
+    """④取消:resume {"cancelled": true} → 固定话术出口(kind=after_sales_cancelled,
+    不进 LLM),log_turn 落 [Human, AI(取消话术)] 一轮。"""
+    graph, _, agent_model, store = _after_sales_graph([])
+    toolkit = Toolkit(order_options=[{"order_id": "1001", "title": "真无线降噪耳机"}])
+    config = _config(toolkit)
+    async for _ in graph.astream(_input("我想退货"), config, stream_mode="updates"):
+        pass                                        # 首跑到订单卡片即停
+
+    events: list[dict] = []
+    async for _, chunk in graph.astream(Command(resume={"cancelled": True}), config,
+                                        stream_mode=["custom"]):
+        events.append(chunk)
+
+    assert events == [{"type": "reply", "text": AFTER_SALES_CANCEL_REPLY,
+                       "kind": "after_sales_cancelled"}]
+    assert agent_model.binds == []                  # 取消出口不进 Agent
+    history = await store.get_history("88")
+    assert [type(m).__name__ for m in history] == ["HumanMessage", "AIMessage"]
+    assert history[-1].content == AFTER_SALES_CANCEL_REPLY
+
+
+async def test_other_intent_takes_knowledge_path_unchanged():
+    """⑤怪问题 → 其他 → 知识路(ch05 形态不变):检索→闸→agent 知识 prompt,
+    售后子流程零沾边。"""
+    evidence = [{"question": "代写服务", "answer": "抱歉仅支持电商咨询", "score": 0.8, "n": 1}]
+    query_faq = make_fake_query_faq(json.dumps({"results": evidence}, ensure_ascii=False))
+    graph, _, agent_model, _ = _after_sales_graph(
+        [AIMessage(content="抱歉,我只能回答电商购物相关的问题~ [1]")],
+        intent_json='{"intent": "其他", "confidence": 0.75}')
+    result = await graph.ainvoke(_input("帮我写一首诗"), _config(Toolkit([], query_faq, None)))
+
+    assert result["intent"] == "其他" and result["route"] == "knowledge"
+    assert result["evidence"] == evidence
+    assert result.get("after_sales_scope") is None  # 槽位没跑,售后键零残留
+    assert result.get("order_id") is None
+    sys_msg = agent_model.seen[0][0]
+    assert isinstance(sys_msg, SystemMessage)
+    assert sys_msg.content.startswith(AGENT_KNOWLEDGE_SYSTEM_PROMPT)
+
+
+async def test_resolve_llm_completes_entity_before_slot():
+    """⑥resolve_llm 注入:指代消解把「它能退吗」补全成带单号的独立问法,槽位从消解
+    问法抽出 1001 直达取单(不弹卡片),检索用消解后的问法,订单数据进售后 prompt。"""
+    resolve_model = ScriptedChatModel(scripted=[AIMessage(
+        content='{"resolved_question": "订单 1001 的耳机能退吗"}')])
+    evidence = [{"question": "退货条件", "answer": "签收后 7 天内可退", "score": 0.9, "n": 1}]
+    asr_tool, asr_calls = make_fake_after_sales_retrieve(
+        json.dumps({"results": evidence}, ensure_ascii=False))
+    graph, _, agent_model, _ = _after_sales_graph(
+        [AIMessage(content="订单 1001 签收未满 7 天,可以退货 [1]")],
+        resolve_model=resolve_model)
+    toolkit = Toolkit(business_tools=[fake_query_order], after_sales_retrieve=asr_tool)
+    result = await graph.ainvoke(_input("它能退吗"), _config(toolkit))
+
+    assert result["resolved_question"] == "订单 1001 的耳机能退吗"
+    assert result["after_sales_scope"] == "order" and result["order_id"] == "1001"
+    assert asr_calls == [["订单 1001 的耳机能退吗"]]
+    sys_msg = agent_model.seen[0][0]
+    assert isinstance(sys_msg, SystemMessage)
+    assert "1001" in sys_msg.content                # 消解→槽位→取单→注入全链打通
+
+
+async def test_after_sales_retrieve_uses_expand_llm_queries():
+    """expand_llm 注入:扩写出的多条查询原样交 after_sales_retrieve 工具多路检索。"""
+    expand_model = ScriptedChatModel(scripted=[AIMessage(content=json.dumps(
+        {"queries": ["七天无理由退货条件", "退货运费谁承担"]}, ensure_ascii=False))])
+    evidence = [{"question": "退货条件", "answer": "签收后 7 天内可退", "score": 0.9, "n": 1}]
+    asr_tool, asr_calls = make_fake_after_sales_retrieve(
+        json.dumps({"results": evidence}, ensure_ascii=False))
+    graph, _, _, _ = _after_sales_graph([AIMessage(content="可以退货 [1]")],
+                                        expand_model=expand_model)
+    toolkit = Toolkit(business_tools=[fake_query_order], after_sales_retrieve=asr_tool)
+    result = await graph.ainvoke(_input("订单 1001 能退吗"), _config(toolkit))
+
+    assert asr_calls == [["七天无理由退货条件", "退货运费谁承担"]]
+    assert result["expanded_queries"] == ["七天无理由退货条件", "退货运费谁承担"]

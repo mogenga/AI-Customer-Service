@@ -17,8 +17,14 @@ pick_order 的 interrupt 用模块级间接 `_interrupt = interrupt`(monkeypatch
 服务层从 updates 流的 __interrupt__ 翻译(全局约束),故这里用签名断言钉死零输出。
 
 fetch_order 的 query_order 用 @tool 假件:成功/未知单号/抛错/缺工具/坏 JSON 五态,
-一律不抛、只回 order_lookup_ok。
+一律不抛、只回 order_lookup_ok;工具列表每轮经 config 的 Toolkit 注入(图只 build 一次,
+业务工具面与 agent/tools 节点同款逐轮装配),Settings 由工厂闭包注入。
+
+after_sales_retrieve 节点(本文件末节):order scope → expand_query(可注入,None =
+单查询原话)→ 多查询工具;policy scope / 工具缺席 → query_faq 单路;证据/sources/
+落池口径与 retrieve_knowledge 逐字一致,扩写/检索任何异常一律空证据不炸图。
 """
+import asyncio
 import inspect
 import json
 
@@ -34,12 +40,15 @@ from app.graph.nodes.after_sales import (
     after_sales_pick_order,
     after_sales_slot,
     make_after_sales_fetch_order,
+    make_after_sales_retrieve_node,
     route_after_pick,
     route_after_slot,
 )
 from app.graph.prompts import AFTER_SALES_CANCEL_REPLY
 from app.graph.state import Toolkit
 from app.tools import mock_data
+from app.tools.knowledge import _HINT_GATE
+from tests.fakes import ScriptedChatModel
 
 
 def _settings(**over) -> Settings:
@@ -203,16 +212,16 @@ def _order_tool(payload: dict):
 
 async def test_fetch_order_success():
     order = mock_data.random_order("1001")
-    node = make_after_sales_fetch_order([_order_tool(order)], _settings())
-    out = await node({"order_id": "1001"})
+    node = make_after_sales_fetch_order(_settings())
+    out = await node({"order_id": "1001"}, _config(Toolkit([_order_tool(order)], None, None)))
     assert out == {"order_data": order, "order_lookup_ok": True}
 
 
 async def test_fetch_order_unknown_order_is_false():
     unknown = mock_data.random_order("9999")
     assert "error" in unknown
-    node = make_after_sales_fetch_order([_order_tool(unknown)], _settings())
-    out = await node({"order_id": "9999"})
+    node = make_after_sales_fetch_order(_settings())
+    out = await node({"order_id": "9999"}, _config(Toolkit([_order_tool(unknown)], None, None)))
     assert out == {"order_data": None, "order_lookup_ok": False}
 
 
@@ -222,14 +231,14 @@ async def test_fetch_order_tool_raises_is_false():
         """查询订单(抛错假件)。"""
         raise RuntimeError("upstream down")
 
-    node = make_after_sales_fetch_order([boom], _settings())
-    out = await node({"order_id": "1001"})
+    node = make_after_sales_fetch_order(_settings())
+    out = await node({"order_id": "1001"}, _config(Toolkit([boom], None, None)))
     assert out == {"order_data": None, "order_lookup_ok": False}
 
 
 async def test_fetch_order_missing_tool_is_false():
-    node = make_after_sales_fetch_order([], _settings())
-    out = await node({"order_id": "1001"})
+    node = make_after_sales_fetch_order(_settings())
+    out = await node({"order_id": "1001"}, _config(Toolkit([], None, None)))
     assert out == {"order_data": None, "order_lookup_ok": False}
 
 
@@ -239,16 +248,185 @@ async def test_fetch_order_bad_json_is_false():
         """查询订单(坏出参假件)。"""
         return "not-json"
 
-    node = make_after_sales_fetch_order([garbage], _settings())
-    out = await node({"order_id": "1001"})
+    node = make_after_sales_fetch_order(_settings())
+    out = await node({"order_id": "1001"}, _config(Toolkit([garbage], None, None)))
     assert out == {"order_data": None, "order_lookup_ok": False}
 
 
 async def test_fetch_order_missing_state_order_id_is_false():
     # 路由保证 pick 后才进来;防御分支:无单号不调工具、直接 False
-    node = make_after_sales_fetch_order([_order_tool(mock_data.random_order("1001"))], _settings())
-    out = await node({"order_id": None})
+    node = make_after_sales_fetch_order(_settings())
+    out = await node({"order_id": None},
+                     _config(Toolkit([_order_tool(mock_data.random_order("1001"))], None, None)))
     assert out == {"order_data": None, "order_lookup_ok": False}
+
+
+# ── 售后检索节点 ──────────────────────────────────────────────────────────
+
+def _retrieve_config(toolkit: Toolkit) -> RunnableConfig:
+    return {"configurable": {"thread_id": "88", "toolkit": toolkit}}
+
+
+def _retrieve_state(scope: str | None = "order", resolved: str = "这个能退吗",
+                    order_data: dict | None = None) -> dict:
+    return {"after_sales_scope": scope, "resolved_question": resolved,
+            "order_data": order_data}
+
+
+def make_recording_asr(payload: str, calls: list):
+    """固定出参 + 调用记录的假多查询检索。"""
+
+    @tool("after_sales_retrieve")
+    async def fake_asr(queries: list[str]) -> str:
+        """多查询政策检索(单测假件)。"""
+        calls.append(list(queries))
+        return payload
+
+    return fake_asr
+
+
+class _ExpandRecorder:
+    """扩写 LLM 假件:记录收到的消息(观测 order_summary 注入),按脚本回 JSON。"""
+
+    def __init__(self, queries: list[str]):
+        self.reply = json.dumps({"queries": queries}, ensure_ascii=False)
+        self.seen: list = []
+
+    async def ainvoke(self, messages, *args, **kwargs):
+        self.seen.append(list(messages))
+        return AIMessage(content=self.reply)
+
+
+EVIDENCE = [{"question": "退货条件", "answer": "签收后 7 天内可退", "score": 0.9}]
+
+
+async def test_retrieve_node_order_scope_expands_then_multi_tool():
+    calls: list = []
+    expand = _ExpandRecorder(["七天无理由条件", "退货运费"])
+    asr = make_recording_asr(json.dumps({"results": EVIDENCE}, ensure_ascii=False), calls)
+    writer: list[dict] = []
+    node = make_after_sales_retrieve_node(_settings(), expand)
+    out = await node(_retrieve_state(order_data={"order_id": "1001", "status": "已签收"}),
+                     _retrieve_config(Toolkit([], None, None, asr)), writer.append)
+
+    assert calls == [["七天无理由条件", "退货运费"]]
+    # 订单摘要进扩写 prompt(取单后才扩写,摘要带订单号)
+    human = expand.seen[0][-1]
+    assert "订单摘要" in human.content and "1001" in human.content
+    assert out == {"evidence": EVIDENCE, "evidence_pooled": False,
+                   "expanded_queries": ["七天无理由条件", "退货运费"]}
+    assert writer == [{"type": "sources", "conversation_id": "88", "items": EVIDENCE}]
+
+
+async def test_retrieve_node_order_scope_without_expand_llm_single_query():
+    """expand_llm None(缺省注入):不扩写,单查询 = resolved 原话。"""
+    calls: list = []
+    asr = make_recording_asr(json.dumps({"results": EVIDENCE}, ensure_ascii=False), calls)
+    node = make_after_sales_retrieve_node(_settings(), None)
+    out = await node(_retrieve_state(resolved="订单 1001 能退吗"),
+                     _retrieve_config(Toolkit([], None, None, asr)), lambda _e: None)
+
+    assert calls == [["订单 1001 能退吗"]]
+    assert out["expanded_queries"] == ["订单 1001 能退吗"]
+
+
+async def test_retrieve_node_order_summary_absent_without_order_data():
+    """order_data 缺(取单失败仍进检索):订单摘要段整体不出现,不递空壳语境。"""
+    calls: list = []
+    expand = _ExpandRecorder(["退货条件"])
+    asr = make_recording_asr(json.dumps({"results": EVIDENCE}, ensure_ascii=False), calls)
+    node = make_after_sales_retrieve_node(_settings(), expand)
+    await node(_retrieve_state(order_data=None),
+               _retrieve_config(Toolkit([], None, None, asr)), lambda _e: None)
+
+    human = expand.seen[0][-1]
+    assert "订单摘要" not in human.content
+
+
+async def test_retrieve_node_policy_scope_falls_back_to_query_faq():
+    """policy scope(或工具缺席)→ query_faq 单路,与 ch05 检索节点同款调用面。"""
+    calls: list = []
+
+    @tool
+    async def fake_query_faq(keyword: str, category: str = "") -> str:
+        """固定出参的假检索工具(单测用)。"""
+        calls.append(dict(keyword=keyword, category=category))
+        return json.dumps({"results": EVIDENCE}, ensure_ascii=False)
+
+    writer: list[dict] = []
+    node = make_after_sales_retrieve_node(_settings(), None)
+    out = await node(_retrieve_state(scope="policy", resolved="退货政策是什么"),
+                     _retrieve_config(Toolkit([], fake_query_faq, None)), writer.append)
+
+    assert calls == [{"keyword": "退货政策是什么", "category": ""}]
+    assert out == {"evidence": EVIDENCE, "evidence_pooled": False,
+                   "expanded_queries": ["退货政策是什么"]}
+    assert writer == [{"type": "sources", "conversation_id": "88", "items": EVIDENCE}]
+
+
+async def test_retrieve_node_order_scope_without_multi_tool_falls_back():
+    """order scope 但 toolkit 没带多查询工具(降级形态)→ 同样回落 query_faq。"""
+    calls: list = []
+
+    @tool
+    async def fake_query_faq(keyword: str, category: str = "") -> str:
+        """固定出参的假检索工具(单测用)。"""
+        calls.append(keyword)
+        return json.dumps({"results": EVIDENCE}, ensure_ascii=False)
+
+    node = make_after_sales_retrieve_node(_settings(), None)
+    out = await node(_retrieve_state(resolved="这个能退吗"),
+                     _retrieve_config(Toolkit([], fake_query_faq, None)), lambda _e: None)
+
+    assert calls == ["这个能退吗"]
+    assert out["evidence"] == EVIDENCE
+
+
+async def test_retrieve_node_gate_hint_pools_like_retrieval_node():
+    """落池口径与 retrieve_knowledge 逐字一致:空证据 + hint==_HINT_GATE → pooled=True,
+    不发空 sources 帧。"""
+    asr = make_recording_asr(json.dumps({"results": [], "hint": _HINT_GATE}, ensure_ascii=False), [])
+    writer: list[dict] = []
+    node = make_after_sales_retrieve_node(_settings(), None)
+    out = await node(_retrieve_state(), _retrieve_config(Toolkit([], None, None, asr)), writer.append)
+
+    assert writer == []                             # 零证据不发空 sources
+    assert out == {"evidence": [], "evidence_pooled": True, "expanded_queries": ["这个能退吗"]}
+
+
+async def test_retrieve_node_tool_raises_degrades_to_empty_evidence():
+    """工具抛错/超时/坏 JSON 一律降级 {"evidence": []},绝不向图抛异常(spec §9)。"""
+    @tool("after_sales_retrieve")
+    async def boom(queries: list[str]) -> str:
+        """多查询检索(抛错假件)。"""
+        raise RuntimeError("upstream down")
+
+    writer: list[dict] = []
+    node = make_after_sales_retrieve_node(_settings(), None)
+    out = await node(_retrieve_state(), _retrieve_config(Toolkit([], None, None, boom)), writer.append)
+
+    assert out == {"evidence": [], "evidence_pooled": False, "expanded_queries": ["这个能退吗"]}
+    assert writer == []
+
+
+async def test_retrieve_node_expand_timeout_degrades_and_skips_tool():
+    """扩写超时:wait_for 到点降级为单查询原话,且不再调检索工具(证据置空)。"""
+    calls: list = []
+
+    class _HangingExpand:
+        async def ainvoke(self, messages, *args, **kwargs):
+            await asyncio.sleep(5)                  # 超过 0.01s 预算 → TimeoutError
+            return AIMessage(content='{"queries": ["x"]}')
+
+    asr = make_recording_asr(json.dumps({"results": EVIDENCE}, ensure_ascii=False), calls)
+    node = make_after_sales_retrieve_node(_settings(preprocess_timeout_seconds=0.01),
+                                          _HangingExpand())
+    out = await node(_retrieve_state(), _retrieve_config(Toolkit([], None, None, asr)),
+                     lambda _e: None)
+
+    assert calls == []                              # 扩写炸在 wait_for,工具没被调
+    assert out["evidence"] == []
+    assert out["expanded_queries"] == ["这个能退吗"]
 
 
 # ── 订单卡片 interrupt ────────────────────────────────────────────────────

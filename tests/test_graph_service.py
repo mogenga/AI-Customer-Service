@@ -7,8 +7,11 @@ LLM)、正常轮由 log_turn 落库(service finally 零重复追加)、中途炸
 下 chunk 即 writer 载荷裸 dict,service 直取直 yield。每用例显式新 InMemorySaver,
 互不污染(重灌语义依赖「checkpointer 空」前提)。
 """
+import json
+
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.core.config import Settings
@@ -36,16 +39,29 @@ def _no_tools(cid: str, message: str) -> Toolkit:
     return Toolkit([], None, None)
 
 
-def _make_service(intent_json: str, agent_scripted: list[AIMessage] | None = None):
+def _make_service(intent_json: str, agent_scripted: list[AIMessage] | None = None,
+                  toolkit_builder=None):
     """service + 真 build_graph:意图与 agent 分喂两个 ScriptedChatModel(intent_llm 参,
-    scripted 无跨段次序耦合,先例:tests/test_graph_builder.py)。"""
+    scripted 无跨段次序耦合,先例:tests/test_graph_builder.py)。toolkit_builder 可按
+    用例替换(售后路要检索出证据才能进 Agent)。"""
     intent_model = ScriptedChatModel(scripted=[AIMessage(content=intent_json)])
     agent_model = ScriptedChatModel(scripted=list(agent_scripted or []))
     store = InMemorySessionStore()
     graph = build_graph(llm=agent_model, settings=_settings(), store=store,
                         checkpointer=InMemorySaver(), intent_llm=intent_model)
-    service = GraphChatService(graph, store, _settings(), _no_tools)
+    service = GraphChatService(graph, store, _settings(), toolkit_builder or _no_tools)
     return service, store, intent_model, agent_model
+
+
+def make_fake_query_faq(payload: str):
+    """@tool 包固定出参假检索(先例:tests/test_graph_builder.py 同调用面)。"""
+
+    @tool
+    async def fake_query_faq(keyword: str, category: str = "") -> str:
+        """固定出参的假检索工具(单测用)。"""
+        return payload
+
+    return fake_query_faq
 
 
 async def test_ensure_conversation_passthrough():
@@ -78,14 +94,23 @@ async def test_rehydrate_seeds_history_into_llm():
 
 async def test_normal_turn_persists_via_log_turn_not_service():
     """正常走完:store 历史 = 完整轮一次落库(human+中间申请单+工具回执+最终回答),
-    service finally 零重复追加。"""
+    service finally 零重复追加。(ch06:售后意图走确定性子流程——「我要找人工」是政策
+    问法 → query_faq 检索出证据 → 售后 Agent;假检索供证据让闸放行,验证售后意图
+    不再被图丢弃、整轮照常经 log_turn 落库)"""
+    evidence = [{"question": "人工服务", "answer": "7x24 小时人工在线", "score": 0.9}]
+
+    def faq_tools(cid: str, message: str) -> Toolkit:
+        payload = json.dumps({"results": evidence}, ensure_ascii=False)
+        return Toolkit([], make_fake_query_faq(payload), None)
+
     service, store, intent_model, agent_model = _make_service(
         '{"intent": "售后", "confidence": 0.9}',
         [
             AIMessage(content="", tool_calls=[
                 {"name": "suggest_actions", "args": {"options": ["human"]}, "id": "call_1"}]),
             AIMessage(content="已为您转接人工客服,请稍候~"),
-        ])
+        ],
+        toolkit_builder=faq_tools)
 
     [ev async for ev in service.stream_reply("88", "我要找人工")]
 
