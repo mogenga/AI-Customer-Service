@@ -906,8 +906,10 @@
         }
       }));
     }
-    if (options.includes("refund")) {
-      group.appendChild(makeBtn("申请退款", (b) => mountRefund(ai, orderId, b)));
+    // ch06:退款表单必须带真实单号——事件未附非空 order_id 时不挂按钮(不可提交的入口不出现)
+    const refundOrderId = String(orderId ?? "").trim();
+    if (options.includes("refund") && refundOrderId) {
+      group.appendChild(makeBtn("申请退款", (b) => mountRefund(ai, refundOrderId, b)));
     }
     ai.box.appendChild(group);
     scrollBottom(false);

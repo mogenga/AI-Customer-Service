@@ -422,6 +422,30 @@ async def test_tools_node_refund_action_carries_order_id():
     assert "order_id" not in writer2[0]
 
 
+async def test_tools_node_refund_dropped_without_order_id():
+    """F3:无 order_id(纯政策路/查单未跑)时 refund 从 legal 与 suggested_actions 剔除,
+    绝不发出前端无法提交的空单号退款按钮;human/ticket 照常保留。"""
+    tools_node = make_tools_node(_settings())
+    state = {"messages": [AIMessage(content="", tool_calls=[
+        {"name": SUGGEST_ACTIONS_NAME, "args": {"options": ["human", "refund", "ticket"]},
+         "id": "call_r"}])]}          # 无 order_id 键
+    writer: list[dict] = []
+    out = await tools_node(state, _config(Toolkit([], None, None)), writer.append)
+
+    assert writer == [{"type": "actions", "options": ["human", "ticket"], "reason": "agent"}]
+    assert out["suggested_actions"] == ["human", "ticket"]
+    assert "order_id" not in writer[0]
+
+    # 空串/None 单号同样不发 refund;且不误伤纯 ticket/human
+    state2 = {"order_id": "", "messages": [AIMessage(content="", tool_calls=[
+        {"name": SUGGEST_ACTIONS_NAME, "args": {"options": ["refund"]}, "id": "call_e"}])]}
+    writer2: list[dict] = []
+    out2 = await tools_node(state2, _config(Toolkit([], None, None)), writer2.append)
+    assert writer2 == [{"type": "actions", "options": [], "reason": "agent"}]
+    assert "order_id" not in writer2[0]
+    assert "suggested_actions" not in out2
+
+
 def test_suggest_actions_face_mentions_refund():
     """Task 2 评审携带项:工具 docstring 与合法动作为空的提示都要列出 refund。"""
     assert "refund" in (suggest_actions.description or "")

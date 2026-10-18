@@ -22,7 +22,8 @@ agent/tools 节点同款逐轮装配),经 ToolRegistry(同款超时/重试/异�
 
 售后检索:make_after_sales_retrieve_node 闭包注入 Settings 与扩写 LLM(可 None)。
 scope=order 且 toolkit 带多查询检索工具 → 先 expand_query(订单摘要进扩写语境,受
-preprocess_timeout_seconds 预算)再调 after_sales_retrieve 多路检索;policy scope 或
+preprocess_timeout_seconds 预算;扩写超时/异常只退化为单查询原话,**检索照常进行**)
+再调 after_sales_retrieve 多路检索;policy scope 或
 工具缺席 → 与 ch05 检索节点同款 query_faq 单路(query_faq 受 faq_tool_timeout_seconds
 预算)。出参两工具同形,证据/sources/evidence_pooled 口径逐字同 retrieve_knowledge:
 任何异常/超时一律 {"evidence": []} 不炸图,evidence_pooled = (hint == _HINT_GATE)
@@ -210,12 +211,13 @@ def make_after_sales_retrieve_node(settings: Settings, expand_llm: BaseChatModel
     纯政策走 query_faq 单路(spec §3)。
 
     scope=order 且 toolkit.after_sales_retrieve 在场 → expand_query 出多条查询
-    (expand_llm None = 不扩写,单查询原话)再调多查询工具;policy scope 或工具缺席 →
-    与 ch05 retrieve_knowledge 同款 query_faq 单路降级。两工具出参同形,证据/sources/
-    evidence_pooled 口径逐字同 retrieve_knowledge:调用/出参异常或超时一律
+    (expand_llm None = 不扩写,单查询原话)再调多查询工具;扩写超时/异常单独兜住,
+    降级为单查询原话后**继续调检索工具**(扩写是增益不是闸门);policy scope 或工具
+    缺席 → 与 ch05 retrieve_knowledge 同款 query_faq 单路降级。两工具出参同形,证据/
+    sources/evidence_pooled 口径逐字同 retrieve_knowledge:检索调用/出参异常或超时一律
     {"evidence": []},绝不向图抛异常;evidence_pooled = (hint == _HINT_GATE),只有检索
     闸这一源真落了池,绝不谎报「已入池」。扩写受 preprocess_timeout_seconds、检索受
-    faq_tool_timeout_seconds 预算,到点即降级。
+    faq_tool_timeout_seconds 预算,到点各自降级。
     """
 
     async def after_sales_retrieve(state: ChatGraphState, config: RunnableConfig,
@@ -232,14 +234,21 @@ def make_after_sales_retrieve_node(settings: Settings, expand_llm: BaseChatModel
         results: list[dict] = []
         hint: str | None = None
         if tool is not None:
+            if use_multi and expand_llm is not None:
+                # 扩写是纯增益:超时/异常只退化为单查询原话,检索照常进行——扩写失败
+                # 绝不能连带跳过检索(spec §9:可答的问题不许因此变「无法回答」)
+                try:
+                    queries = await asyncio.wait_for(
+                        expand_query(expand_llm, resolved,
+                                     _order_summary(state.get("order_data")),
+                                     settings.after_sales_max_queries),
+                        settings.preprocess_timeout_seconds)
+                except Exception:  # noqa: BLE001 —— 扩写挂/超时/坏出参都降级单查询
+                    logger.warning("[node:after_sales_retrieve] 扩写异常或超时(scope=%s),"
+                                   "降级单查询原话", scope, exc_info=True)
+                    queries = [resolved]
             try:
                 if use_multi:
-                    if expand_llm is not None:
-                        queries = await asyncio.wait_for(   # 扩写是增益:到点降级单查询
-                            expand_query(expand_llm, resolved,
-                                         _order_summary(state.get("order_data")),
-                                         settings.after_sales_max_queries),
-                            settings.preprocess_timeout_seconds)
                     raw = await asyncio.wait_for(   # 多查询整段预算(embed+hybrid+rerank 多外呼)
                         tool.ainvoke({"queries": queries}), settings.faq_tool_timeout_seconds)
                 else:

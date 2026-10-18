@@ -26,7 +26,8 @@
   build_graph(消解透传/不升级/不扩写——与「注入 chat_model 即单测」的既有约定同形,
   单测不显式注入也不会真外呼);未注入且 chat_model 也是 None(生产)→ 各建
   temperature=0 独立实例。intent_small_llm 生产形态还看 settings.intent_small_model
-  非空才构造(空 = 只用大模型,不建多余客户端)
+  非空才以该模型名构造(空 = 只用大模型,不建多余客户端;非空时绝不能落回大模型名,
+  否则每轮双份大模型调用)
 
 组合语义:store 注入时以 store 为准(不建引擎、不 ping),且默认工具包为空——
 make_toolkit_builder 的检索闸落池要 DB 通道;注入 store 又要真工具,请同时显式注入
@@ -109,7 +110,8 @@ def create_app(
     elif chat_model is not None:
         intent_small_llm = None
     else:
-        intent_small_llm = (get_chat_model(settings, temperature=0)
+        intent_small_llm = (get_chat_model(settings, temperature=0,
+                                           model=settings.intent_small_model)
                             if settings.intent_small_model else None)
 
     # DB 事实源:store 注入(单测)则不建引擎,lifespan 是否 ping 也随引擎而定

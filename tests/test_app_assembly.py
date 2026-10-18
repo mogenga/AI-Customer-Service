@@ -148,6 +148,29 @@ async def test_build_graph_receives_ch06_model_params(monkeypatch):
             inmem["expand_llm"]) == (None, None, None)
 
 
+async def test_intent_small_llm_built_with_configured_small_model_name(monkeypatch):
+    """F1:生产形态配了 intent_small_model 时,构造 intent_small_llm 的 get_chat_model
+    调用必须带上该模型名——否则建出第二个大模型客户端,每轮白烧一次大模型调用。
+    其余低温实例(resolve/expand/intent)的 model 参数应为 None(落回 settings.llm_model)。"""
+    calls: list[dict] = []
+
+    def spy_get_chat_model(settings, temperature=None, model=None):
+        calls.append({"temperature": temperature, "model": model})
+        return object()   # build_graph 组装期只透传模型对象,不调用其方法
+
+    monkeypatch.setattr(app.main, "get_chat_model", spy_get_chat_model)
+
+    create_app(_settings(intent_small_model="small-x"))   # 生产形态,不注入 chat_model
+
+    models = [c["model"] for c in calls]
+    assert "small-x" in models                       # 有小模型名的构造真实存在
+    assert models.count("small-x") == 1              # 且只有 intent_small_llm 用它
+    # 其余调用没传 model(None = settings.llm_model),不是把大模型名塞给小模型
+    assert all(c["model"] is None for c in calls if c["model"] != "small-x")
+    # 三个 role 的低温实例都构造了(消解/小模型/扩写)
+    assert sum(1 for c in calls if c["temperature"] == 0) >= 3
+
+
 async def test_lifespan_ping_fails_fast_when_db_unreachable():
     # fail-fast:启动探活连不上 → 拒启(而非让第一个请求吃 503)
     app = create_app(_settings(db_port=_closed_port()))

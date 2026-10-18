@@ -21,8 +21,9 @@ fetch_order 的 query_order 用 @tool 假件:成功/未知单号/抛错/缺工�
 业务工具面与 agent/tools 节点同款逐轮装配),Settings 由工厂闭包注入。
 
 after_sales_retrieve 节点(本文件末节):order scope → expand_query(可注入,None =
-单查询原话)→ 多查询工具;policy scope / 工具缺席 → query_faq 单路;证据/sources/
-落池口径与 retrieve_knowledge 逐字一致,扩写/检索任何异常一律空证据不炸图。
+单查询原话)→ 多查询工具;扩写超时/异常只降级单查询、检索照常(F2);policy scope /
+工具缺席 → query_faq 单路;证据/sources/落池口径与 retrieve_knowledge 逐字一致,
+检索任何异常一律空证据不炸图。
 """
 import asyncio
 import inspect
@@ -409,8 +410,9 @@ async def test_retrieve_node_tool_raises_degrades_to_empty_evidence():
     assert writer == []
 
 
-async def test_retrieve_node_expand_timeout_degrades_and_skips_tool():
-    """扩写超时:wait_for 到点降级为单查询原话,且不再调检索工具(证据置空)。"""
+async def test_retrieve_node_expand_timeout_degrades_to_single_query_but_still_retrieves():
+    """F2:扩写超时只降级为单查询原话,检索工具照常调用(证据来自工具,spec §9:
+    可答的问题不能因扩写失败变成空证据/「无法回答」)。"""
     calls: list = []
 
     class _HangingExpand:
@@ -419,13 +421,33 @@ async def test_retrieve_node_expand_timeout_degrades_and_skips_tool():
             return AIMessage(content='{"queries": ["x"]}')
 
     asr = make_recording_asr(json.dumps({"results": EVIDENCE}, ensure_ascii=False), calls)
+    writer: list[dict] = []
     node = make_after_sales_retrieve_node(_settings(preprocess_timeout_seconds=0.01),
                                           _HangingExpand())
     out = await node(_retrieve_state(), _retrieve_config(Toolkit([], None, None, asr)),
+                     writer.append)
+
+    assert calls == [["这个能退吗"]]                 # 扩写超时 → 单查询原话,工具仍被调
+    assert out == {"evidence": EVIDENCE, "evidence_pooled": False,
+                   "expanded_queries": ["这个能退吗"]}
+    assert writer == [{"type": "sources", "conversation_id": "88", "items": EVIDENCE}]
+
+
+async def test_retrieve_node_expand_exception_also_degrades_but_still_retrieves():
+    """F2:扩写抛异常(非超时)同一处理——降级单查询,检索照常。"""
+    calls: list = []
+
+    class _BoomExpand:
+        async def ainvoke(self, messages, *args, **kwargs):
+            raise RuntimeError("expand upstream down")
+
+    asr = make_recording_asr(json.dumps({"results": EVIDENCE}, ensure_ascii=False), calls)
+    node = make_after_sales_retrieve_node(_settings(), _BoomExpand())
+    out = await node(_retrieve_state(), _retrieve_config(Toolkit([], None, None, asr)),
                      lambda _e: None)
 
-    assert calls == []                              # 扩写炸在 wait_for,工具没被调
-    assert out["evidence"] == []
+    assert calls == [["这个能退吗"]]
+    assert out["evidence"] == EVIDENCE
     assert out["expanded_queries"] == ["这个能退吗"]
 
 

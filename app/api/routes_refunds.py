@@ -5,7 +5,8 @@ POST 只写 tickets 表、**不改 conversations.status**(spec §6.3:退款申�
 「建工单即转人工」分轨——退款走自助表单,会话保持「进行中」);description 形如
 「退款申请|订单:1001|原因:质量问题」(_refund_description 导出供测试钉格式)。
 校验口径同 tickets:conversation_id 以字符串进出、isdecimal 校验后转 int(isdigit
-会放过上标数字「²」,int() 再炸);reason 必须在 REFUND_REASONS 固定类目内(400,
+会放过上标数字「²」,int() 再炸);order_id 同理校验为非空纯数字串(空单号/
+非数字 → 400,退款工单必须能定位订单);reason 必须在 REFUND_REASONS 固定类目内(400,
 detail 回显全部类目帮前端对齐下拉)。两类失败都 503:装配形态没挂 DB 通道
 (session_factory=None,reasons 仍可用)与库操作抛错,detail「稍后重试」由前端直接
 展示。装配:仅生产形态挂载,条件同 tickets router(见 app/main.py)。
@@ -42,6 +43,10 @@ def create_refunds_router(session_factory) -> APIRouter:
     async def create_refund(body: RefundRequest) -> dict:
         if not body.conversation_id.isdecimal():
             raise HTTPException(400, "conversation_id 必须是数字串")
+        # 非空纯数字串(同 conversation_id 的 isdecimal 口径):退款工单必须始终带真实
+        # 单号,空单号/非数字落库后无法定位订单
+        if not body.order_id.isdecimal():
+            raise HTTPException(400, "order_id 必须是非空数字串")
         if body.reason not in REFUND_REASONS:
             raise HTTPException(400, f"退款原因必须是:{'、'.join(REFUND_REASONS)}")
         if session_factory is None:

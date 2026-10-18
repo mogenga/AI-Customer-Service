@@ -57,6 +57,17 @@ async def test_post_rejects_bad_input_without_db():
         assert "质量问题" in r.json()["detail"]  # detail 回显合法类目,前端对齐下拉
 
 
+async def test_post_rejects_bad_order_id_without_db():
+    """F3:order_id 必须是非空纯数字串(空串/非数字/负数/小数)→ 400,校验在探库前,
+    session_factory=None 即可跑——空单号不得落成无法定位订单的退款工单。"""
+    async with _client(None) as http:
+        for bad in ("", "abc", "10o1", "-1001", "1001.0", " 1001"):
+            r = await http.post("/api/refunds", json={
+                "conversation_id": "1", "order_id": bad, "reason": "质量问题"})
+            assert r.status_code == 400, bad
+            assert "order_id" in r.json()["detail"]
+
+
 async def test_post_without_db_returns_503():
     """session_factory=None(未挂 DB 通道的装配形态)→ 503,前端展示「稍后重试」。"""
     async with _client(None) as http:

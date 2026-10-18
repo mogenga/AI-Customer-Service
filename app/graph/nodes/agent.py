@@ -11,7 +11,8 @@ suggest_actions 单工具强制收敛——业务工具全屏蔽,spec §5 的转
 证据由检索节点预取(证据预取架构),agent 不补检索。售后路(ch06,spec §5.4)订单与政策
 证据均由子流程预取,业务工具一律不绑,只留 suggest_actions;超限强制收敛同款。
 suggest_actions 是控制工具:本体零副作用只回执文本,tools 节点拦截合成 ToolMessage 不真
-执行,动作全集 VALID_ACTIONS=(human/ticket/refund) 过滤;actions 事件 options 含 refund
+执行,动作全集 VALID_ACTIONS=(human/ticket/refund) 过滤;无 order_id 时 refund 从
+legal 中剔除(退款表单必须带单,不发不可提交的按钮);actions 事件 options 含 refund
 时附 order_id(当前子流程订单号,spec §6.1),human/ticket-only 事件形状不变。
 
 自评闸沿 ch04 契约:最终收敛文本(无 tool_calls)以「【无法回答】」开头 → low_conf_sink
@@ -245,6 +246,10 @@ def make_tools_node(settings: Settings):
             if tc.get("name") == SUGGEST_ACTIONS_NAME:
                 args = tc.get("args")
                 legal = _legal_actions(args.get("options") if isinstance(args, dict) else None)
+                if not state.get("order_id"):
+                    # 无单号不发 refund(spec §6.1 退款表单必须带单):否则前端挂出无法提交
+                    # 的按钮、suggested_actions 也会留下空单号退款;human/ticket 不受影响
+                    legal = [a for a in legal if a != "refund"]
                 actions += [a for a in legal if a not in actions]
                 event: dict = {"type": "actions", "options": legal, "reason": "agent"}
                 if "refund" in legal:
