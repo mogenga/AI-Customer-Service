@@ -8,7 +8,8 @@ import logging
 
 import pytest
 
-from app.knowledge.retriever import interleave_first_last, retrieve, retrieve_with_rerank
+from app.knowledge.retriever import (interleave_first_last, rerank_candidates, retrieve,
+                                     retrieve_with_rerank)
 
 QUERY = "猫砂盆怎么选"
 VECTOR = [0.1, 0.2, 0.3]
@@ -231,3 +232,109 @@ async def test_hybrid_rerank_empty_ranked_returns_empty():
                                      query_vector=VECTOR, top_k=2, texts_by_id={11: "t"})
     assert out == []
     assert reranker.calls[0]["top_n"] == 2
+
+
+# ── rerank_candidates:多查询独立重排 → chunk_id 去重取最高分 → 降序截 top_k ──
+
+class QueryStore:
+    """多查询 fake:按 query_text 回候选(尊重 top_k 截断);记录每次调用入参。"""
+
+    def __init__(self, by_query=None):
+        self.calls = []
+        self._by_query = by_query or {}
+
+    async def hybrid_search_ids(self, query_text, query_vector, top_k, category=None, candidates=50):
+        self.calls.append({"query_text": query_text, "query_vector": list(query_vector),
+                           "top_k": top_k, "category": category, "candidates": candidates})
+        return list(self._by_query.get(query_text, [])[:top_k])
+
+
+class QueryReranker:
+    """多查询 fake:按 query 返回 [(documents 下标, score)](上游排名序,可不降序)。"""
+
+    def __init__(self, by_query=None):
+        self.calls = []
+        self._by_query = by_query or {}
+
+    async def rerank(self, query, documents, top_n):
+        self.calls.append({"query": query, "documents": list(documents), "top_n": top_n})
+        return list(self._by_query.get(query, []))
+
+
+async def test_rerank_candidates_single_query_equals_retrieve_with_rerank():
+    """单查询路径逐字等价:store/reranker 入参和返回结果与 retrieve_with_rerank 完全一致。"""
+    texts = {11: "文本11", 12: "文本12", 13: "文本13"}
+    hybrid = [(11, 0.05), (12, 0.04), (13, 0.03)]
+    script = [(0, 0.1), (2, 0.9), (1, 0.5)]
+    store_a, reranker_a = FakeStore(hybrid=list(hybrid)), FakeReranker(ranked=list(script))
+    expected = await retrieve_with_rerank(store=store_a, reranker=reranker_a, query_text=QUERY,
+                                          query_vector=VECTOR, top_k=2, texts_by_id=texts,
+                                          candidates=3)
+    store_b, reranker_b = FakeStore(hybrid=list(hybrid)), FakeReranker(ranked=list(script))
+    got = await rerank_candidates(store=store_b, reranker=reranker_b,
+                                  ranked_queries=[QUERY], query_vectors=[VECTOR],
+                                  top_k=2, texts_by_id=texts, candidates=3)
+    assert got == expected == [(13, 0.9), (12, 0.5)]
+    assert store_b.calls == store_a.calls
+    assert reranker_b.calls == reranker_a.calls
+
+
+async def test_rerank_candidates_empty_queries_returns_empty_without_calls():
+    """空查询列表 → [];不外呼 store/reranker(调用方空输入守卫的最后一道)。"""
+    store, reranker = FakeStore(hybrid=[(1, 0.1)]), FakeReranker(ranked=[(0, 0.9)])
+    out = await rerank_candidates(store=store, reranker=reranker, ranked_queries=[],
+                                  query_vectors=[], top_k=2, texts_by_id={1: "t"})
+    assert out == []
+    assert store.calls == [] and reranker.calls == []
+
+
+async def test_rerank_candidates_multi_query_dedupes_by_max_score():
+    """两查询各自 hybrid+rerank;同一 chunk 命中两次取最高分(不是先到先得),降序截 top_k。
+
+    q1: 11=0.6, 12=0.2;q2: 12=0.7, 13=0.4 → 合并 12 取 0.7 → 12, 11, 13。
+    """
+    texts = {11: "T11", 12: "T12", 13: "T13"}
+    store = QueryStore({"查一": [(11, 0.05), (12, 0.04)],
+                        "查二": [(12, 0.03), (13, 0.02)]})
+    reranker = QueryReranker({"查一": [(0, 0.6), (1, 0.2)],
+                              "查二": [(0, 0.7), (1, 0.4)]})
+    out = await rerank_candidates(store=store, reranker=reranker,
+                                  ranked_queries=["查一", "查二"],
+                                  query_vectors=[[0.1], [0.2]], top_k=3, texts_by_id=texts,
+                                  candidates=3)
+    assert out == [(12, 0.7), (11, 0.6), (13, 0.4)]   # 12 出现一次且取 q2 的 0.7
+
+    # 每查询独立 hybrid(同 max(candidates, top_k)/candidates 语义)与独立 rerank(top_n=top_k)
+    assert [c["query_text"] for c in store.calls] == ["查一", "查二"]
+    assert [c["query_vector"] for c in store.calls] == [[0.1], [0.2]]
+    assert all(c["top_k"] == 3 and c["candidates"] == 3 for c in store.calls)
+    assert reranker.calls == [
+        {"query": "查一", "documents": ["T11", "T12"], "top_n": 3},
+        {"query": "查二", "documents": ["T12", "T13"], "top_n": 3},
+    ]
+
+
+async def test_rerank_candidates_dedupe_then_truncate_top_k():
+    """先按 chunk_id 去重再截 top_k:重复命中不占名额(未去重时 top_k=2 会挤掉真第 2 名)。"""
+    texts = {1: "T1", 2: "T2", 3: "T3"}
+    store = QueryStore({"a": [(1, 0.1), (2, 0.1)], "b": [(1, 0.1), (3, 0.1)]})
+    reranker = QueryReranker({"a": [(0, 0.9), (1, 0.5)], "b": [(0, 0.8), (1, 0.4)]})
+    out = await rerank_candidates(store=store, reranker=reranker, ranked_queries=["a", "b"],
+                                  query_vectors=[[0.1], [0.2]], top_k=2, texts_by_id=texts,
+                                  candidates=2)
+    assert out == [(1, 0.9), (2, 0.5)]   # 1 去重后仍是第 1;2(0.5)压过 3(0.4),top_k=2 生效
+
+
+async def test_rerank_candidates_skips_missing_texts_and_warns(caplog):
+    """缺行候选按查询各自跳过并 warn(不进 docs 不进结果);某查询候选全缺行 → 该查询无贡献。"""
+    texts = {11: "T11"}
+    store = QueryStore({"a": [(11, 0.5), (12, 0.4)], "b": [(12, 0.4)]})
+    reranker = QueryReranker({"a": [(0, 0.8)]})
+    with caplog.at_level(logging.WARNING, logger="app.knowledge.retriever"):
+        out = await rerank_candidates(store=store, reranker=reranker,
+                                      ranked_queries=["a", "b"], query_vectors=[[0.1], [0.2]],
+                                      top_k=2, texts_by_id=texts, candidates=2)
+    assert out == [(11, 0.8)]
+    assert [c["query"] for c in reranker.calls] == ["a"]   # b 全缺行,不外呼重排
+    warns = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warns) == 2 and all("12" in w.getMessage() for w in warns)

@@ -36,6 +36,35 @@ _HINT_MISS = "未检索到相关知识,请告知用户暂无法回答该问题,�
 _HINT_GATE = "检索证据不足,请告知用户暂无法回答"                       # 零召回/低分(检索了但不可答)
 
 
+def _gate_reason(ranked: list[tuple[int, float]], threshold: float) -> str | None:
+    """检索闸裁决(两工具共用):None = 放行;str = 落池 reason(调用方回 _HINT_GATE)。
+
+    零召回(候选空/回查全缺行/重排无匹配)与 top1 低分同闸不同 reason——ch04 §6 语义,
+    after_sales_retrieve 逐字复用,落池口径不因工具分叉。
+    """
+    if not ranked:
+        return "检索零召回"
+    top1_score = ranked[0][1]
+    if top1_score < threshold:   # 检索闸(低分):分数分布 T13/T16 校准
+        return f"重排 top1 分数 {top1_score:.3f} 低于阈值 {threshold}"
+    return None
+
+
+def _format_results(ranked: list[tuple[int, float]], row_by_id: dict) -> list[dict]:
+    """[(chunk_id, score)] 降序 → 出参 items(n=1..k 随条目走,数组按 interleave 首尾放置)。
+
+    ranked 的 id 必在 row_by_id(检索器已跳过缺行候选);row 字段 missing 会 KeyError,
+    这是契约违反而非可容忍输入,宁可炸也不出半条证据。
+    """
+    ranked_items = [
+        {"n": n, "chunk_id": cid, "section_path": row_by_id[cid].section_path,
+         "question": row_by_id[cid].questions, "answer": row_by_id[cid].answer,
+         "category": row_by_id[cid].category, "score": round(score, 4)}
+        for n, (cid, score) in enumerate(ranked, start=1)
+    ]
+    return [ranked_items[i - 1] for i in interleave_first_last(len(ranked_items))]
+
+
 def make_query_faq(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings | None = None,
@@ -111,23 +140,12 @@ def make_query_faq(
             store=store_, reranker=reranker_, query_text=bm25_text, query_vector=query_vector,
             top_k=settings.faq_top_k, texts_by_id=texts_by_id, category=cat,
             candidates=settings.hybrid_candidates)   # [(chunk_id, 分数)] 已降序
-        if not ranked:   # 候选空 / 回查全缺行 / 重排无匹配 → 零召回落池
-            await _pool(keyword, "检索零召回")
-            return json.dumps({"results": [], "hint": _HINT_GATE}, ensure_ascii=False)
-        top1_score = ranked[0][1]
-        if top1_score < settings.rerank_refusal_threshold:   # 检索闸(低分):分数分布 T13/T16 校准
-            await _pool(keyword, f"重排 top1 分数 {top1_score:.3f} 低于阈值 "
-                                 f"{settings.rerank_refusal_threshold}")
+        reason = _gate_reason(ranked, settings.rerank_refusal_threshold)  # 零召回/低分落池
+        if reason is not None:
+            await _pool(keyword, reason)
             return json.dumps({"results": [], "hint": _HINT_GATE}, ensure_ascii=False)
 
-        row_by_id = {r.id: r for r in rows}
-        ranked_items = [   # 重排分数序 n=1..k;ranked 的 id 必在 texts_by_id(缺行已被检索器跳过)
-            {"n": n, "chunk_id": cid, "section_path": row_by_id[cid].section_path,
-             "question": row_by_id[cid].questions, "answer": row_by_id[cid].answer,
-             "category": row_by_id[cid].category, "score": round(score, 4)}
-            for n, (cid, score) in enumerate(ranked, start=1)
-        ]
-        results = [ranked_items[i - 1] for i in interleave_first_last(len(ranked_items))]
-        return json.dumps({"results": results}, ensure_ascii=False)
+        return json.dumps({"results": _format_results(ranked, {r.id: r for r in rows})},
+                          ensure_ascii=False)
 
     return query_faq
