@@ -1,0 +1,16 @@
+{"case_id": "intent-01-logistics-refund-logistics", "turns": [{"user": "订单 1001 的耳机发货了吗?现在物流到哪了?", "expect_intent": "物流"}, {"user": "它能退吗?", "expect_intent": "退款退货", "expect_resolved_contains": "耳机"}, {"user": "那现在物流到哪了?", "expect_intent": "物流"}]}
+{"case_id": "intent-02-product-price-anaphora", "turns": [{"user": "你们那款 104 键机械键盘怎么样?是青轴的吗?", "expect_intent": "商品咨询"}, {"user": "这个多少钱?", "expect_intent": "商品咨询", "expect_resolved_contains": "键盘"}]}
+{"case_id": "intent-03-after-sales-warranty-anaphora", "turns": [{"user": "我想问下这款无线蓝牙耳机的保修政策", "expect_intent": "售后"}, {"user": "保修多久?", "expect_intent": "售后", "expect_resolved_contains": "耳机"}]}
+{"case_id": "intent-04-order-refund-anaphora", "turns": [{"user": "订单 1002 里的机械键盘什么时候能到?", "expect_intent": "物流"}, {"user": "那这单能退吗?", "expect_intent": "退款退货", "expect_resolved_contains": "1002"}]}
+{"case_id": "intent-05-complaint", "turns": [{"user": "你们客服这个态度也太差了,我要投诉!", "expect_intent": "投诉"}]}
+{"case_id": "intent-06-chitchat-weather", "turns": [{"user": "今天天气真好,适合出去走走", "expect_intent": "闲聊"}]}
+{"case_id": "intent-07-weird-poem", "turns": [{"user": "帮我写首诗", "expect_intent": "其他"}]}
+{"case_id": "intent-08-weird-stock", "turns": [{"user": "今天股市怎么样?明天会涨吗?", "expect_intent": "其他"}]}
+{"case_id": "intent-09-logistics-single", "turns": [{"user": "我的包裹到哪了?都三天了还没动静", "expect_intent": "物流"}]}
+{"case_id": "intent-10-order-detail", "turns": [{"user": "帮我查一下订单 1003 里都买了些什么", "expect_intent": "订单"}]}
+{"case_id": "intent-11-refund-progress", "turns": [{"user": "我上周申请的退款怎么还没到账?", "expect_intent": "退款退货"}]}
+{"case_id": "intent-12-product-stock", "turns": [{"user": "这款便携咖啡机还有现货吗?什么时候补货?", "expect_intent": "商品咨询"}]}
+{"case_id": "intent-13-invoice", "turns": [{"user": "订单 1003 能开发票吗?抬头开公司", "expect_intent": "售后"}]}
+{"case_id": "intent-14-exchange", "turns": [{"user": "耳机戴着不舒服,我想换成别的型号", "expect_intent": "退款退货"}]}
+{"case_id": "intent-15-weird-math", "turns": [{"user": "帮我算一下 17 乘 23 等于多少", "expect_intent": "其他"}]}
+{"case_id": "intent-16-chitchat-weekend", "turns": [{"user": "周末你一般喜欢做什么呀?", "expect_intent": "闲聊"}]}

@@ -1,0 +1,8 @@
+{"case_id": "expand-01-damaged-refund", "user": "收到的意式咖啡机外壳破损了,我想退款", "order_summary": "订单号:1001;状态:已签收;商品:意式半自动咖啡机;金额:¥1299.00;签收日期:2026-10-15", "min_queries": 2, "expect_any": ["破损", "损坏", "质量问题"]}
+{"case_id": "expand-02-seven-day-no-reason", "user": "刚收到的机械键盘不想要了,能七天无理由退货吗?", "order_summary": "订单号:1002;状态:已签收;商品:104 键机械键盘;金额:¥499.00;签收日期:2026-10-16", "min_queries": 2, "expect_any": ["七天无理由", "无理由"]}
+{"case_id": "expand-03-exchange-shipping-fee", "user": "耳机尺寸不合适想换一个,换货运费谁出?", "order_summary": "订单号:1001;状态:已签收;商品:真无线降噪耳机;金额:¥699.00;签收日期:2026-10-12", "min_queries": 2, "expect_any": ["运费", "换货"]}
+{"case_id": "expand-04-missing-items", "user": "订单 1003 少发了一个配件,怎么办?", "order_summary": "订单号:1003;状态:已签收;商品:316 不锈钢保温杯;金额:¥199.00;签收日期:2026-10-14", "min_queries": 2, "expect_any": ["少发", "漏发", "补发"]}
+{"case_id": "expand-05-quality-repair", "user": "保温杯用了两天就不保温了,能维修吗?", "order_summary": "订单号:1003;状态:已签收;商品:316 不锈钢保温杯;金额:¥199.00;签收日期:2026-10-10", "min_queries": 2, "expect_any": ["维修", "保修", "质量问题"]}
+{"case_id": "expand-06-damaged-compensation", "user": "收到的耳机被压坏了,能赔吗?", "order_summary": "订单号:1002;状态:已签收;商品:真无线降噪耳机;金额:¥699.00;签收日期:2026-10-11", "min_queries": 2, "expect_any": ["破损", "损坏", "压坏", "赔付", "赔偿"]}
+{"case_id": "expand-07-refund-timeliness", "user": "退货已经寄回去了,退款多久能到账?", "order_summary": "订单号:1001;状态:售后中;商品:意式半自动咖啡机;金额:¥1299.00;签收日期:2026-10-08", "min_queries": 2, "expect_any": ["退款时效", "到账", "退款多久"]}
+{"case_id": "expand-08-fresh-food", "user": "买的生鲜水果烂了一半,能退款吗?", "order_summary": "订单号:1003;状态:已签收;商品:时令水果礼盒;金额:¥158.00;签收日期:2026-10-17", "min_queries": 2, "expect_any": ["生鲜", "水果", "特殊商品", "破损", "腐烂", "烂"]}
