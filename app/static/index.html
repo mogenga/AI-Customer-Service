@@ -362,6 +362,142 @@
     cursor: not-allowed;
   }
 
+  /* ── 订单卡片(ch06):暂停轮等选单,像素风与 act-btn/chip 同族 ── */
+  .order-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .order-card {
+    display: block;
+    width: 100%;
+    font-family: inherit;
+    text-align: left;
+    line-height: 1.5;
+    padding: 8px 12px;
+    color: var(--ink);
+    background: var(--white);
+    border: 2px solid var(--orange);
+    box-shadow: 3px 3px 0 var(--orange-soft);
+    cursor: pointer;
+    transition: transform 0.06s steps(2), box-shadow 0.06s steps(2), background 0.1s;
+  }
+  .order-card:hover:not(:disabled) { background: var(--orange-soft); }
+  .order-card:active:not(:disabled) { transform: translate(3px, 3px); box-shadow: 0 0 0 var(--orange-soft); }
+  .order-card .oc-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .order-card .oc-no {
+    font-family: var(--mono);
+    font-size: 12px;
+    letter-spacing: 1px;
+    color: var(--orange-deep);
+  }
+  .order-card .oc-status {
+    font-style: normal;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--ink-soft);
+    background: #F4EFE5;
+    border: 1px solid var(--line);
+    padding: 1px 6px;
+  }
+  .order-card .oc-title { display: block; font-size: 13.5px; font-weight: 700; margin-top: 2px; }
+  .order-card .oc-bottom { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-top: 2px; }
+  .order-card .oc-amount { font-style: normal; font-weight: 700; color: var(--orange-deep); }
+  .order-card .oc-signed {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--ink-soft);
+  }
+  .order-card.picked {          /* 点中:橙底反白钉住所选 */
+    color: #FFF6EE;
+    background: var(--orange);
+    border-color: var(--orange-deep);
+    box-shadow: 3px 3px 0 var(--orange-deep);
+  }
+  .order-card.picked .oc-no,
+  .order-card.picked .oc-amount { color: #FFF6EE; }
+  .order-card.picked .oc-status,
+  .order-card.picked .oc-signed {
+    color: var(--orange-soft);
+    background: transparent;
+    border-color: rgba(255, 246, 238, 0.5);
+  }
+  .order-card:disabled:not(.picked) {   /* 落选/已取消:整组压灰 */
+    color: var(--ink-soft);
+    background: var(--line);
+    border-color: var(--ink-soft);
+    box-shadow: none;
+    cursor: not-allowed;
+  }
+  .order-card:disabled:not(.picked) .oc-no,
+  .order-card:disabled:not(.picked) .oc-amount { color: var(--ink-soft); }
+  .order-card:disabled:not(.picked) .oc-status,
+  .order-card:disabled:not(.picked) .oc-signed {
+    color: var(--ink-soft);
+    background: transparent;
+    border-color: var(--ink-soft);
+  }
+
+  /* ── 退款表单(ch06):「申请退款」按钮组下方展开的内联表单 ── */
+  .refund-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    padding: 10px 12px;
+    background: #F4EFE5;
+    border: 2px solid var(--orange);
+    box-shadow: 3px 3px 0 var(--orange-soft);
+  }
+  .refund-form label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--ink-soft);
+  }
+  .refund-form input,
+  .refund-form select {
+    font-family: inherit;
+    font-size: 13px;
+    color: var(--ink);
+    background: var(--white);
+    border: 2px solid var(--ink);
+    padding: 4px 8px;
+    outline: none;
+  }
+  .refund-form input[readonly] { color: var(--ink-soft); background: var(--paper); border-color: var(--line); }
+  .refund-form select:focus { border-color: var(--orange-deep); }
+  .refund-form .rf-submit {
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1;
+    padding: 6px 12px;
+    color: #FFF6EE;
+    background: var(--orange);
+    border: 2px solid var(--orange-deep);
+    box-shadow: 3px 3px 0 var(--orange-deep);
+    cursor: pointer;
+    transition: transform 0.06s steps(2), box-shadow 0.06s steps(2), background 0.1s;
+  }
+  .refund-form .rf-submit:hover:not(:disabled) { background: var(--orange-bright); }
+  .refund-form .rf-submit:active:not(:disabled) { transform: translate(3px, 3px); box-shadow: 0 0 0 var(--orange-deep); }
+  .refund-form.locked input,
+  .refund-form.locked select,
+  .refund-form.locked .rf-submit {      /* 已提交:整表锁定 */
+    color: var(--ink-soft);
+    background: var(--line);
+    border-color: var(--ink-soft);
+    box-shadow: none;
+    cursor: not-allowed;
+  }
+
   /* ── 系统提示条(ch05):转人工/建单结果等本地动作的居中系统气泡 ── */
   .sys-note {
     align-self: center;
@@ -710,8 +846,9 @@
 
   /* ══ ch05:reply/actions 事件 + 转人工/建工单按钮 ════════════════════
      reply 帧整帧渲染进当前回合气泡(SSE 分支内);actions 帧挂建议动作按钮组:
-     转人工纯前端模拟(零网络请求),建工单才打 POST /api/tickets。
-     两钮互不绑定:各点各的,点了自身置灰,另一钮照常可点;不点则按钮组
+     转人工纯前端模拟(零网络请求),建工单才打 POST /api/tickets,ch06 增
+     申请退款(展开内联表单,见下方 mountRefund)。
+     各钮互不绑定:各点各的,点了自身置灰,其他钮照常可点;不点则按钮组
      随历史留在气泡里,继续发消息就是普通对话。 */
 
   // 居中系统提示条(非对话双方,类似聊天软件的系统行;ok 点亮为橙色)
@@ -725,8 +862,9 @@
   }
 
   // actions 帧 → 当前回合气泡正文之后挂按钮组;建工单的 description 取
-  // 本回合用户消息原文(send 时记在 ai.userText),ticket_type 按建议来源分
-  function mountActions(ai, options, reason) {
+  // 本回合用户消息原文(send 时记在 ai.userText),ticket_type 按建议来源分;
+  // ch06:options 含 refund 时事件附 order_id(spec §6.1),表单要用它带单
+  function mountActions(ai, options, reason, orderId) {
     if (!options.length) return;
     const group = document.createElement("div");
     group.className = "act-group";
@@ -737,8 +875,8 @@
       b.textContent = label;
       b.addEventListener("click", () => {
         if (b.disabled) return;
-        b.disabled = true;               // 只锁自己:互不绑定,另一钮照常
-        onPick();
+        b.disabled = true;               // 只锁自己:互不绑定,其他钮照常
+        onPick(b);                       // b 传给 onPick:失败路径可解锁(退款表单用)
       });
       return b;
     };
@@ -768,8 +906,210 @@
         }
       }));
     }
+    if (options.includes("refund")) {
+      group.appendChild(makeBtn("申请退款", (b) => mountRefund(ai, orderId, b)));
+    }
     ai.box.appendChild(group);
     scrollBottom(false);
+  }
+
+  /* ══ ch06:订单卡片(暂停/续跑)+ 退款表单 ══════════════════════════
+     order_options 帧(spec §6.1)→ 当前气泡挂卡片并标记暂停:done 不挂反馈,
+     流停在「等选单」。点选 → 全组置灰(选中态钉住所点)、追加用户气泡、
+     清空当前气泡正文与收尾残留,带 resume POST /api/chat——后续事件经
+     streamTurn 继续渲染进同一气泡,走完后 finishAiTurn 照常挂反馈(spec §7)。
+     暂停中发新消息 → 旧卡片置灰、paused 复位,待定轮由后端自动丢弃(spec §6.2)。
+     actions 含 refund → 「申请退款」按钮展开内联表单,POST /api/refunds。 */
+
+  // 当前挂起等选单的回合(全页同时至多一个:流式锁保证);点选/发新消息即清
+  let pausedAi = null;
+
+  // 暂停中发新消息(spec §7):旧气泡卡片整组置灰、paused 复位、系统提示条告知;
+  // 后端收到不带 resume 的新消息会自动丢弃待定 thread,前端只管 UI 态
+  function cancelPausedTurn() {
+    if (!pausedAi) return;
+    const ai = pausedAi;
+    pausedAi = null;
+    ai.paused = false;
+    for (const card of ai.box.querySelectorAll(".order-card")) card.disabled = true;
+    addSysNote("已取消待选订单");
+  }
+
+  // order_options.items → .order-list 卡片组(订单号/状态/标题/金额/签收,
+  // signed_at null → 「未签收」);返回是否真的挂出(空列表不挂也不暂停)
+  function mountOrderCards(ai, items) {
+    if (!Array.isArray(items) || !items.length) return false;
+    const list = document.createElement("div");
+    list.className = "order-list";
+    for (const it of items) {
+      if (!it || typeof it !== "object") continue;
+      const orderId = String(it.order_id ?? "");
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "order-card";
+      const top = document.createElement("span");
+      top.className = "oc-top";
+      const no = document.createElement("b");
+      no.className = "oc-no";
+      no.textContent = "订单 " + orderId;
+      const st = document.createElement("i");
+      st.className = "oc-status";
+      st.textContent = it.status || "—";
+      top.append(no, st);
+      const title = document.createElement("span");
+      title.className = "oc-title";
+      title.textContent = it.title || "—";
+      const bottom = document.createElement("span");
+      bottom.className = "oc-bottom";
+      const amount = document.createElement("em");
+      amount.className = "oc-amount";
+      amount.textContent = it.amount || "—";
+      const signed = document.createElement("span");
+      signed.className = "oc-signed";
+      signed.textContent = it.signed_at ? it.signed_at + " 签收" : "未签收";
+      bottom.append(amount, signed);
+      card.append(top, title, bottom);
+      card.addEventListener("click", () => pickOrder(ai, list, card, it));
+      list.appendChild(card);
+    }
+    if (!list.children.length) return false;
+    pausedAi = ai;
+    ai.box.appendChild(list);            // 正文之后:新流文本进 body,卡片组留在其下
+    scrollBottom(false);
+    return true;
+  }
+
+  // 点选卡片 → 全组置灰 + 用户气泡确认 + 清当前气泡正文/收尾残留,带 resume 续跑
+  async function pickOrder(ai, list, card, it) {
+    if (card.disabled || streaming) return;
+    const orderId = String((it && it.order_id) ?? "");
+    if (!orderId) return;
+    if (!conversationId) { addSysNote("订单选择已失效,请重新提问"); return; }
+
+    pausedAi = null;
+    ai.paused = false;                   // resume 起点复位:流关闭的收尾分流靠它
+    for (const c of list.querySelectorAll(".order-card")) c.disabled = true;
+    card.classList.add("picked");
+
+    addBubble("user", "已选择订单 " + orderId);
+
+    // 清正文与收尾残留:raw/body、光标、反馈组/轻提示/拒答标签(防重复挂)、
+    // 上一轮的证据回执;工具徽章与置灰卡片组保留(本回合历史)。
+    // userText 不动:resume 后若建议建工单,description 仍取最初诉求原文
+    ai.raw = "";
+    ai.body.innerHTML = "";
+    delete ai.body.evidenceMap;
+    ai.lowConf = false;
+    ai.evidence = null;
+    ai.finished = false;
+    ai.errored = false;
+    ai.isResume = true;                  // resume 失败走系统提示条(见 streamTurn catch)
+    ai.box.classList.remove("error", "refused");
+    for (const sel of [".cursor", ".fb-group", ".lowconf-note", ".refuse-note", ".refund-form"]) {
+      for (const el of ai.box.querySelectorAll(sel)) el.remove();
+    }
+
+    streaming = true;
+    sendEl.disabled = true;
+    try {
+      await streamTurn(ai, {
+        conversation_id: conversationId,
+        message: "已选择订单 " + orderId,   // resume 的 message 仅前端展示,不入图状态
+        user_id: guestId,
+        resume: { order_id: orderId },
+      });
+    } finally {
+      streaming = false;
+      sendEl.disabled = false;
+      inputEl.focus();
+      scrollBottom(false);
+    }
+  }
+
+  // 退款原因固定类目(spec §6.3,前后端同源):懒加载,进程内缓存一次
+  let refundReasons = null;
+  async function fetchRefundReasons() {
+    if (refundReasons) return refundReasons;
+    const resp = await fetch("/api/refunds/reasons");
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const data = await resp.json();
+    const list = Array.isArray(data.reasons)
+      ? data.reasons.filter((r) => typeof r === "string" && r) : [];
+    if (!list.length) throw new Error("退款原因类目为空");
+    refundReasons = list;
+    return list;
+  }
+
+  // 「申请退款」→ 按钮组下方展开内联表单:订单号只读(事件附带的 order_id)、
+  // 原因下拉、提交;提交 POST /api/refunds → 成功系统提示工单号并锁定整表,
+  // 失败提示重试并解锁;原因加载失败 → 撤表、按钮恢复可点(下次点击重试)
+  async function mountRefund(ai, orderId, triggerBtn) {
+    if (ai.box.querySelector(".refund-form")) return;   // 单例:每气泡至多一张表单
+    const form = document.createElement("div");
+    form.className = "refund-form";
+
+    const orderLabel = document.createElement("label");
+    orderLabel.textContent = "订单";
+    const orderInput = document.createElement("input");
+    orderInput.type = "text";
+    orderInput.readOnly = true;
+    orderInput.value = String(orderId || "");
+    orderLabel.appendChild(orderInput);
+
+    const reasonLabel = document.createElement("label");
+    reasonLabel.textContent = "原因";
+    const reasonSel = document.createElement("select");
+    const placeholder = new Option("选择退款原因…", "");
+    placeholder.disabled = true;
+    placeholder.selected = true;
+    reasonSel.add(placeholder);
+    reasonLabel.appendChild(reasonSel);
+
+    const submit = document.createElement("button");
+    submit.type = "button";
+    submit.className = "rf-submit";
+    submit.textContent = "提交申请";
+    submit.addEventListener("click", async () => {
+      if (submit.disabled) return;
+      const reason = reasonSel.value;
+      if (!reason) { addSysNote("请先选择退款原因"); return; }
+      submit.disabled = true;
+      reasonSel.disabled = true;
+      try {
+        const resp = await fetch("/api/refunds", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            conversation_id: conversationId,
+            order_id: orderInput.value,
+            reason: reason,
+          }),
+        });
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const data = await resp.json();
+        addSysNote("退款申请已提交:" + data.ticket_no, true);
+        form.classList.add("locked");                   // 已提交:整表锁定
+      } catch {
+        addSysNote("退款申请提交失败,请稍后再试");
+        submit.disabled = false;                        // 解锁允许重试
+        reasonSel.disabled = false;
+      }
+    });
+
+    form.append(orderLabel, reasonLabel, submit);
+    const group = triggerBtn.closest(".act-group");
+    if (group && group.parentElement === ai.box) group.after(form);
+    else ai.box.appendChild(form);
+    scrollBottom(false);
+
+    try {
+      const reasons = await fetchRefundReasons();
+      for (const r of reasons) reasonSel.add(new Option(r, r));
+    } catch {
+      form.remove();
+      triggerBtn.disabled = false;
+      addSysNote("退款原因加载失败,请稍后再试");
+    }
   }
 
   /* ── 引用弹层:单例气泡卡,点角标开/换位,点外部关闭,同时只开一个 ── */
@@ -861,14 +1201,12 @@
     chipsEl.appendChild(b);
   }
 
-  /* ── SSE 消费:POST + ReadableStream 逐帧解析 ── */
-  async function send(text) {
-    streaming = true;
-    sendEl.disabled = true;
-    addBubble("user", text);
-
-    const ai = addBubble("ai", "");
-    ai.userText = text;   // ch05:本回合用户消息原文,建工单按钮的 description 取这里
+  /* ── SSE 消费:POST + ReadableStream 逐帧解析 ─────────────────────
+     ch06 重构:正常发送与订单卡片 resume 共用同一条流路径 streamTurn(ai, body)
+     (spec §7:resume 的后续事件继续渲染进同一气泡);流关闭收尾分流——
+     暂停轮(order_options 已挂卡片)不收尾不挂反馈,等点选或取消;
+     其余照常 finishAiTurn(引用角标 + 拒答样式 + 轻提示 + 反馈组)。 */
+  async function streamTurn(ai, body) {
     const cursor = document.createElement("span");
     cursor.className = "cursor";
     ai.body.after(cursor);
@@ -878,14 +1216,12 @@
       const resp = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: text,
-          user_id: guestId,
-          ...(conversationId ? { conversation_id: conversationId } : {}),
-        }),
+        body: JSON.stringify(body),
       });
 
       if (!resp.ok) {
+        // detail 直接透出(409「订单选择已失效,请重新提问」/400/502/503 同款),
+        // resume 失败在下方 catch 转系统提示条
         let detail = "HTTP " + resp.status;
         try { detail = (await resp.json()).detail || detail; } catch {}
         throw new Error(detail);
@@ -909,6 +1245,7 @@
             const ev = JSON.parse(line.slice(6));
 
             if (ev.type === "meta") {
+              // 正常轮与 resume 轮都会收到(同一 cid):只更新,不重置对话
               conversationId = ev.conversation_id;
               sessionStorage.setItem("cs_cid", conversationId);
               cidEl.textContent = conversationId;
@@ -930,6 +1267,11 @@
                 badge.classList.remove("running");
                 badge.textContent = "🔧 调用了 " + ev.name + (ev.ok ? "" : " ⚠ 失败");
               }
+            } else if (ev.type === "order_options") {
+              // ch06:图挂起等选单 → 当前气泡挂卡片并标记暂停(spec §6.1);
+              // 流关闭收尾见下方:暂停轮不 finishAiTurn
+              received = true;
+              if (mountOrderCards(ai, Array.isArray(ev.items) ? ev.items : [])) ai.paused = true;
             } else if (ev.type === "low_conf") {
               // G3:检索闸已落池 → 只钉「当前流式气泡」的回合标记(多轮各挂各的),
               // 真正的提示在 finishAiTurn 一次性渲染
@@ -954,10 +1296,11 @@
               ai.body.innerHTML = renderMD(ai.raw);
               scrollBottom(false);
             } else if (ev.type === "actions") {
-              // ch05:建议动作按钮组(human=转人工 / ticket=建工单),
-              // 挂当前回合气泡正文之后;reason 决定建单的 ticket_type
+              // ch05:建议动作按钮组(human=转人工 / ticket=建工单 / ch06 refund=退款表单),
+              // 挂当前回合气泡正文之后;reason 决定建单的 ticket_type,
+              // refund 时事件附 order_id(spec §6.1),表单要用它带单
               received = true;
-              mountActions(ai, Array.isArray(ev.options) ? ev.options : [], ev.reason);
+              mountActions(ai, Array.isArray(ev.options) ? ev.options : [], ev.reason, ev.order_id);
             } else if (ev.type === "error") {
               ai.box.classList.add("error");
               ai.raw += (ai.raw ? "\n" : "") + "[生成中断] " + ev.message;
@@ -968,20 +1311,53 @@
         }
       }
 
-      // done 帧已处理、流关闭 → 一次性收尾:引用角标 + 拒答样式 + 反馈组。
+      // done 帧已处理、流关闭 → 收尾分流(spec §7):暂停轮(卡片待点)不挂反馈,
+      // 点选 resume 走完后 paused 已复位,这里照常一次性收尾。
       // 「上游无返回」错误气泡不挂反馈(置 errored 让 finishAiTurn 跳过)
-      if (!received && !ai.raw) {
-        ai.box.classList.add("error");
-        ai.body.textContent = "[上游无返回内容]";
-        ai.errored = true;
+      if (ai.paused) {
+        // 挂起中:等用户点卡片(resume)或发新消息(取消),不 finishAiTurn
+      } else {
+        if (!received && !ai.raw) {
+          ai.box.classList.add("error");
+          ai.body.textContent = "[上游无返回内容]";
+          ai.errored = true;
+        }
+        finishAiTurn(ai);
       }
-      finishAiTurn(ai);
     } catch (err) {
-      ai.errored = true;                   // 连接失败:不挂角标/反馈,只显示错误
-      ai.box.classList.add("error");
-      ai.body.textContent = "[连接失败] " + (err.message || err);
+      const msg = (err && err.message) || String(err);
+      ai.errored = true;
+      if (ai.isResume && !ai.raw) {
+        // resume 失败(409 选择已失效 / 网络失败)且正文尚无内容:错误走系统提示条,
+        // 空气泡整行移除(置灰卡片随之离场),输入解锁由调用方 finally 负责
+        ai.row.remove();
+        addSysNote(msg, false);
+      } else {
+        // 正常发送失败:沿用 ch05 错误气泡,不挂角标/反馈
+        ai.box.classList.add("error");
+        ai.body.textContent = "[连接失败] " + msg;
+      }
     } finally {
       cursor.remove();
+      scrollBottom(false);
+    }
+  }
+
+  async function send(text) {
+    cancelPausedTurn();   // 暂停中发新消息:旧卡片置灰,后端丢弃待定轮(spec §6.2)
+    streaming = true;
+    sendEl.disabled = true;
+    addBubble("user", text);
+
+    const ai = addBubble("ai", "");
+    ai.userText = text;   // ch05:本回合用户消息原文,建工单按钮的 description 取这里
+    try {
+      await streamTurn(ai, {
+        message: text,
+        user_id: guestId,
+        ...(conversationId ? { conversation_id: conversationId } : {}),
+      });
+    } finally {
       streaming = false;
       sendEl.disabled = false;
       inputEl.focus();
