@@ -13,7 +13,7 @@ EXPECTED = {
     "1001": {
         "status": "已签收", "title": "真无线降噪耳机", "qty": 1,
         "price": "¥599.00", "amount": "¥599.00",
-        "created_at": "2026-10-08 10:24", "signed_at": "2026-10-10 14:30",
+        "created_at": "2026-10-08 10:24", "signed_at": "2026-10-15 14:30",
     },
     "1002": {
         "status": "运输中", "title": "104键机械键盘", "qty": 2,
@@ -89,7 +89,7 @@ async def test_query_order_fixed_and_deterministic():
     assert first == second
     data = json.loads(first)
     assert data["status"] == "已签收"
-    assert data["signed_at"] == "2026-10-10 14:30"
+    assert data["signed_at"] == "2026-10-15 14:30"
     assert data["items"] == [{"title": "真无线降噪耳机", "qty": 1, "price": "¥599.00"}]
 
 
