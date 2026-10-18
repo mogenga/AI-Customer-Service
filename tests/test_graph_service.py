@@ -1,11 +1,13 @@
 # tests/test_graph_service.py
-"""GraphChatService 服务层桥(Task 8):真 build_graph + ScriptedChatModel + InMemorySessionStore。
+"""GraphChatService 服务层桥(Task 8/11):真 build_graph + ScriptedChatModel + InMemorySessionStore。
 
-四个 brief 用例钉服务层四职责:重启重灌(checkpointer 空 → store 历史裁剪作种子进
+ch05 五用例钉服务层四职责:重启重灌(checkpointer 空 → store 历史裁剪作种子进
 LLM)、正常轮由 log_turn 落库(service finally 零重复追加)、中途炸部分保存(ch01
-契约)、事件桥逐字透传。事件形态沿 Task 7 实测钉死:astream 单字符串 custom 模式
-下 chunk 即 writer 载荷裸 dict,service 直取直 yield。每用例显式新 InMemorySaver,
-互不污染(重灌语义依赖「checkpointer 空」前提)。
+契约)、事件桥逐字透传。ch06 起事件桥换双流(stream_mode=["custom","updates"],
+列表形态 chunk 是 (mode, payload) 元组,Task 10 builder 测试实测钉死),新增 HITL
+四职责:订单卡片 __interrupt__ 翻译成 order_options 帧、stream_resume 续跑落库、
+无中断 resume 报 NoPendingInterruptError、暂停中发新消息丢弃待定 thread。每用例
+显式新 InMemorySaver,互不污染(重灌/丢弃语义依赖「checkpointer 空」前提)。
 """
 import json
 
@@ -16,9 +18,9 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from app.core.config import Settings
 from app.graph.builder import build_graph
-from app.graph.prompts import CHITCHAT_REPLY
+from app.graph.prompts import AFTER_SALES_CANCEL_REPLY, CHITCHAT_REPLY
 from app.graph.state import Toolkit
-from app.services.graph_service import GraphChatService
+from app.services.graph_service import GraphChatService, NoPendingInterruptError
 from app.services.session_store import InMemorySessionStore
 from tests.fakes import ScriptedChatModel
 
@@ -235,3 +237,133 @@ async def test_second_turn_skips_rehydrate_history_once():
         "HumanMessage", "AIMessage", "HumanMessage", "AIMessage"]
     assert [m.content for m in history] == [
         "第一批到哪了", "第一批已发货~", "第二批到哪了", "第二批也发货了~"]
+
+
+# ── ch06:服务层 HITL——中断翻译 / stream_resume / 待定丢弃 ─────────────────
+
+def _order_options_toolkit(options: list[dict], business_tools=None, query_faq=None):
+    """带订单卡片候选的 toolkit_builder(售后路暂停轮用;其余字段按需加装)。"""
+    def builder(cid: str, message: str) -> Toolkit:
+        return Toolkit(list(business_tools or []), query_faq, None, order_options=options)
+    return builder
+
+
+@tool("query_order")
+async def _fake_query_order(order_id: str) -> str:
+    """查询订单(单测假件,先例:tests/test_graph_builder.py)。"""
+    return json.dumps({"order_id": order_id, "status": "已签收"}, ensure_ascii=False)
+
+
+async def test_order_card_turn_interrupts_without_partial_save():
+    """订单卡片轮(暂停轮):退款退货意图 +「这个能退吗」(指代+售后词、无单号)→
+    pick_order interrupt;服务层把 updates 流的 __interrupt__ 翻译成 order_options 帧
+    (conversation_id 补上,items 原样);暂停流正常走完零异常,store 零落库(暂停轮
+    不做部分保存),checkpointer 留下待定中断,agent 全程零沾边。"""
+    options = [{"order_id": "1001", "title": "真无线降噪耳机", "status": "已签收",
+                "amount": "¥599.00", "signed_at": "2026-10-15 14:30"}]
+    service, store, intent_model, agent_model = _make_service(
+        '{"intent": "退款退货", "confidence": 0.9}',
+        toolkit_builder=_order_options_toolkit(options))
+
+    events = [ev async for ev in service.stream_reply("88", "这个能退吗")]   # 正常走完不抛
+
+    assert events == [{"type": "order_options", "conversation_id": "88", "items": options}]
+    snapshot = await service.graph.aget_state({"configurable": {"thread_id": "88"}})
+    assert snapshot.interrupts != []               # 待定中断挂在 checkpointer 上
+    assert snapshot.next == ("after_sales_pick_order",)
+    assert await store.get_history("88") == []     # 暂停轮零落库(不做部分保存)
+    assert agent_model.seen == [] and agent_model.binds == []
+
+
+async def test_resume_completes_turn_and_persists_exactly_one_turn():
+    """resume 点选 1001:续跑事件桥逐帧透传(sources → actions(refund 附 order_id)
+    → delta 按脚本次序),log_turn 恰落本轮一轮零重复;中断清空。"""
+    evidence = [{"question": "七天无理由", "answer": "签收后 7 天内可退", "score": 0.9}]
+
+    def after_sales_tools(cid: str, message: str) -> Toolkit:
+        payload = json.dumps({"results": evidence}, ensure_ascii=False)
+        return Toolkit([_fake_query_order], make_fake_query_faq(payload), None,
+                       order_options=[{"order_id": "1001", "title": "真无线降噪耳机",
+                                       "status": "已签收", "amount": "¥599.00",
+                                       "signed_at": "2026-10-15 14:30"}])
+
+    service, store, intent_model, agent_model = _make_service(
+        '{"intent": "退款退货", "confidence": 0.9}',
+        [
+            AIMessage(content="", tool_calls=[
+                {"name": "suggest_actions", "args": {"options": ["refund"]}, "id": "call_1"}]),
+            AIMessage(content="订单 1001 签收未满 7 天,支持无理由退货 [1]"),
+        ],
+        toolkit_builder=after_sales_tools)
+    [ev async for ev in service.stream_reply("88", "这个能退吗")]   # 先挂起
+
+    events = [ev async for ev in service.stream_resume("88", {"order_id": "1001"})]
+
+    assert events == [
+        {"type": "sources", "conversation_id": "88", "items": evidence},
+        {"type": "actions", "options": ["refund"], "reason": "agent", "order_id": "1001"},
+        {"type": "delta", "content": "订单 1001 签收未满 7 天,支持无理由退货 [1]"},
+    ]
+    # log_turn 恰落本轮一轮(Human + 申请单 + 工具回执 + 收敛),无重复追加
+    history = await store.get_history("88")
+    assert [type(m).__name__ for m in history] == [
+        "HumanMessage", "AIMessage", "ToolMessage", "AIMessage"]
+    assert history[0].content == "这个能退吗"
+    assert "无理由退货" in history[-1].content
+    snapshot = await service.graph.aget_state({"configurable": {"thread_id": "88"}})
+    assert not snapshot.interrupts                 # resume 后中断清空
+
+
+async def test_resume_without_pending_interrupt_raises():
+    """resume 无待定中断(全新 thread,卡片早已失效)→ NoPendingInterruptError,
+    带重新提问话术(路由层映射 409,spec §6.2)。"""
+    service, store, _, _ = _make_service('{"intent": "闲聊", "confidence": 0.9}')
+
+    with pytest.raises(NoPendingInterruptError, match="订单选择已失效"):
+        [ev async for ev in service.stream_resume("88", {"order_id": "1001"})]
+
+
+async def test_new_message_discards_pending_interrupt_and_completes():
+    """暂停中发新消息(不带 resume):服务层丢弃待定 thread(删 checkpointer 状态,
+    日志 [service] pending interrupt discarded)后按新轮处理——重灌判定接管,新消息
+    正常走完;store 只剩新轮一问一答,被弃轮的 human 消息随 checkpoint 一并消失。"""
+    intent_model = ScriptedChatModel(scripted=[
+        AIMessage(content='{"intent": "退款退货", "confidence": 0.9}'),
+        AIMessage(content='{"intent": "闲聊", "confidence": 0.9}'),
+    ])
+    agent_model = ScriptedChatModel(scripted=[])
+    store = InMemorySessionStore()
+    graph = build_graph(llm=agent_model, settings=_settings(), store=store,
+                        checkpointer=InMemorySaver(), intent_llm=intent_model)
+    service = GraphChatService(graph, store, _settings(),
+                               _order_options_toolkit([{"order_id": "1001", "title": "真无线降噪耳机"}]))
+
+    [ev async for ev in service.stream_reply("88", "这个能退吗")]     # 暂停轮
+    snapshot = await graph.aget_state({"configurable": {"thread_id": "88"}})
+    assert snapshot.interrupts != []
+
+    events = [ev async for ev in service.stream_reply("88", "在吗,随便聊聊")]   # 新消息
+
+    assert events == [{"type": "reply", "text": CHITCHAT_REPLY, "kind": "chitchat"}]
+    snapshot = await graph.aget_state({"configurable": {"thread_id": "88"}})
+    assert not snapshot.interrupts                 # 旧中断随 checkpoint 删除而消失
+    history = await store.get_history("88")
+    assert [m.content for m in history] == ["在吗,随便聊聊", CHITCHAT_REPLY]
+
+
+async def test_cancel_resume_persists_fixed_reply():
+    """取消 resume:{"cancelled": true} → 固定话术出口(kind=after_sales_cancelled,
+    agent 零沾边),log_turn 恰落一轮 [Human, AI(取消话术)]。"""
+    service, store, intent_model, agent_model = _make_service(
+        '{"intent": "退款退货", "confidence": 0.9}',
+        toolkit_builder=_order_options_toolkit([{"order_id": "1001", "title": "真无线降噪耳机"}]))
+    [ev async for ev in service.stream_reply("88", "这个能退吗")]     # 先挂起
+
+    events = [ev async for ev in service.stream_resume("88", {"cancelled": True})]
+
+    assert events == [{"type": "reply", "text": AFTER_SALES_CANCEL_REPLY,
+                       "kind": "after_sales_cancelled"}]
+    assert agent_model.seen == [] and agent_model.binds == []
+    history = await store.get_history("88")
+    assert [type(m).__name__ for m in history] == ["HumanMessage", "AIMessage"]
+    assert history[-1].content == AFTER_SALES_CANCEL_REPLY

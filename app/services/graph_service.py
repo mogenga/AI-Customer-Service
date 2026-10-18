@@ -2,39 +2,56 @@
 """GraphChatService——ch05 服务层桥:LangGraph 整机图(ch05 build_graph 产物)与既有
 路由层调用面(ensure_conversation + stream_reply 产出事件 dict)之间的适配层。
 
-职责四件:
+职责五件:
   1. 每轮组装 toolkit(toolkit_builder(cid, message))与 config(thread_id + toolkit,
      另带 recursion_limit=50——T5 评审裁定:极端 ReAct 环逃逸时 LangGraph 抛
      GraphRecursionError,自然落入本类 finally 部分保存 + 路由层 error 事件,不专项处理);
   2. 重灌:进程重启后(checkpointer 对该 thread 空)从 store 取历史经 trim_history
      裁剪作 messages 种子,上下文不丢;checkpointer 已有状态(同进程续聊)则不重灌
      (图内状态即事实源,比 store 多含本轮之前的完整消息序列);
-  3. 事件桥:astream(stream_mode="custom") 的 chunk 直取直 yield,不改写不加帧——
-     done/meta/error 事件归路由层,service 层不重复发;
-  4. 部分保存(ch01 契约):仅当流**未**正常走完(astream 中途抛/GeneratorExit/
-     CancelledError)进 finally——已累计 delta 文本存 [Human, AIMessage(已流出文本)],
-     delta 为空只存 [Human](用户消息不丢);正常走完时 log_turn 节点已落库,
-     完成标志位挡住 finally,绝不重复追加。
+  3. 待定中断丢弃(ch06,spec §6.2):发新消息时该 thread 还挂在订单卡片中断上
+     (用户放弃选单)→ 删 checkpointer 的 thread 状态后按新轮处理(checkpoint 清空 →
+     重灌判定自然接管);checkpointer 不支持 adelete_thread 只 warn 不炸;
+  4. 事件桥(ch06 起双流):astream(stream_mode=["custom","updates"])——custom 流
+     chunk 直取直 yield,不改写不加帧;updates 流只认 __interrupt__:取首个 Interrupt
+     的 value 翻译成 order_options 帧(spec §6.1:服务层翻译,节点不发卡片)并标记
+     暂停,其余节点增量一律不透传;done/meta/error 事件归路由层,service 层不重复发;
+  5. 部分保存(ch01 契约):仅 stream_reply 且流**未**正常走完且**未暂停**才进
+     finally——已累计 delta 文本存 [Human, AIMessage(已流出文本)],delta 为空只存
+     [Human](用户消息不丢);暂停轮(interrupt 挂起)是「挂起」不是「结束」,不落
+     任何部分保存(resume 走完后由 log_turn 落整轮);正常走完时 log_turn 节点已落库,
+     完成标志位挡住 finally,绝不重复追加。stream_resume 零部分保存:checkpoint 消息
+     齐全,异常路径保持既有语义直接上抛。
 
-astream 解包形态(Task 7 实测钉死):单字符串 stream_mode="custom" 下 chunk 即
-writer 载荷本身(bare dict,无 {"type":"custom","data":…} 包装;该包装仅在 stream_mode
-列表形态出现)。此处留一形状归一 `chunk.get("data", chunk)` 兜底未来 langgraph 升级
-加包装(Task 7 报告建议):当前全部 writer 载荷无 "data" 键,不会误拆;形态漂移会被
-test_events_yielded_verbatim / tests/test_graph_builder.py 的逐字段全等断言当场拦下。
+astream 解包形态(Task 7/10 实测钉死):单字符串 stream_mode="custom" 下 chunk 即
+writer 载荷本身(bare dict,无 {"type":"custom","data":…} 包装);列表形态下 chunk 是
+(mode, payload) 元组,payload 同样是裸 dict(tests/test_graph_builder.py 的 cancel
+用例与 __interrupt__ 用例双实测)。custom 载荷留一形状归一 `chunk.get("data", chunk)`
+兜底未来 langgraph 升级加包装(Task 7 报告建议):当前全部 writer 载荷无 "data" 键,
+不会误拆;形态漂移会被 test_events_yielded_verbatim / tests/test_graph_builder.py 的
+逐字段全等断言当场拦下。
 """
+import logging
 from collections.abc import AsyncIterator, Callable
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.types import Overwrite
+from langgraph.types import Command, Overwrite
 
 from app.core.config import Settings
 from app.graph.state import Toolkit
 from app.services.session_store import SessionStore
 from app.services.trimmer import trim_history
 
+logger = logging.getLogger(__name__)
+
 # 极端环逃逸保护(T5 评审裁定):覆盖 5 步 ReAct 环 ×2 节点 + 头部节点绰绰有余
 _RECURSION_LIMIT = 50
+
+
+class NoPendingInterruptError(Exception):
+    """stream_resume 时该 thread 没有待定中断(订单卡片已失效,须重新提问;
+    路由层映射 409,spec §6.2)。"""
 
 
 class GraphChatService:
@@ -49,15 +66,39 @@ class GraphChatService:
         """透传 store:cid 产生语义收敛在存储层(ch01/ch02 契约,路由层调用面不变)。"""
         return await self.store.get_or_create(cid_hint, user_id)
 
+    def _config(self, conversation_id: str, toolkit: Toolkit) -> dict:
+        """每轮 config:thread_id + toolkit + recursion_limit(stream_reply/resume 同款)。"""
+        return {"recursion_limit": _RECURSION_LIMIT,
+                "configurable": {"thread_id": conversation_id, "toolkit": toolkit}}
+
+    async def _discard_pending_interrupt(self, conversation_id: str) -> None:
+        """用户放弃选单(spec §6.2):删 checkpointer 的 thread 状态,待定中断随
+        checkpoint 一并消失;调用方紧接重取 snapshot,checkpoint 空 → 重灌判定接管,
+        被弃轮的 human 消息(只存在于 checkpoint)随之不落库。checkpointer 不支持
+        adelete_thread(自研实现可能缺)→ 只 warn 不炸,不为 can't-happen 路径堆防御。"""
+        deleter = getattr(getattr(self.graph, "checkpointer", None), "adelete_thread", None)
+        if deleter is None:
+            logger.warning("[service] pending interrupt kept (checkpointer cannot delete) "
+                           "thread=%s", conversation_id)
+            return
+        await deleter(conversation_id)
+        logger.info("[service] pending interrupt discarded thread=%s", conversation_id)
+
     async def stream_reply(self, conversation_id: str, message: str) -> AsyncIterator[dict]:
         toolkit = self.toolkit_builder(conversation_id, message)
-        config = {"recursion_limit": _RECURSION_LIMIT,
-                  "configurable": {"thread_id": conversation_id, "toolkit": toolkit}}
+        config = self._config(conversation_id, toolkit)
+
+        # 待定中断丢弃(ch06):上一轮还挂在订单卡片上,用户发了新消息 = 放弃选单。
+        # 删完重取 snapshot:checkpoint 已清 → 下面的重灌判定自然接管(暂停轮没落过
+        # 库,store 为空 → 全新轮起步,不背被弃轮的旧上下文)。
+        snapshot = await self.graph.aget_state(config)
+        if snapshot.interrupts:
+            await self._discard_pending_interrupt(conversation_id)
+            snapshot = await self.graph.aget_state(config)
 
         # 重灌:checkpointer 有该 thread 的状态 → 不重灌;空(重启后首轮)→ store
         # 历史裁剪作种子。trim_history 不含 system(store 历史只有对话消息),整列
         # 即种子;本轮 HumanMessage 追加其后(spec §10)。
-        snapshot = await self.graph.aget_state(config)
         if snapshot.values.get("messages"):
             seed: list = []
         else:
@@ -69,6 +110,7 @@ class GraphChatService:
             "user_message": message,
             "resolved_question": "",
             "intent": None,
+            "intent_confidence": None,
             "route": None,
             "evidence": None,
             "evidence_ok": None,
@@ -77,6 +119,14 @@ class GraphChatService:
             "agent_steps": 0,
             "agent_tokens": 0,
             "suggested_actions": [],
+            # ch06 售后七键(state 扩到 20 键,服务层每轮显式给全):None 初值是
+            # 「本轮尚未走到」的事实;expanded_queries 无 reducer,给 [] 不给 None
+            "after_sales_scope": None,
+            "order_id": None,
+            "order_data": None,
+            "order_lookup_ok": None,
+            "expanded_queries": [],
+            "after_sales_cancelled": None,
             # turn_messages 是 operator.add 通道:裸 [] 清不掉跨轮残留(checkpointer 逐轮
             # 累加,第二轮起 log_turn 会把上一轮消息再落一遍库,store 历史 O(n²) 膨胀、
             # 违反零重复落库)。Overwrite 在 input 超步整键替换为 [](langgraph 1.2.11
@@ -85,20 +135,67 @@ class GraphChatService:
             "turn_messages": Overwrite(value=[]),
         }
 
+        async for event in self._stream_events(chat_input, config, conversation_id,
+                                               partial_save_message=message):
+            yield event
+
+    async def stream_resume(self, conversation_id: str, payload: dict) -> AsyncIterator[dict]:
+        """订单卡片 resume(spec §6.2):Command(resume=payload) 从挂起点续跑。
+
+        该 thread 无待定中断(卡片已失效/全新 thread)→ NoPendingInterruptError。
+        不重灌不组 chat_input:checkpoint 里上下文齐全,resume 的 payload 不进图状态
+        (spec:resume 请求的 message 仅前端展示);续跑完成由 log_turn 落整轮,
+        异常路径零部分保存(消息已在 checkpoint,不重复兜底)。
+        """
+        toolkit = self.toolkit_builder(conversation_id, "")
+        config = self._config(conversation_id, toolkit)
+
+        snapshot = await self.graph.aget_state(config)
+        if not snapshot.interrupts:
+            raise NoPendingInterruptError("订单选择已失效,请重新提问")
+
+        async for event in self._stream_events(Command(resume=payload), config,
+                                               conversation_id, partial_save_message=None):
+            yield event
+
+    async def _stream_events(self, graph_input: dict | Command, config: dict,
+                             conversation_id: str, *,
+                             partial_save_message: str | None) -> AsyncIterator[dict]:
+        """共用事件泵(custom+updates 双流):custom 流直取直 yield;updates 流只认
+        __interrupt__——取首个 Interrupt 的 value 翻译成 order_options 帧(spec §6.1,
+        conversation_id 服务层补,items 原样)并标记暂停,其余节点增量不透传。
+
+        partial_save_message 非 None(stream_reply)→ ch01 部分保存契约:仅流未正常
+        走完且未暂停(挂起 ≠ 结束)才在 finally 落库;None(stream_resume)→ 异常
+        直接上抛,零部分保存。
+        """
         delta_parts: list[str] = []
         stream_completed = False
+        paused = False
         try:
-            async for chunk in self.graph.astream(chat_input, config, stream_mode="custom"):
-                event = chunk.get("data", chunk) if isinstance(chunk, dict) else chunk
-                if isinstance(event, dict) and event.get("type") == "delta":
+            async for mode, chunk in self.graph.astream(graph_input, config,
+                                                        stream_mode=["custom", "updates"]):
+                if mode == "custom":
+                    event = chunk.get("data", chunk) if isinstance(chunk, dict) else chunk
+                elif isinstance(chunk, dict) and "__interrupt__" in chunk:
+                    (intr, *_rest) = chunk["__interrupt__"]
+                    value = intr.value if isinstance(intr.value, dict) else {}
+                    paused = True
+                    event = {"type": "order_options", "conversation_id": conversation_id,
+                             "items": list(value.get("items") or [])}
+                else:
+                    continue    # 其余 updates(节点增量)不透传,事件面只有 custom + 卡片
+                if (partial_save_message is not None and isinstance(event, dict)
+                        and event.get("type") == "delta"):
                     delta_parts.append(event.get("content") or "")
                 yield event
             stream_completed = True
         finally:
-            # ch01 部分保存契约:仅异常/断连路径落库;正常走完 log_turn 已持久化
-            # turn_messages(含 resolve_ctx 追加的本轮 HumanMessage),不得重复追加
-            if not stream_completed:
-                turn: list = [HumanMessage(content=message)]
+            if partial_save_message is not None and not stream_completed and not paused:
+                # ch01 部分保存契约:仅异常/断连路径落库;正常走完 log_turn 已持久化
+                # turn_messages(含 resolve_ctx 追加的本轮 HumanMessage),不得重复追加;
+                # 暂停轮(paused)是挂起不是结束,同样不落(resume 完成后 log_turn 落整轮)
+                turn: list = [HumanMessage(content=partial_save_message)]
                 text = "".join(delta_parts)
                 if text:
                     turn.append(AIMessage(content=text))
