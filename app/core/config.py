@@ -52,6 +52,12 @@ class Settings(BaseSettings):
     agent_max_steps: int = 5        # agent 单轮工具调用步数上限:触顶不再 bind_tools 强制收敛
     agent_max_tokens: int = 20000   # agent 单轮 token 消耗上限:触顶同上(防跑飞烧钱)
 
+    # ── ch06:分流器(意图识别 / 指代消解 / Query 扩写 / 售后子流程)──
+    intent_small_model: str = ""            # 小模型名;空 = 只用大模型,非空则低置信升级大模型重判
+    intent_escalation_threshold: float = 0.6  # 小模型置信度达到该值才采用,否则升级大模型
+    after_sales_max_queries: int = 4        # Query 扩写上限(条/轮)
+    preprocess_timeout_seconds: float = 15.0  # 指代消解/意图识别的单次 LLM 超时预算
+
     @property
     def db_url(self) -> URL:
         # URL.create 而非字符串拼接:密码含 @ / : 等特殊字符时不会被截断错位

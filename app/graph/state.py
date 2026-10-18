@@ -6,6 +6,10 @@
 改动即漂移—— reducer 只配两条:messages 用 LangGraph 的 add_messages(对话历史
 按消息语义合并),turn_messages 用 operator.add(本轮新产生的消息纯追加,落历史用)。
 
+ch06 起状态扩到二十键:新增七键 = 意图置信度 intent_confidence + 售后子流程六键
+(after_sales_scope/order_id/order_data/order_lookup_ok/expanded_queries/
+after_sales_cancelled);服务层每轮 input 必须显式给全二十键。
+
 LowConfSink 原与 ch02 ChatService 的同名 Protocol 逐字一致;旧文件已退役删除,
 本 Protocol 是唯一定义。
 """
@@ -31,7 +35,8 @@ class ChatGraphState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]   # 全对话历史(add_messages 合并)
     user_message: str            # 用户本轮原话(检索闸/落池要原话,不取改写后的)
     resolved_question: str       # 改写归一后的检索问法
-    intent: str | None           # 七类意图之一(INTENTS),未识别为 None
+    intent: str | None           # 八类意图之一(INTENTS),未识别为 None
+    intent_confidence: float | None  # 意图置信度;解析失败/兜底为 0.0
     route: str | None            # 路由标签(INTENT_ROUTES 的值),未路由为 None
     evidence: list[dict] | None  # query_faq 检索证据全集(角标 [n] 的来源)
     evidence_ok: bool | None     # 证据闸裁决:True 命中放行,False 拒答,None 未走知识路
@@ -43,26 +48,37 @@ class ChatGraphState(TypedDict):
     agent_tokens: int            # 主力 Agent 消耗的 token 数(成本观测)
     suggested_actions: list[str] # 建议动作(VALID_ACTIONS 的子集),由 suggest_actions 工具产出
     turn_messages: Annotated[list[BaseMessage], operator.add]  # 本轮新增消息(落历史用)
+    # ── ch06:售后确定性子流程 ──
+    after_sales_scope: str | None    # 售后范围:order(针对具体订单)/ policy(纯政策咨询)
+    order_id: str | None             # 槽位订单号(resolve 提取或用户点选回填)
+    order_data: dict | None          # query_order 出参(查到时)
+    order_lookup_ok: bool | None     # 订单是否查到(False = 不存在/查询失败)
+    expanded_queries: list[str]      # Query 扩写结果(观测/评估)
+    after_sales_cancelled: bool | None  # 用户在订单卡片上取消选择(True → 走取消出口)
 
 
-# 意图七类与路由表:意图 → 路由标签,路由标签 → 节点名(组装任务按这张表连条件边)。
-# 知识路两件(商品咨询/退款退货)走检索;业务路三件(物流/订单/售后)交给工具型 Agent;
-# 投诉走安抚模板;闲聊走轻松话术——两模板路都不进 LLM
-INTENTS: list[str] = ["商品咨询", "退款退货", "物流", "订单", "售后", "投诉", "闲聊"]
+# 意图八类与路由表:意图 → 路由标签,路由标签 → 节点名(组装任务按这张表连条件边)。
+# 知识路两件(商品咨询/其他)走检索;业务路两件(物流/订单)交给工具型 Agent;
+# 退款退货/售后走售后确定性子流程;投诉走安抚模板;闲聊走轻松话术——
+# 两模板路都不进 LLM。「其他」是第八类兜底:怪问题/超范围/解析失败都归它,
+# 走知识路,由证据闸保护
+INTENTS: list[str] = ["商品咨询", "退款退货", "物流", "订单", "售后", "投诉", "闲聊", "其他"]
 
 INTENT_ROUTES: dict[str, str] = {
     "商品咨询": "knowledge",
-    "退款退货": "knowledge",
+    "退款退货": "after_sales",
     "物流": "business",
     "订单": "business",
-    "售后": "business",
+    "售后": "after_sales",
     "投诉": "complaint",
     "闲聊": "chitchat",
+    "其他": "knowledge",
 }
 
 ROUTE_NODES: dict[str, str] = {
     "knowledge": "retrieve_knowledge",
     "business": "agent",
+    "after_sales": "after_sales_slot",
     "complaint": "complaint_reply",
     "chitchat": "chitchat_reply",
 }
@@ -71,7 +87,13 @@ ROUTE_NODES: dict[str, str] = {
 @dataclass
 class Toolkit:
     """主力 Agent 的工具包(Task 5 装配):业务三件套必带;query_faq 只在知识路
-    动态挂上;low_conf_sink 沿用 ch04 落池通道,None = 不落池(单测形态)。"""
+    动态挂上;low_conf_sink 沿用 ch04 落池通道,None = 不落池(单测形态)。
+
+    ch06 尾部追加两个可选字段(位置参 Toolkit([], None, None) 保持兼容):
+    after_sales_retrieve 是多查询政策检索工具,order_options 是订单卡片候选
+    (服务层/装配层每轮注入)。"""
     business_tools: list = field(default_factory=list)
     query_faq: BaseTool | None = None
     low_conf_sink: LowConfSink | None = None
+    after_sales_retrieve: BaseTool | None = None
+    order_options: list[dict] | None = None

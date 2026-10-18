@@ -90,3 +90,24 @@ def test_ch04_settings_defaults():
     assert s.judge_model == ""
     assert s.hybrid_candidates == 50
     assert s.faq_top_k == 10
+
+
+def test_ch06_settings_defaults():
+    """ch06 分流器四配置:小模型缺省空(只用大模型)、升级阈值 0.6、
+    扩写上限 4 条、预处理(消解/意图)单次超时 15 秒。"""
+    s = Settings(**_base_kwargs())
+    assert s.intent_small_model == ""
+    assert s.intent_escalation_threshold == 0.6
+    assert s.after_sales_max_queries == 4
+    assert s.preprocess_timeout_seconds == 15.0
+
+
+def test_ch06_settings_overrides():
+    s = Settings(**_base_kwargs(intent_small_model="qwen-turbo",
+                                intent_escalation_threshold=0.75,
+                                after_sales_max_queries=3,
+                                preprocess_timeout_seconds=5.0))
+    assert s.intent_small_model == "qwen-turbo"
+    assert s.intent_escalation_threshold == 0.75
+    assert s.after_sales_max_queries == 3
+    assert s.preprocess_timeout_seconds == 5.0
