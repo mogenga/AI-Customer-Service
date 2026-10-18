@@ -10,8 +10,8 @@ low_conf 信号帧),把 AIMessage 写进状态。fallback 只发信号不落池:
 
 消息落库分工(裁定,全章勿改):每个产消息节点自己同时写 messages 与 turn_messages
 两键;log_turn(turn_log.py)只持久化 + 打日志,不再产出消息。
-投诉出口的 actions 帧与 suggested_actions 固定为 human+ticket(恰为 VALID_ACTIONS
-当前全集):安抚话术只给出口、不替用户选,用户点的动作由路由层接走。
+投诉出口的 actions 帧与 suggested_actions 固定为 human+ticket(VALID_ACTIONS 当前全集
+还含售后路的 refund):安抚话术只给出口、不替用户选,用户点的动作由路由层接走。
 """
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig

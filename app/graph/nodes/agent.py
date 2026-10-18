@@ -8,8 +8,11 @@ token agent_max_tokens,判定用累加前的 state 值(即本步已耗);任一�
 suggest_actions 单工具强制收敛——业务工具全屏蔽,spec §5 的转人工建议仍可达。
 
 工具面(协调裁定):agent 绑 business_tools + suggest_actions,不含 query_faq——知识路
-证据由检索节点预取(证据预取架构),agent 不补检索。suggest_actions 是控制工具:本体零
-副作用只回执文本,tools 节点拦截合成 ToolMessage 不真执行,动作全集 VALID_ACTIONS 过滤。
+证据由检索节点预取(证据预取架构),agent 不补检索。售后路(ch06,spec §5.4)订单与政策
+证据均由子流程预取,业务工具一律不绑,只留 suggest_actions;超限强制收敛同款。
+suggest_actions 是控制工具:本体零副作用只回执文本,tools 节点拦截合成 ToolMessage 不真
+执行,动作全集 VALID_ACTIONS=(human/ticket/refund) 过滤;actions 事件 options 含 refund
+时附 order_id(当前子流程订单号,spec §6.1),human/ticket-only 事件形状不变。
 
 自评闸沿 ch04 契约:最终收敛文本(无 tool_calls)以「【无法回答】」开头 → low_conf_sink
 落池(best-effort,None 跳过),拒答文本此时已对用户完整流出。token 计量:优先 provider
@@ -25,6 +28,7 @@ HumanMessage 经 add_messages 已排在孤儿之后,补尾得 [..., AI(tc), Huma
 """
 import json
 import logging
+from datetime import date
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, SystemMessage, ToolMessage
@@ -34,6 +38,7 @@ from langgraph.types import StreamWriter
 
 from app.core.config import Settings
 from app.graph.prompts import (
+    AGENT_AFTER_SALES_SYSTEM_PROMPT,
     AGENT_BUSINESS_SYSTEM_PROMPT,
     AGENT_KNOWLEDGE_SYSTEM_PROMPT,
     VALID_ACTIONS,
@@ -75,7 +80,8 @@ def _sanitize_orphan_tool_calls(messages: list[BaseMessage]) -> list[BaseMessage
     return out
 
 # suggest_actions 的固定出参:合法动作为空给提示,非空确认记录(工具本体零副作用)
-_SUGGEST_EMPTY_HINT = "未包含合法建议动作(可用:human=转人工客服、ticket=建工单跟进),已忽略。"
+_SUGGEST_EMPTY_HINT = ("未包含合法建议动作(可用:human=转人工客服、ticket=建工单跟进、"
+                       "refund=申请退款表单),已忽略。")
 _SUGGEST_RECORDED = "已记录建议动作,会在回复中告知用户。"
 
 
@@ -91,30 +97,63 @@ def _legal_actions(options: object) -> list[str]:
 @tool
 async def suggest_actions(options: list[str]) -> str:
     """在回复里向用户给出建议动作(只记录、不执行,绝无副作用,绝不自行建单)。
-    options 从合法动作中选:human=转人工客服,ticket=建工单跟进。
+    options 从合法动作中选:human=转人工客服,ticket=建工单跟进,refund=申请退款表单
+    (售后判定这一单可退且用户提出退款/退货申请时,options 给 ["refund"])。
     用户明确要人工、或你处理不了其诉求时调用。"""
     legal = _legal_actions(options)
     return _SUGGEST_RECORDED if legal else _SUGGEST_EMPTY_HINT
 
 
-def _system_prompt(state: ChatGraphState) -> str:
-    """按路由选 system prompt:knowledge 追加证据块(逐条渲染 question/answer/score,
-    块头约定「序号即下列编号」;编号取 e["n"]);其余路原样,不带证据块。"""
-    if state.get("route") != "knowledge":
-        return AGENT_BUSINESS_SYSTEM_PROMPT
-    evidence = state.get("evidence") or []
-    if not evidence:
-        return AGENT_KNOWLEDGE_SYSTEM_PROMPT
+def _evidence_block(evidence: list) -> str:
+    """证据块渲染(knowledge/after_sales 两路共用):逐条渲染 question/answer/score,
+    块头约定「序号即下列编号」。编号必须用 n(rerank 序)=前端角标键:evidence 列表是
+    interleave_first_last 重排产物(位置 i 的 n ≠ i),按位置 enumerate 编号会让前端
+    点 [2] 弹出另一条证据;非 dict 畸形条目先滤掉,不占号。"""
     items = [e for e in evidence if isinstance(e, dict)]   # 畸形条目先滤掉,不占号
-    # 编号必须用 n(rerank 序)=前端角标键:evidence 列表是 interleave_first_last 重排
-    # 产物(位置 i 的 n ≠ i),按位置 enumerate 编号会让前端点 [2] 弹出另一条证据
     lines = [
         f"[{e.get('n', i)}] Q: {e.get('question', '')} A: {e.get('answer', '')} (score: {e.get('score', '')})"
         for i, e in enumerate(items, start=1)
     ]
-    return (AGENT_KNOWLEDGE_SYSTEM_PROMPT
-            + "\n\n## 本轮检索证据(引用哪条就在句末标注对应角标 [n],序号即下列编号)\n"
+    return ("\n\n## 本轮检索证据(引用哪条就在句末标注对应角标 [n],序号即下列编号)\n"
             + "\n".join(lines))
+
+
+def _order_block(state: ChatGraphState) -> str:
+    """售后路订单数据块(spec §5.4):订单六要素(订单号/状态/商品 qty×title/金额/
+    下单时间/签收日期)+ 今天日期(7 天无理由窗口判定要用)。查单失败(order_lookup_ok
+    =False)显式声明「未查到」,绝不留空壳块头让模型脑补;查单没跑过(纯政策问法等,
+    order_data 为 None)→ 空串,不铺空块。"""
+    lines: list[str] = []
+    if state.get("order_lookup_ok") is False:
+        lines.append("订单查询:未查到该订单")
+    elif state.get("order_lookup_ok") and isinstance(state.get("order_data"), dict):
+        order = state["order_data"]
+        goods = "、".join(f"{item.get('qty', '')}×{item.get('title', '')}"
+                          for item in (order.get("items") or []) if isinstance(item, dict))
+        lines += [f"订单号:{order.get('order_id', '')}",
+                  f"状态:{order.get('status', '')}",
+                  f"商品:{goods}",
+                  f"金额:{order.get('amount', '')}",
+                  f"下单时间:{order.get('created_at', '')}",
+                  f"签收日期:{order.get('signed_at') or '未签收'}"]
+    if not lines:
+        return ""
+    return ("\n\n## 本轮订单数据(判定只以此为准,不得编造;今天日期:"
+            + date.today().isoformat() + ")\n" + "\n".join(lines))
+
+
+def _system_prompt(state: ChatGraphState) -> str:
+    """按路由选 system prompt:knowledge 追加证据块;after_sales 换售后 prompt 并追加
+    订单数据块 + 证据块(渲染与知识路同一套 [n] 角标逻辑);其余路原样,不带注入块。"""
+    route = state.get("route")
+    evidence = state.get("evidence") or []
+    if route == "after_sales":
+        prompt = AGENT_AFTER_SALES_SYSTEM_PROMPT + _order_block(state)
+        return prompt + _evidence_block(evidence) if evidence else prompt
+    if route != "knowledge":
+        return AGENT_BUSINESS_SYSTEM_PROMPT
+    return (AGENT_KNOWLEDGE_SYSTEM_PROMPT + _evidence_block(evidence) if evidence
+            else AGENT_KNOWLEDGE_SYSTEM_PROMPT)
 
 
 def _usage_tokens(acc: AIMessageChunk | None, in_messages: list[BaseMessage]) -> int:
@@ -150,10 +189,12 @@ def make_agent_node(llm: BaseChatModel, settings: Settings):
         # 照样 400;重建新列表,零回写 state、不经 log_turn 落库
         messages = _sanitize_orphan_tool_calls(messages)
 
-        # 超限强制收敛:业务工具全屏蔽,只留 suggest_actions——spec §5「不能答则明说
-        # 并建议转人工」在超限时仍须可达(模型调它 → tools 节点记建议发 actions 帧)。
+        # 工具面(协调裁定):售后路(spec §5.4)订单与政策证据均由子流程预取,业务工具
+        # 一律不绑,只留 suggest_actions;超限强制收敛同款——spec §5「不能答则明说并
+        # 建议转人工」在超限时仍须可达(模型调它 → tools 节点记建议发 actions 帧)。
         # 仍收敛:业务工具不可达,至多一次建议往返,烧钱环停得住。
-        caller = (llm.bind_tools([suggest_actions]) if over_limit
+        only_suggest = over_limit or state.get("route") == "after_sales"
+        caller = (llm.bind_tools([suggest_actions]) if only_suggest
                   else llm.bind_tools(list(toolkit.business_tools) + [suggest_actions]))
 
         acc: AIMessageChunk | None = None
@@ -205,7 +246,12 @@ def make_tools_node(settings: Settings):
                 args = tc.get("args")
                 legal = _legal_actions(args.get("options") if isinstance(args, dict) else None)
                 actions += [a for a in legal if a not in actions]
-                writer({"type": "actions", "options": legal, "reason": "agent"})
+                event: dict = {"type": "actions", "options": legal, "reason": "agent"}
+                if "refund" in legal:
+                    # spec §6.1:options 含 refund 附当前子流程订单号(前端「申请退款」按钮要带单);
+                    # human/ticket-only 事件保持原形状,不加该键
+                    event["order_id"] = state.get("order_id")
+                writer(event)
                 tmsgs.append(ToolMessage(content=_SUGGEST_RECORDED if legal else _SUGGEST_EMPTY_HINT,
                                          tool_call_id=tc.get("id") or ""))
             else:

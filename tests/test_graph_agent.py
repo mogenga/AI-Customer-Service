@@ -9,14 +9,26 @@ binds/seen 双观测点),业务工具与落池通道用 @tool/闭包假件(先�
 operator.add、其余键 LastValue 覆盖),不进真图——拓扑连线由组装任务(Task 7)负责。
 """
 import json
+from datetime import date
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
 from app.core.config import Settings
-from app.graph.nodes.agent import SUGGEST_ACTIONS_NAME, make_agent_node, make_tools_node, route_after_agent
-from app.graph.prompts import AGENT_BUSINESS_SYSTEM_PROMPT, AGENT_KNOWLEDGE_SYSTEM_PROMPT
+from app.graph.nodes.agent import (
+    SUGGEST_ACTIONS_NAME,
+    _SUGGEST_EMPTY_HINT,
+    make_agent_node,
+    make_tools_node,
+    route_after_agent,
+    suggest_actions,
+)
+from app.graph.prompts import (
+    AGENT_AFTER_SALES_SYSTEM_PROMPT,
+    AGENT_BUSINESS_SYSTEM_PROMPT,
+    AGENT_KNOWLEDGE_SYSTEM_PROMPT,
+)
 from app.graph.state import Toolkit
 from tests.fakes import ScriptedChatModel
 
@@ -300,3 +312,134 @@ async def test_tools_node_emits_running_done_events():
                       {"type": "tool", "name": "query_order", "status": "done", "ok": True}]
     assert isinstance(out["messages"][0], ToolMessage)
     assert "已发货" in out["messages"][0].content
+
+
+# ── ch06 Task 9:售后路 system prompt / 工具面 / refund 动作事件 ──
+
+_AFTER_SALES_ORDER_1001 = {
+    "order_id": "1001", "status": "已签收", "amount": "¥599.00",
+    "items": [{"title": "真无线降噪耳机", "qty": 1, "price": "¥599.00"}],
+    "created_at": "2026-10-08 10:24", "signed_at": "2026-10-15 14:30",
+}
+
+
+async def test_agent_after_sales_prompt_injects_order_and_evidence():
+    """售后路 system:AGENT_AFTER_SALES_SYSTEM_PROMPT 打头 + 订单数据块(单号/状态/商品
+    qty×title/金额/下单时间/签收日期/今天日期)+ 证据 [n] 块(角标逻辑与知识路同一套);
+    工具面只绑 suggest_actions——订单已由子流程预取,业务工具即便在 Toolkit 里也不进绑定面。"""
+    model = ScriptedChatModel(scripted=[AIMessage(content="在 7 天无理由窗口内,可以退 [1]")])
+    node = make_agent_node(model, _settings())
+    tk = Toolkit([fake_query_order], None, None)
+    state = {"route": "after_sales", "order_id": "1001", "order_lookup_ok": True,
+             "order_data": _AFTER_SALES_ORDER_1001,
+             "evidence": [{"n": 1, "question": "七天无理由适用条件", "answer": "签收后 7 天内",
+                           "score": 0.9}],
+             "messages": [HumanMessage("订单 1001 的耳机能退吗")]}
+    await node(state, _config(tk), [].append)
+
+    sys_msg = model.seen[0][0]
+    assert isinstance(sys_msg, SystemMessage)
+    assert sys_msg.content.startswith(AGENT_AFTER_SALES_SYSTEM_PROMPT)
+    assert "订单号:1001" in sys_msg.content
+    assert "状态:已签收" in sys_msg.content
+    assert "商品:1×真无线降噪耳机" in sys_msg.content
+    assert "金额:¥599.00" in sys_msg.content
+    assert "下单时间:2026-10-08 10:24" in sys_msg.content
+    assert "签收日期:2026-10-15 14:30" in sys_msg.content
+    assert date.today().isoformat() in sys_msg.content       # spec §5.4:今天日期进注入块
+    assert "[1] Q: 七天无理由适用条件" in sys_msg.content      # 证据块沿用 [n]=e["n"] 角标
+    assert "(score: 0.9)" in sys_msg.content
+    # 绑定面恰为单控制工具(业务工具不可达)
+    assert [t.name for t in model.binds[-1]] == [SUGGEST_ACTIONS_NAME]
+
+
+async def test_agent_after_sales_unsigned_and_multi_item_rendering():
+    """signed_at None → 「未签收」;多商品按 qty×title 顿号拼接;空证据不铺证据块头。"""
+    model = ScriptedChatModel(scripted=[AIMessage(content="运输中的订单暂无法退款")])
+    node = make_agent_node(model, _settings())
+    state = {"route": "after_sales", "order_id": "1002", "order_lookup_ok": True,
+             "order_data": {"order_id": "1002", "status": "运输中", "amount": "¥658.00",
+                            "items": [{"title": "104键机械键盘", "qty": 2, "price": "¥329.00"},
+                                      {"title": "键盘保护罩", "qty": 1, "price": "¥29.00"}],
+                            "created_at": "2026-10-14 19:05", "signed_at": None},
+             "evidence": [], "messages": [HumanMessage("订单 1002 能退吗")]}
+    await node(state, _config(Toolkit([], None, None)), [].append)
+
+    content = model.seen[0][0].content
+    assert "签收日期:未签收" in content
+    assert "商品:2×104键机械键盘、1×键盘保护罩" in content
+    assert "## 本轮检索证据" not in content
+
+
+async def test_agent_after_sales_order_not_found_line():
+    """查单失败(order_lookup_ok=False)→ system 带「订单查询:未查到该订单」,不残留任何
+    订单数据行让模型脑补。"""
+    model = ScriptedChatModel(scripted=[AIMessage(content="没有查到这个订单的信息")])
+    node = make_agent_node(model, _settings())
+    state = {"route": "after_sales", "order_id": "9999", "order_lookup_ok": False,
+             "order_data": None, "evidence": [], "messages": [HumanMessage("订单 9999 能退吗")]}
+    await node(state, _config(Toolkit([], None, None)), [].append)
+
+    content = model.seen[0][0].content
+    assert "未查到" in content
+    assert "订单号:" not in content
+    assert "签收日期:" not in content
+    assert "## 本轮检索证据" not in content
+
+
+async def test_agent_after_sales_no_empty_order_block_without_lookup():
+    """查单没跑过(lookup_ok/order_data 均 None,如纯政策问法直落售后)→ 不铺空订单块头,
+    system 原样;空证据同样不铺证据块。"""
+    model = ScriptedChatModel(scripted=[AIMessage(content="请问想咨询什么售后问题")])
+    node = make_agent_node(model, _settings())
+    state = {"route": "after_sales", "order_id": None, "order_lookup_ok": None,
+             "order_data": None, "evidence": None, "messages": [HumanMessage("这个能退吗")]}
+    await node(state, _config(Toolkit([], None, None)), [].append)
+
+    assert model.seen[0][0].content == AGENT_AFTER_SALES_SYSTEM_PROMPT
+
+
+async def test_tools_node_refund_action_carries_order_id():
+    """spec §6.1:actions 事件 options 含 refund 时附 order_id(当前子流程订单号);
+    suggested_actions 合并语义不变(refund 经 VALID_ACTIONS 是合法动作)。
+    human/ticket-only 事件形状不变:不附 order_id 键。"""
+    tools_node = make_tools_node(_settings())
+    state = {"order_id": "1001", "messages": [AIMessage(content="", tool_calls=[
+        {"name": SUGGEST_ACTIONS_NAME, "args": {"options": ["refund"]}, "id": "call_r"}])]}
+    writer: list[dict] = []
+    out = await tools_node(state, _config(Toolkit([], None, None)), writer.append)
+
+    assert writer == [{"type": "actions", "options": ["refund"], "reason": "agent",
+                       "order_id": "1001"}]
+    assert out["suggested_actions"] == ["refund"]
+    assert out["messages"][0].tool_call_id == "call_r"
+
+    state2 = {"order_id": "1001", "messages": [AIMessage(content="", tool_calls=[
+        {"name": SUGGEST_ACTIONS_NAME, "args": {"options": ["human"]}, "id": "call_h"}])]}
+    writer2: list[dict] = []
+    await tools_node(state2, _config(Toolkit([], None, None)), writer2.append)
+    assert writer2 == [{"type": "actions", "options": ["human"], "reason": "agent"}]
+    assert "order_id" not in writer2[0]
+
+
+def test_suggest_actions_face_mentions_refund():
+    """Task 2 评审携带项:工具 docstring 与合法动作为空的提示都要列出 refund。"""
+    assert "refund" in (suggest_actions.description or "")
+    assert "refund" in _SUGGEST_EMPTY_HINT
+
+
+async def test_agent_self_check_sinks_on_after_sales_refusal():
+    """自评闸不设路由闸:售后路最终收敛文本以「【无法回答】」开头同样落池。"""
+    model = ScriptedChatModel(scripted=[AIMessage(content="【无法回答】没有查到这个订单,暂时无法判定")])
+    node = make_agent_node(model, _settings())
+    sink = make_fake_sink()
+    state = {"route": "after_sales", "user_message": "这个能退吗", "order_lookup_ok": False,
+             "order_data": None, "evidence": [], "messages": [HumanMessage("这个能退吗")]}
+    await node(state, _config(Toolkit([], None, sink)), [].append)
+
+    assert len(sink.calls) == 1
+    raw, source, reason, cid, original = sink.calls[0]
+    assert source == "self_check"
+    assert reason.startswith("【无法回答】")
+    assert cid == "88"
+    assert original == "这个能退吗"
