@@ -50,7 +50,7 @@ def _make_service(intent_json: str, agent_scripted: list[AIMessage] | None = Non
 
 async def test_ensure_conversation_passthrough():
     """ensure_conversation 透传 store:routes_chat 调用面不变(ch02 契约)。"""
-    service, store, _, _ = _make_service('{"intent": "闲聊"}')
+    service, store, _, _ = _make_service('{"intent": "闲聊", "confidence": 0.9}')
     cid = await service.ensure_conversation(None, "guest")
     assert cid.startswith("c-")
     assert await store.exists(cid)
@@ -62,7 +62,7 @@ async def test_rehydrate_seeds_history_into_llm():
     """重启形态:checkpointer 空但 store 有历史 → 历史裁剪作种子,进 agent 的消息
     含两轮历史文本(验收 2 的测试面)。"""
     service, store, intent_model, agent_model = _make_service(
-        '{"intent": "物流"}', [AIMessage(content="您的订单已发货~")])
+        '{"intent": "物流", "confidence": 0.9}', [AIMessage(content="您的订单已发货~")])
     await store.append("88", [HumanMessage(content="退货政策是什么"),
                               AIMessage(content="7 天无理由退货")])
 
@@ -80,7 +80,7 @@ async def test_normal_turn_persists_via_log_turn_not_service():
     """正常走完:store 历史 = 完整轮一次落库(human+中间申请单+工具回执+最终回答),
     service finally 零重复追加。"""
     service, store, intent_model, agent_model = _make_service(
-        '{"intent": "售后"}',
+        '{"intent": "售后", "confidence": 0.9}',
         [
             AIMessage(content="", tool_calls=[
                 {"name": "suggest_actions", "args": {"options": ["human"]}, "id": "call_1"}]),
@@ -99,7 +99,7 @@ async def test_normal_turn_persists_via_log_turn_not_service():
 async def test_aborted_stream_saves_partial_text():
     """中途炸(ch01 契约):首段 delta 已流出、次段前上游炸 → store 仍新增
     [human, AIMessage(已流出文本)]。"""
-    intent_model = ScriptedChatModel(scripted=[AIMessage(content='{"intent": "物流"}')])
+    intent_model = ScriptedChatModel(scripted=[AIMessage(content='{"intent": "物流", "confidence": 0.9}')])
     agent_model = ScriptedChatModel(pieces=["您的订单 1001", "已发货,预计今日送达"], fail_at=1)
     store = InMemorySessionStore()
     graph = build_graph(llm=agent_model, settings=_settings(), store=store,
@@ -121,7 +121,7 @@ async def test_aborted_stream_saves_partial_text():
 
 async def test_events_yielded_verbatim():
     """事件桥:闲聊题 → stream_reply 逐条 yield 出 writer 载荷(bare dict,逐字段全等)。"""
-    service, store, intent_model, agent_model = _make_service('{"intent": "闲聊"}')
+    service, store, intent_model, agent_model = _make_service('{"intent": "闲聊", "confidence": 0.9}')
 
     events = [ev async for ev in service.stream_reply("88", "在吗,随便聊聊")]
 
@@ -133,7 +133,7 @@ async def test_checkpointer_orphan_sanitized_next_turn():
     """R1 Important 端到端:checkpointer 残留孤儿半轮(断连落在 agent→tools 窗口的
     形态,update_state 等价注入),下轮 agent 喂模型的副本孤儿后有合成回执,残缺
     序列不回灌 400;消毒只动副本,checkpointer 终态零污染。"""
-    intent_model = ScriptedChatModel(scripted=[AIMessage(content='{"intent": "物流"}')])
+    intent_model = ScriptedChatModel(scripted=[AIMessage(content='{"intent": "物流", "confidence": 0.9}')])
     agent_model = ScriptedChatModel(scripted=[AIMessage(content="您的订单 1001 已发货~")])
     store = InMemorySessionStore()
     graph = build_graph(llm=agent_model, settings=_settings(), store=store,
@@ -165,7 +165,7 @@ async def test_checkpointer_orphan_sanitized_next_turn():
 async def test_aborted_stream_without_delta_saves_human_only():
     """R1 Minor①:abort 且零 delta(首块前即炸,一帧未出)→ store 只新增 [HumanMessage]
     (用户消息不丢,无空正文 AIMessage)。"""
-    intent_model = ScriptedChatModel(scripted=[AIMessage(content='{"intent": "物流"}')])
+    intent_model = ScriptedChatModel(scripted=[AIMessage(content='{"intent": "物流", "confidence": 0.9}')])
     agent_model = ScriptedChatModel(pieces=["您好"], fail_at=0)   # 首块前即炸
     store = InMemorySessionStore()
     graph = build_graph(llm=agent_model, settings=_settings(), store=store,
@@ -188,7 +188,7 @@ async def test_second_turn_skips_rehydrate_history_once():
     store 重灌(RF2 不重灌分支)——agent seen 里历史只出现一次(双灌会 count==2);
     顺带钉两轮零重复落库(完成标志位语义不回归)。"""
     intent_model = ScriptedChatModel(scripted=[
-        AIMessage(content='{"intent": "物流"}'), AIMessage(content='{"intent": "物流"}')])
+        AIMessage(content='{"intent": "物流", "confidence": 0.9}'), AIMessage(content='{"intent": "物流", "confidence": 0.9}')])
     agent_model = ScriptedChatModel(scripted=[
         AIMessage(content="第一批已发货~"), AIMessage(content="第二批也发货了~")])
     store = InMemorySessionStore()

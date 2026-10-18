@@ -32,7 +32,7 @@ def _settings(**overrides) -> Settings:
 
 def _chitchat_model() -> ScriptedChatModel:
     """闲聊意图 fake(两模型共用形态下意图一调即消费完,agent 全程零调用)。"""
-    return ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊"}')])
+    return ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊", "confidence": 0.9}')])
 
 
 def _closed_port() -> int:

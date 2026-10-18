@@ -33,8 +33,8 @@ def _settings():
 
 
 def _intent(intent: str) -> ScriptedChatModel:
-    """意图 fake:单条七类 JSON(classify_intent 走 ainvoke 消费)。"""
-    return ScriptedChatModel(scripted=[AIMessage(content=f'{{"intent": "{intent}"}}')])
+    """意图 fake:单条八类 JSON 含 confidence(classify_intent 走 ainvoke 消费)。"""
+    return ScriptedChatModel(scripted=[AIMessage(content=f'{{"intent": "{intent}", "confidence": 0.9}}')])
 
 
 @tool("query_order")
@@ -102,7 +102,7 @@ async def _read_sse_events(resp: httpx.Response) -> list[dict]:
 
 async def test_sse_chitchat_frame_sequence_meta_reply_done():
     # 闲聊题:意图 JSON → 闲聊路不进 LLM,固定话术一帧 reply 流完(模板路零 delta)
-    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊"}')]))
+    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊", "confidence": 0.9}')]))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream("POST", "/api/chat", json={"message": "你好"}) as resp:
@@ -118,7 +118,7 @@ async def test_sse_chitchat_frame_sequence_meta_reply_done():
 
 async def test_new_conversation_gets_generated_id():
     # 不带 conversation_id → cid 由存储层 get_or_create(None, "guest") 生成(InMemory:c- + 12 位 hex)
-    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊"}')]))
+    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊", "confidence": 0.9}')]))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream("POST", "/api/chat", json={"message": "你好"}) as resp:
@@ -129,7 +129,7 @@ async def test_new_conversation_gets_generated_id():
 
 
 async def test_unknown_conversation_id_treated_as_new_session():
-    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊"}')]))
+    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊", "confidence": 0.9}')]))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream(
@@ -140,7 +140,7 @@ async def test_unknown_conversation_id_treated_as_new_session():
 
 
 async def test_empty_message_422():
-    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊"}')]))
+    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊", "confidence": 0.9}')]))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         resp = await client.post("/api/chat", json={"message": ""})
@@ -185,9 +185,9 @@ async def test_midstream_error_emits_error_event_then_closes():
 async def test_two_rounds_share_history_via_store():
     # 同一会话两轮:每轮 log_turn 落库,store 历史 2 → 4(完整两轮 Human+AI,零重复)
     model = ScriptedChatModel(scripted=[
-        AIMessage(content='{"intent": "物流"}'),
+        AIMessage(content='{"intent": "物流", "confidence": 0.9}'),
         AIMessage(content="第一批已发货~"),
-        AIMessage(content='{"intent": "物流"}'),
+        AIMessage(content='{"intent": "物流", "confidence": 0.9}'),
         AIMessage(content="第二批也发货了~"),
     ])
     app = _app(model)
@@ -212,7 +212,7 @@ async def test_business_path_tool_frames_and_user_id_passthrough():
     # 业务题(scripted 次序:意图 JSON → 申请单 → 收敛):meta→tool(running/done)→delta→done;
     # 假 toolkit 的 query_order 能被真调,即 toolkit 经 config 流到了 agent/tools 两节点
     model = ScriptedChatModel(scripted=[
-        AIMessage(content='{"intent": "物流"}'),
+        AIMessage(content='{"intent": "物流", "confidence": 0.9}'),
         AIMessage(content="", tool_calls=[
             {"id": "call_1", "name": "query_order", "args": {"order_id": "1001"}}]),
         AIMessage(content="您的订单已由顺丰发出"),
@@ -245,7 +245,7 @@ async def test_knowledge_sources_frame_precedes_delta():
     evidence = [{"question": "退货政策是什么", "answer": "7 天无理由退货", "score": 0.87}]
     query_faq = make_fake_query_faq(json.dumps({"results": evidence}, ensure_ascii=False))
     model = ScriptedChatModel(scripted=[
-        AIMessage(content='{"intent": "商品咨询"}'),
+        AIMessage(content='{"intent": "商品咨询", "confidence": 0.9}'),
         AIMessage(content="咱家支持 7 天无理由退货,亲~ [1]"),
     ])
     app = _app(model, toolkit_builder=lambda cid, msg: Toolkit([], query_faq, None))
@@ -265,7 +265,7 @@ async def test_knowledge_sources_frame_precedes_delta():
 async def test_knowledge_gate_falls_back_with_low_conf_frame():
     # 知识路拦截(零召回):拒答话术 reply(fallback) 一帧流完,随后 low_conf 信号帧;不进 Agent
     query_faq = make_fake_query_faq('{"hint": "检索证据不足,请告知用户暂无法回答"}')
-    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "商品咨询"}')]),
+    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "商品咨询", "confidence": 0.9}')]),
                toolkit_builder=lambda cid, msg: Toolkit([], query_faq, None))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
@@ -282,7 +282,7 @@ async def test_knowledge_gate_falls_back_with_low_conf_frame():
 
 async def test_meta_conversation_id_is_numeric_when_store_generates_numbers():
     # cid 形态由存储层决定:路由不该假设 c- 前缀(DB 自增主键的数字串同样原样回传)
-    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊"}')]),
+    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊", "confidence": 0.9}')]),
                NumericIdStore())
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
@@ -294,7 +294,7 @@ async def test_meta_conversation_id_is_numeric_when_store_generates_numbers():
 
 async def test_missing_user_id_defaults_to_guest():
     store = RecordingUserStore()
-    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊"}')]), store)
+    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊", "confidence": 0.9}')]), store)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream("POST", "/api/chat", json={"message": "你好"}) as resp:
@@ -311,7 +311,7 @@ async def test_store_unavailable_returns_503(monkeypatch):
         raise RuntimeError("connection refused")
 
     monkeypatch.setattr(InMemorySessionStore, "get_or_create", boom)
-    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊"}')]))
+    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊", "confidence": 0.9}')]))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         resp = await client.post("/api/chat", json={"message": "你好"})
@@ -326,7 +326,7 @@ async def test_store_unavailable_returns_503(monkeypatch):
 async def test_oversized_user_id_422():
     # user_id 上限 64(conversations.user_id 列宽 String(64)):超长在入口 422,
     # 而不是漏到存储层炸成误导性 503「会话存储不可用」
-    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊"}')]))
+    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊", "confidence": 0.9}')]))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         resp = await client.post("/api/chat", json={"message": "你好", "user_id": "u" * 65})

@@ -95,7 +95,7 @@ async def fake_query_logistics(order_id: str) -> str:
 
 
 async def test_chitchat_end_to_end():
-    graph, intent_model, agent_model, store = _make_graph('{"intent": "闲聊"}')
+    graph, intent_model, agent_model, store = _make_graph('{"intent": "闲聊", "confidence": 0.9}')
     result = await graph.ainvoke(_input("在吗,随便聊聊"), _config(Toolkit([], None, None)))
 
     assert result["intent"] == "闲聊"
@@ -111,7 +111,7 @@ async def test_chitchat_end_to_end():
 
 
 async def test_complaint_end_to_end():
-    graph, intent_model, agent_model, _ = _make_graph('{"intent": "投诉"}')
+    graph, intent_model, agent_model, _ = _make_graph('{"intent": "投诉", "confidence": 0.9}')
     config = _config(Toolkit([], None, None))
     events: list[dict] = []
     async for chunk in graph.astream(_input("你们这服务太差了,我要投诉"), config,
@@ -131,7 +131,7 @@ async def test_complaint_end_to_end():
 
 async def test_knowledge_blocked_end_to_end():
     query_faq = make_fake_query_faq('{"hint": "检索证据不足,请告知用户暂无法回答"}')
-    graph, intent_model, agent_model, _ = _make_graph('{"intent": "商品咨询"}')
+    graph, intent_model, agent_model, _ = _make_graph('{"intent": "商品咨询", "confidence": 0.9}')
     result = await graph.ainvoke(_input("代写论文能做吗"), _config(Toolkit([], query_faq, None)))
 
     assert result["intent"] == "商品咨询"
@@ -146,7 +146,7 @@ async def test_knowledge_pass_end_to_end():
     evidence = [{"question": "退货政策是什么", "answer": "7 天无理由退货", "score": 0.87}]
     query_faq = make_fake_query_faq(json.dumps({"results": evidence}, ensure_ascii=False))
     graph, intent_model, agent_model, _ = _make_graph(
-        '{"intent": "商品咨询"}',
+        '{"intent": "商品咨询", "confidence": 0.9}',
         [AIMessage(content="咱家支持 7 天无理由退货,亲~ [1]")])
     result = await graph.ainvoke(_input("退货政策是什么"), _config(Toolkit([], query_faq, None)))
 
@@ -163,9 +163,9 @@ async def test_knowledge_pass_end_to_end():
 async def test_intent_llm_defaults_to_llm():
     """intent_llm 缺省分支(T7 评审 Minor ①):不传 intent_llm 时意图与主力 Agent
     共用同一模型,scripted 消费次序 = 意图 JSON → 回复。次序若颠倒,意图解析会落
-    「商品咨询」兜底、回复文本进不了最终消息,两处断言都会当场翻车。"""
+    「其他」兜底、回复文本进不了最终消息,两处断言都会当场翻车。"""
     model = ScriptedChatModel(scripted=[
-        AIMessage(content='{"intent": "物流"}'),
+        AIMessage(content='{"intent": "物流", "confidence": 0.9}'),
         AIMessage(content="您的订单 1001 已发货,预计今日送达~"),
     ])
     store = InMemorySessionStore()
@@ -187,7 +187,7 @@ async def test_business_multi_step_end_to_end():
             {"name": "query_logistics", "args": {"order_id": "1001"}, "id": "call_2"}]),
         AIMessage(content="您的订单 1001 已发货,包裹正在派送途中,预计今日 18 点前送达~"),
     ]
-    graph, intent_model, agent_model, _ = _make_graph('{"intent": "物流"}', agent_scripted)
+    graph, intent_model, agent_model, _ = _make_graph('{"intent": "物流", "confidence": 0.9}', agent_scripted)
     result = await graph.ainvoke(_input("订单 1001 到哪了"),
                                  _config(Toolkit([fake_query_order, fake_query_logistics], None, None)))
 
