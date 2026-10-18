@@ -9,6 +9,13 @@
 ch02:user_id 入参(缺省 guest);cid 来自 ensure_conversation(DB 数字串 id);
 会话存储不可用 → 503;tool 状态帧经通用透传(逐类型不加分支)。
 
+ch06 订单卡片 resume(spec §6.2):`resume` 载荷({"order_id": str} 或 {"cancelled":
+true})存在 → 走 chat_service.stream_resume(校验该 thread 有待定中断,无 → 409
+「订单选择已失效,请重新提问」,必须在流开始前回传——与 502 同理,StreamingResponse
+提交后状态码不可再改,故 409 也在 first-event 阶段抛出);resume 的 message 仅前端
+展示,不入图状态;conversation_id 必填,缺失 → 400(没有 thread 就没有挂起轮,
+入口即拦,不碰存储层)。
+
 FastAPI 0.141 实现注记:装饰器上声明 `response_class=EventSourceResponse` 会启用
 「生成器端点」SSE 模式——框架要求端点本身是 async 生成器,且响应在生成器首事件
 之前就已提交,502 无法回传。故此处不声明 response_class,直接返回 EventSourceResponse
@@ -32,7 +39,7 @@ from fastapi.sse import EventSourceResponse, format_sse_event
 from pydantic import BaseModel, Field
 
 from app.core.config import Settings
-from app.services.graph_service import GraphChatService
+from app.services.graph_service import GraphChatService, NoPendingInterruptError
 
 
 class ChatRequest(BaseModel):
@@ -41,6 +48,8 @@ class ChatRequest(BaseModel):
     # max_length 对齐 conversations.user_id 列宽 String(64):超长在入口 422,
     # 否则会漏到存储层炸成误导性的 503「会话存储不可用」
     user_id: str | None = Field(default=None, max_length=64, description="访客标识,缺省 guest")
+    # ch06 订单卡片续跑载荷:{"order_id": str} 或 {"cancelled": true};缺省 = 正常新轮
+    resume: dict | None = Field(default=None, description="订单卡片点选/取消的续跑载荷")
 
 
 def _sse(event: dict[str, Any]) -> bytes:
@@ -53,17 +62,28 @@ def create_chat_router(chat_service: GraphChatService, settings: Settings) -> AP
 
     @router.post("/api/chat")
     async def chat(req: ChatRequest) -> EventSourceResponse:
+        if req.resume is not None and not req.conversation_id:
+            # resume 必填会话 id(spec §6.2):没有 thread 就没有「待定中断」可言,
+            # 入口即拦,不碰存储层
+            raise HTTPException(status_code=400, detail="resume 续跑必须携带 conversation_id")
+
         try:
             # cid 由存储层产生:不存在的 cid 视为新会话,沿用该 id(spec §4.1);user_id 缺省 guest
             cid = await chat_service.ensure_conversation(req.conversation_id, req.user_id or "guest")
         except Exception as exc:
             raise HTTPException(status_code=503, detail=f"会话存储不可用:{exc}") from exc
 
-        aiter = chat_service.stream_reply(cid, req.message).__aiter__()
+        # resume 载荷原样透传服务层(顺序:400 入口拦 → 503 存储 → 409 无中断 → 502 上游)
+        aiter = (chat_service.stream_resume(cid, req.resume) if req.resume is not None
+                 else chat_service.stream_reply(cid, req.message)).__aiter__()
         try:
             first = await aiter.__anext__()
         except StopAsyncIteration:
             first = None
+        except NoPendingInterruptError:
+            # 卡片已失效/全新 thread:409 与 502 同在 first-event 阶段抛出——流一旦开始
+            # 状态码不可再改;detail 与服务层话术同源,前端直接展示
+            raise HTTPException(status_code=409, detail="订单选择已失效,请重新提问") from None
         except Exception as exc:
             # 异常已穿透服务生成器:其 finally 已落历史,生成器已终结,无需(也无法)再关
             raise HTTPException(status_code=502, detail=f"上游模型不可用:{exc}") from exc

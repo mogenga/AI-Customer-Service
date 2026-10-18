@@ -21,6 +21,12 @@
   同款思路);测试只注入 chat_model 时两角色共用同一 fake(scripted 按拓扑次序消费:
   意图 JSON → 回复,先例 test_graph_builder::test_intent_llm_defaults_to_llm);要单独
   控制意图路(钉 502/中途断流)再显式注入 intent_model
+- ch06 预处理三模型(指代消解 resolve_model / 意图小模型 intent_small_model / 查询扩写
+  expand_model):显式注入优先;未注入且注入了 chat_model(单测形态)→ None 传给
+  build_graph(消解透传/不升级/不扩写——与「注入 chat_model 即单测」的既有约定同形,
+  单测不显式注入也不会真外呼);未注入且 chat_model 也是 None(生产)→ 各建
+  temperature=0 独立实例。intent_small_llm 生产形态还看 settings.intent_small_model
+  非空才构造(空 = 只用大模型,不建多余客户端)
 
 组合语义:store 注入时以 store 为准(不建引擎、不 ping),且默认工具包为空——
 make_toolkit_builder 的检索闸落池要 DB 通道;注入 store 又要真工具,请同时显式注入
@@ -47,6 +53,7 @@ from app.api.routes_extract import create_extract_router
 from app.api.routes_jobs import create_jobs_router
 from app.api.routes_kb import create_kb_router
 from app.api.routes_rag_eval import create_rag_eval_router
+from app.api.routes_refunds import create_refunds_router
 from app.api.routes_tickets import create_tickets_router
 from app.core.config import Settings, get_settings
 from app.core.jobs import JobRunner, build_default_registry
@@ -74,9 +81,36 @@ def create_app(
     *,
     # 意图识别模型,缺省链见模块 docstring:生产缺省取 temperature=0 独立实例
     intent_model: BaseChatModel | None = None,
+    # ch06 预处理/扩写模型(消解/意图小模型/查询扩写),注入语义见模块 docstring
+    resolve_model: BaseChatModel | None = None,
+    intent_small_model: BaseChatModel | None = None,
+    expand_model: BaseChatModel | None = None,
 ):
     settings = settings or get_settings()
     llm = chat_model or get_chat_model(settings)
+
+    # ch06 预处理三模型(控制器裁定,缺省链见模块 docstring):显式注入 > 单测形态
+    # (chat_model 已注入)给 None(build_graph 缺省 = 透传/不升级/不扩写)> 生产形态
+    # temperature=0 实例
+    if resolve_model is not None:
+        resolve_llm = resolve_model
+    elif chat_model is not None:
+        resolve_llm = None
+    else:
+        resolve_llm = get_chat_model(settings, temperature=0)
+    if expand_model is not None:
+        expand_llm = expand_model
+    elif chat_model is not None:
+        expand_llm = None
+    else:
+        expand_llm = get_chat_model(settings, temperature=0)
+    if intent_small_model is not None:
+        intent_small_llm = intent_small_model
+    elif chat_model is not None:
+        intent_small_llm = None
+    else:
+        intent_small_llm = (get_chat_model(settings, temperature=0)
+                            if settings.intent_small_model else None)
 
     # DB 事实源:store 注入(单测)则不建引擎,lifespan 是否 ping 也随引擎而定
     engine = None if store is not None else create_db_engine(settings)
@@ -111,6 +145,9 @@ def create_app(
     graph = build_graph(
         llm=llm,
         intent_llm=intent_model or chat_model or get_chat_model(settings, temperature=0),
+        resolve_llm=resolve_llm,
+        intent_small_llm=intent_small_llm,
+        expand_llm=expand_llm,
         settings=settings,
         store=store,
     )
@@ -138,6 +175,9 @@ def create_app(
         # ch05 工单端点(/api/tickets):前端「建工单」按钮的后端面,内部直调 ch02
         # make_create_ticket 工具本体(写 tickets 表 + 会话置「已转人工」),同款条件
         app.include_router(create_tickets_router(session_factory))
+        # ch06 退款端点(/api/refunds):GET reasons 纯静态常量,POST 写 tickets 表
+        # (不改会话状态);POST 需 DB 通道,挂载条件随 tickets
+        app.include_router(create_refunds_router(session_factory))
 
     # ch04 作业运行器(白名单见 app/core/jobs.py):显式注入(测试 fake registry)→ 无论引擎
     # 形态都挂(设计决定:显式注入即强制挂载);缺省仅生产形态构造 build_default_registry

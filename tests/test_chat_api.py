@@ -335,3 +335,113 @@ async def test_oversized_user_id_422():
 
         boundary = await client.post("/api/chat", json={"message": "你好", "user_id": "u" * 64})
         assert boundary.status_code == 200  # 64 字符恰好卡线,放行
+
+
+# ── ch06 订单卡片 resume(spec §6.2)───────────────────────────────────────────────
+
+
+_AFTER_SALES_OPTIONS = [
+    {"order_id": "1001", "title": "真无线降噪耳机", "status": "已签收",
+     "amount": "¥599.00", "signed_at": "2026-10-15 14:30"},
+    {"order_id": "1002", "title": "104键机械键盘", "status": "运输中",
+     "amount": "¥658.00", "signed_at": None},
+]
+
+
+def make_fake_after_sales_retrieve(payload: str):
+    """固定出参的多查询假检索(先例:tests/test_graph_builder.py 同调用面)。"""
+
+    @tool("after_sales_retrieve")
+    async def fake_after_sales_retrieve(queries: list[str]) -> str:
+        """多查询政策检索(单测假件)。"""
+        return payload
+
+    return fake_after_sales_retrieve
+
+
+def _after_sales_toolkit(asr_tool):
+    """订单卡片场景的假工具包:query_order 供取单节点,order_options 供卡片 interrupt。"""
+    return lambda cid, msg: Toolkit([fake_query_order], None, None, asr_tool,
+                                    _AFTER_SALES_OPTIONS)
+
+
+async def test_resume_after_order_options_completes_turn():
+    # 暂停轮:售后题无单号 → meta→order_options→done(零落库,挂起不是结束);
+    # resume 点选 1001 → stream_resume 续跑:sources→delta→done,log_turn 落整轮
+    evidence = [{"question": "退货条件", "answer": "签收后 7 天内可退", "score": 0.9, "n": 1}]
+    asr = make_fake_after_sales_retrieve(json.dumps({"results": evidence}, ensure_ascii=False))
+    app = _app(ScriptedChatModel(scripted=[AIMessage(content="订单 1001 支持 7 天无理由退货 [1]")]),
+               intent_model=_intent("退款退货"),
+               toolkit_builder=_after_sales_toolkit(asr))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        async with client.stream(
+            "POST", "/api/chat", json={"conversation_id": "c-resume", "message": "我想退货"}
+        ) as resp:
+            assert resp.status_code == 200
+            first = await _read_sse_events(resp)
+        assert [e["type"] for e in first] == ["meta", "order_options", "done"]
+        assert first[1] == {"type": "order_options", "conversation_id": "c-resume",
+                            "items": _AFTER_SALES_OPTIONS}
+        assert await app.state.store.get_history("c-resume") == []  # 暂停轮零落库
+
+        async with client.stream(
+            "POST", "/api/chat", json={"conversation_id": "c-resume", "message": "已选订单 1001",
+                                       "resume": {"order_id": "1001"}}
+        ) as resp:
+            assert resp.status_code == 200
+            events = await _read_sse_events(resp)
+    assert [e["type"] for e in events] == ["meta", "sources", "delta", "done"]
+    assert [e["content"] for e in events if e["type"] == "delta"] == [
+        "订单 1001 支持 7 天无理由退货 [1]"]
+    history = await app.state.store.get_history("c-resume")
+    assert [type(m).__name__ for m in history] == ["HumanMessage", "AIMessage"]
+
+
+async def test_resume_without_pending_interrupt_returns_409():
+    # 全新 thread 没有「待定中断」可言 → 409(流开始前回传,detail 给前端直接展示)
+    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊", "confidence": 0.9}')]))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        resp = await client.post("/api/chat", json={"conversation_id": "c-stale",
+                                                    "message": "已选订单 1001",
+                                                    "resume": {"order_id": "1001"}})
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "订单选择已失效,请重新提问"
+
+
+async def test_resume_without_conversation_id_returns_400():
+    # resume 必填会话 id:没有 thread 就没有挂起轮,入口直接 400(不碰存储层)
+    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊", "confidence": 0.9}')]))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        resp = await client.post("/api/chat", json={"message": "已选订单 1001",
+                                                    "resume": {"order_id": "1001"}})
+    assert resp.status_code == 400
+    assert "conversation_id" in resp.json()["detail"]
+
+
+async def test_new_message_during_pause_discards_pending_and_answers():
+    # 暂停中发不带 resume 的新消息(用户放弃选单)→ 服务层丢弃待定 thread 后按新轮处理:
+    # 200 正常回答;被弃轮零落库,新轮 Human+AI 正常落库
+    model = ScriptedChatModel(scripted=[
+        AIMessage(content='{"intent": "退款退货", "confidence": 0.9}'),   # 首轮:挂订单卡片
+        AIMessage(content='{"intent": "闲聊", "confidence": 0.9}'),       # 次轮:闲聊模板路
+    ])
+    app = _app(model, toolkit_builder=_after_sales_toolkit(None))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        async with client.stream(
+            "POST", "/api/chat", json={"conversation_id": "c-pause", "message": "我想退货"}
+        ) as resp:
+            first = await _read_sse_events(resp)
+        assert [e["type"] for e in first] == ["meta", "order_options", "done"]
+
+        async with client.stream(
+            "POST", "/api/chat", json={"conversation_id": "c-pause", "message": "算了,聊点别的"}
+        ) as resp:
+            assert resp.status_code == 200
+            events = await _read_sse_events(resp)
+    assert [e["type"] for e in events] == ["meta", "reply", "done"]
+    assert events[1] == {"type": "reply", "text": CHITCHAT_REPLY, "kind": "chitchat"}
+    assert len(await app.state.store.get_history("c-pause")) == 2  # 仅新轮 Human+AI
