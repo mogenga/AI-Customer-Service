@@ -208,14 +208,27 @@ def _json_call_stats(raw_calls: list[str]) -> str:
     return f"JSON 解析成功率 {100.0 * ok / len(raw_calls):.1f}%({ok}/{len(raw_calls)})"
 
 
+def _build_node(factory, label: str, **kwargs):
+    """建节点工厂;工厂签名与 runner 约定不符(TypeError)时打印 FAIL 行并返回 None,
+    让中间的半实现态(Task 3 已落、Task 4 未落)也走红而不是抛栈。"""
+    try:
+        return factory(**kwargs)
+    except TypeError as exc:
+        print(f"[FAIL] 构建 {label} 失败(签名与 runner 约定不符): {exc}")
+        return None
+
+
 async def _run_intent_cases(impls: dict, llm, small_llm, collector: _RawCollector,
                             settings, cases: list[dict]) -> bool:
     timeout = getattr(settings, "preprocess_timeout_seconds", 15.0)
     threshold = getattr(settings, "intent_escalation_threshold", 0.6)
     # 工厂只建一次:节点无状态,每轮复用同实例
-    resolve_node = impls["make_resolve_ctx"](llm, timeout=timeout)
-    classify_node = impls["make_classify_intent"](
-        llm, small_llm=small_llm, escalation_threshold=threshold, timeout=timeout)
+    resolve_node = _build_node(impls["make_resolve_ctx"], "make_resolve_ctx", llm=llm, timeout=timeout)
+    classify_node = _build_node(impls["make_classify_intent"], "make_classify_intent",
+                                llm=llm, small_llm=small_llm,
+                                escalation_threshold=threshold, timeout=timeout)
+    if resolve_node is None or classify_node is None:
+        return False
 
     raw_start = len(collector.raw)
     total = intent_ok = turn_ok = 0
