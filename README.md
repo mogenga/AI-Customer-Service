@@ -1,3 +1,150 @@
+# ch06 分流器正式版(意图识别 / 指代消解 / Query 扩写 / 售后确定性子流程)
+
+> ch06 把 ch05 的占位分流器升级为正式版:LLM 指代消解 + Query 改写(失败透传)、
+> 八类意图(七业务 + 「其他」)带 confidence、小模型低置信升级大模型、订单相关售后场景
+> Query 扩写 + 多查询检索去重合并;退款退货/售后走确定性子流程——槽位判定 → 取订单 →
+> (缺单号)聊天流内订单卡片 `interrupt` 暂停 → 点选 `resume` 续跑 → 扩写 + 强制政策检索 →
+> 主力 Agent 只判「这一单能不能退」;可退时出「申请退款」表单(固定原因类目),
+> 提交落 tickets 表(`ticket_type=售后`,不改会话状态)。
+
+## 启动与建库
+
+```bash
+cp .env.example .env   # 若已配置 .env 则跳过
+uv sync
+docker compose up -d   # MySQL 8.4 @3307 + Milvus standalone @19530
+uv run python -m app.jobs.build_knowledge --rebuild   # 知识库为空(跑过测试/评估)时恢复 43 块演示态
+```
+
+ch06 新增配置(均可不配,走缺省):
+
+```bash
+# INTENT_SMALL_MODEL=          # 小模型名;留空只用 LLM_MODEL
+# INTENT_ESCALATION_THRESHOLD=0.6  # 小模型置信度达标才采用,否则升级大模型重判
+# AFTER_SALES_MAX_QUERIES=4    # Query 扩写上限(条/轮)
+# PREPROCESS_TIMEOUT_SECONDS=15.0  # 指代消解/意图识别单次 LLM 超时
+```
+
+**要看节点日志须让根 logger 可见**(uvicorn 默认不挂 root handler):
+
+```bash
+NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python -c \
+  "import logging; logging.basicConfig(level=logging.INFO); import uvicorn; uvicorn.run('app.main:app', port=8000, log_config=None)" \
+  2> /tmp/uvicorn.log
+```
+
+## 四条验收(curl;中文 body 走文件)
+
+### 验收 1 多轮:物流 →「它能退吗」→ 物流(意图/指代全对)
+
+```bash
+printf '{"user_id":"ch06-demo","message":"订单 1001 的耳机到哪了"}' > body.json
+curl -sN --noproxy '*' -X POST localhost:8000/api/chat -H "Content-Type: application/json" --data-binary @body.json
+# → meta → tool(query_logistics) running/done → deltas → done
+
+printf '{"conversation_id":"<cid>","user_id":"ch06-demo","message":"它能退吗"}' > body.json
+curl -sN --noproxy '*' -X POST localhost:8000/api/chat -H "Content-Type: application/json" --data-binary @body.json
+# → meta → sources(10 条政策证据)→ deltas → actions(options=["refund"], order_id="1001")→ done
+
+printf '{"conversation_id":"<cid>","user_id":"ch06-demo","message":"那现在到哪了"}' > body.json
+curl -sN --noproxy '*' -X POST localhost:8000/api/chat -H "Content-Type: application/json" --data-binary @body.json
+# → meta → tool(query_logistics) → deltas → done
+grep "node:" /tmp/uvicorn.log | tail -12
+```
+
+实测日志(2026-10-18,真模型):
+
+```
+[node:resolve_ctx] raw={"resolved_question": "订单 1001 的耳机到哪了"} resolved=订单 1001 的耳机到哪了
+[node:classify_intent] intent=物流 confidence=1.0 route=business escalated=False
+[node:resolve_ctx] raw={"resolved_question": "订单 1001 的耳机能退吗？"} resolved=订单 1001 的耳机能退吗？
+[node:classify_intent] intent=退款退货 confidence=0.95 route=after_sales escalated=False
+[node:after_sales_slot] scope=order order_id=1001
+[node:after_sales_fetch_order] order_id=1001 ok=True
+[node:after_sales_retrieve] scope=order queries=['真无线降噪耳机七天无理由退货条件是什么', '耳机已签收后多长时间内可以申请退货', '耳机退货产生的运费由谁承担', '哪些情况耳机不适用七天无理由退货'] n_evidence=10 top1_score=0.7726 pooled=False
+[node:agent] route=after_sales steps=0/5 ... tools=['suggest_actions']
+[node:tools] tools=['suggest_actions'] actions=['refund']
+[node:turn_log] route=after_sales intent=退款退货 steps=2 tokens=3561 actions=['refund']
+```
+
+第三轮 `intent=物流`,指代与多轮切换全对。
+
+### 验收 2 怪问题落「其他」
+
+```bash
+printf '{"user_id":"ch06-demo2","message":"帮我写一首诗"}' > body.json
+curl -sN --noproxy '*' -X POST localhost:8000/api/chat -H "Content-Type: application/json" --data-binary @body.json
+grep "node:" /tmp/uvicorn.log | tail -3
+```
+
+实测:`[node:classify_intent] intent=其他 confidence=1.0 route=knowledge` → 知识路零证据 →
+`reply(kind=fallback)` + `low_conf` 帧,JSON 稳定可解析。
+
+### 验收 3 「这个能退吗」:补全指代 → 订单卡片 → resume 续跑
+
+```bash
+printf '{"user_id":"ch06-demo3","message":"这个能退吗"}' > body.json
+curl -sN --noproxy '*' -X POST localhost:8000/api/chat -H "Content-Type: application/json" --data-binary @body.json
+# → meta → order_options(items=[1001/1002/1003 三张卡片])→ done(图暂停,无回复正文)
+# 日志:[node:after_sales_slot] scope=order order_id=None (历史线索=False)
+
+printf '{"conversation_id":"<cid>","user_id":"ch06-demo3","message":"已选择订单 1001","resume":{"order_id":"1001"}}' > body.json
+curl -sN --noproxy '*' -X POST localhost:8000/api/chat -H "Content-Type: application/json" --data-binary @body.json
+# → sources(政策证据)→ deltas(这一单能否退)→ actions(refund, order_id=1001)→ done
+```
+
+实测 resume 日志:`[node:after_sales_fetch_order] order_id=1001 ok=True` →
+`[node:after_sales_retrieve] ... n_evidence=10 top1_score=0.9773` →
+`[node:agent] route=after_sales ... tools=['suggest_actions']` → `actions=['refund']`,
+同一会话 `turn_log` 只落一轮。
+
+resume 失效(进程重启/中断已被消费)返回 409 `订单选择已失效,请重新提问`;
+暂停中直接发新消息 → 服务层丢弃待定中断后按新轮处理。
+
+### 验收 4 退款单:固定原因下拉 + 落 tickets 表
+
+```bash
+curl -s --noproxy '*' localhost:8000/api/refunds/reasons
+# → {"reasons":["质量问题","商品破损","发错货","少发漏发","七天无理由","不想要了","其他"]}
+
+printf '{"conversation_id":"<cid>","order_id":"1001","reason":"七天无理由"}' > body_refund.json
+curl -s --noproxy '*' -X POST localhost:8000/api/refunds -H "Content-Type: application/json" --data-binary @body_refund.json
+# → {"ticket_no":"T20261018010","message":"退款申请已提交,工单号 T20261018010"}
+
+docker exec cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service -e \
+  "SELECT ticket_no,ticket_type,description,status FROM tickets ORDER BY created_at DESC LIMIT 2;
+   SELECT id,status FROM conversations WHERE id=<cid>;"
+```
+
+实测:工单行 `T20261018010 | 售后 | 退款申请|订单:1001|原因:七天无理由 | 待处理`,
+会话 `1107` 状态仍「进行中」(退款申请只建单、不转人工)。
+
+浏览器端界面(Vibe Coding):聊天流内订单卡片(点选置灰、自动回填「已选择订单 X」、
+同一气泡继续输出判定);`actions` 含 `refund` 时出「申请退款」按钮 → 展开内联表单
+(订单号只读、原因下拉、提交)→ 系统提示工单号并锁定表单;暂停中发新消息会取消待选卡片。
+
+## ch06 测试与评估
+
+```bash
+NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run pytest -q
+# 实测 547 passed、0 failed(MySQL+Milvus 起齐时集成用例实跑;库没起自动 skip)
+# 集成测试会清空知识库(ch03 起惯例):跑完先 build_knowledge --rebuild 恢复演示态
+
+NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python evals/run_ch06_eval.py
+# 意图/指代/扩写评估集:16 组 21 轮意图 + 8 条扩写;真模型逐轮 PASS/FAIL,退出码 0/1
+```
+
+## SSE 帧一览(ch06 新增 order_options;actions 扩展 refund)
+
+`delta` / `tool` / `sources` / `low_conf` / `reply` / `actions`(ch05 起)之外,ch06 新增:
+
+- `order_options`:`{"type":"order_options","conversation_id":str,"items":[{"order_id","title","status","amount","signed_at"}]}`
+  —— 售后槽位缺订单号时由服务层从 `__interrupt__` 翻译发出,随后流以 `done` 结束(图暂停);
+  前端点选后带 `resume: {"order_id": ...}` POST `/api/chat` 续跑。
+- `actions` 扩展:`options` 含 `refund` 时附 `order_id`;`human`/`ticket` 事件形状不变。
+
+---
+
 # ch05 LangGraph Workflow 编排(意图路由 + ReAct 主力 Agent)
 
 > ch05 把 ch02 起的手写编排(ChatService)退役,`/api/chat` 唯一编排换成 LangGraph 图:
