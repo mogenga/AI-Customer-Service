@@ -2,20 +2,22 @@
 """图的预处理三件:START 后第一站 resolve_ctx、第二站 classify_intent,
 以及条件边路由函数 route_by_intent(不是节点,组装任务拿它连 conditional edge)。
 
-resolve_ctx——指代消解本章透传:改写模型 ch04 已有,本章先把用户原话原样放进
-resolved_question 占位,后续任务要接改写只动这一个节点;
+resolve_ctx——指代消解:缺省形态原样透传(无 LLM/单测);make_resolve_ctx 闭包注入
+LLM 后,结合最近 6 条历史把「它能退吗」补全成独立问法。消解是增益不是闸门:
+失败/超时/坏 JSON/空字段一律回退用户原话,绝不向图抛异常;
 classify_intent——LLM 出七类 JSON,容错解析(整串 loads 失败再抽首个平衡 {...} 块),
 非法/超类目/LLM 抛异常一律兜底「商品咨询」走知识路:知识路有证据闸,答不上会拒答,
 宁多检索不乱路由,绝不向图抛异常;
 route_by_intent——查 ROUTE_NODES 定下一站,缺路由兜底知识路。
 """
+import asyncio
 import json
 import logging
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
-from app.graph.prompts import INTENT_SYSTEM_PROMPT
+from app.graph.prompts import INTENT_SYSTEM_PROMPT, RESOLVE_SYSTEM_PROMPT
 from app.graph.state import INTENT_ROUTES, ROUTE_NODES, ChatGraphState
 
 logger = logging.getLogger(__name__)
@@ -28,13 +30,44 @@ _ROLE_NAMES: dict[type, str] = {HumanMessage: "用户", AIMessage: "客服"}
 
 
 async def resolve_ctx(state: ChatGraphState) -> dict:
-    """指代消解(本章透传):resolved_question 原样取 user_message,
+    """指代消解(缺省透传):resolved_question 原样取 user_message,
     并把本轮 HumanMessage 追加进 turn_messages(落历史用)。"""
     user_message = state["user_message"]
     return {
         "resolved_question": user_message,
         "turn_messages": [HumanMessage(content=user_message)],
     }
+
+
+def make_resolve_ctx(llm: BaseChatModel, *, timeout: float):
+    """指代消解节点(闭包注入 LLM):结合最近 6 条历史改写本轮问法。
+
+    消解只是增益不是闸门——LLM 失败/超时/坏 JSON/空字段一律回退用户原话,
+    绝不向图抛异常。timeout 是单次 LLM 外呼预算(装配层给 preprocess_timeout_seconds),
+    到点即降级,上游抖动不挂死整轮。
+    """
+
+    async def resolve_ctx_llm(state: ChatGraphState) -> dict:
+        user_message = state["user_message"]
+        resolved = user_message
+        raw = ""
+        try:
+            response = await asyncio.wait_for(llm.ainvoke(_build_resolve_input(state)), timeout)
+            raw = _response_text(response)
+            parsed = _first_json_block(raw)
+            candidate = parsed.get("resolved_question") if isinstance(parsed, dict) else None
+            if isinstance(candidate, str) and candidate.strip():
+                resolved = candidate.strip()
+        except Exception:  # noqa: BLE001 —— 超时/上游挂都回退原话,不炸图
+            logger.warning("[node:resolve_ctx] LLM 调用失败或超时(>%ss),回退用户原话",
+                           timeout, exc_info=True)
+        logger.info("[node:resolve_ctx] raw=%s resolved=%s", raw, resolved)
+        return {
+            "resolved_question": resolved,
+            "turn_messages": [HumanMessage(content=user_message)],
+        }
+
+    return resolve_ctx_llm
 
 
 def make_classify_intent(llm: BaseChatModel):
@@ -64,6 +97,18 @@ def make_classify_intent(llm: BaseChatModel):
 def route_by_intent(state: ChatGraphState) -> str:
     """条件边路由函数:按 route 标签查表定下一站;缺路由兜底知识路。"""
     return ROUTE_NODES[state.get("route") or "knowledge"]
+
+
+def _build_resolve_input(state: ChatGraphState) -> list[BaseMessage]:
+    """指代消解 prompt 组装:系统提示 + 最近 6 条历史(角色: 内容 文本行)+ 本轮原话;
+    历史为空就不加历史段。给真模型的是标准消息列表,给 fake 的是同一种输入。"""
+    history = list(state.get("messages") or [])[-6:]
+    parts: list[str] = []
+    if history:
+        lines = [f"{_ROLE_NAMES.get(type(m), '客服')}: {m.content}" for m in history]
+        parts.append("最近对话:\n" + "\n".join(lines))
+    parts.append(f"用户本轮消息:{state.get('user_message') or ''}")
+    return [SystemMessage(content=RESOLVE_SYSTEM_PROMPT), HumanMessage(content="\n\n".join(parts))]
 
 
 def _build_intent_input(state: ChatGraphState) -> list[BaseMessage]:
