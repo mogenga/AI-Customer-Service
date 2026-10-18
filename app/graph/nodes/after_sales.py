@@ -2,14 +2,16 @@
 """售后确定性子流程:槽位判定 / 取单 / 订单卡片 interrupt / 取消出口 + 两条路由函数。
 
 槽位规则(确定性,spec §3/§12;边界问法可能误判,规则集中在此便于日后替换):
-  1. resolved_question 或 user_message 含 4-20 位订单号(前后不能再接数字,避免从更长
-     数字串里截出假单号)→ order + 该单号;
+  1. resolved_question 或 user_message 含 4-20 位订单号 → order + 该单号。排除日期/时间/
+     金额形态:紧邻 `- : .` 的数字段(2026-10-16、08:45、¥599.00)与货币符号后的数字不
+     算单号;「订单号:1002」不受影响(冒号前不是数字);
   2. 否则「售后词(退/换/售后/维修/退款/退货)且(指代词 这个/这件/这单/它/该订单/此单
-     或行动短语 我要/想/帮我/申请)」→ order;单号取历史消息里最近出现的一个,历史没有
-     → order + None(由 after_sales_pick_order 弹订单卡片让用户点选);
+     或行动短语)」→ order;单号取历史消息里最近出现的一个,历史没有 → order + None
+     (由 after_sales_pick_order 弹订单卡片让用户点选)。「它」带词边界,「其它」不误命中;
   3. 其余 → policy(纯政策问法走普通知识路,如「退货政策是什么」)。
-「我想退货」这类行动意图按 order 处理(要对某一单动手,不是问政策);只有售后词、既无
-指代也无行动短语的「退款要多久到账」按 policy 处理。
+行动短语须「我要/我想/帮我/申请」+ 售后动词**紧邻**才算 order:「我想退货」「申请退款」
+是行动意图;「我想咨询一下退货政策」「怎么申请退货」是问政策/流程,按 policy 处理。
+只有售后词、既无指代也无行动短语的「退款要多久到账」同样 policy。
 
 取单:make_after_sales_fetch_order 闭包注入工具列表与 Settings,经 ToolRegistry(同款
 超时/重试/异常兜底,execute 永不抛)调 query_order;成功且出参不是 {"error": ...} →
@@ -42,15 +44,32 @@ from app.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
 
-# 订单号:4-20 位数字;前后 lookaround 防止从 21+ 位数字串里截出前 20 位假单号
-_ORDER_ID_RE = re.compile(r"(?<!\d)(\d{4,20})(?!\d)")
+# 订单号:4-20 位数字。三条 lookaround:
+#   (?<!\d)/(?!\d)      不从 21+ 位数字串里截出前 20 位假单号
+#   分隔符一侧是数字     日期/时间/金额片段不算单号(2026-10-16、2026/10/16、08:45、599.00)
+#   货币符号后不算       「金额 ¥1234」这类无小数金额也不当单号
+# 注意「订单号:1002」不受影响:冒号前不是数字,不属于日期/时间形态
+_ORDER_ID_RE = re.compile(
+    r"(?<![\d¥￥$€])"
+    r"(?<!\d[-:/.])"
+    r"(\d{4,20})"
+    r"(?!\d)"
+    r"(?![-:/.]\d)"
+    r"(?!\s*[年月日])"
+)
 
-# 指代词(指向前文某笔订单)
-_ANAPHORA_WORDS = ("这个", "这件", "这单", "它", "该订单", "此单")
+# 指代词(指向前文某笔订单);「它」用词边界:排除「其它」里的「它」
+_ANAPHORA_RE = re.compile(r"这个|这件|这单|(?<!其)它|该订单|此单")
 # 售后动词/名词(退款退货 + 维修/换货等售后诉求)
 _AFTER_SALES_WORDS = ("退", "换", "售后", "维修", "退款", "退货")
-# 行动短语:表达「要对某一单动手」,与纯政策咨询区分(「退货政策是什么」不算)
-_ACTION_PHRASES = ("我要", "想", "帮我", "申请")
+# 行动短语:第一人称行动 + 紧邻售后动词才算「要对某一单动手」——
+# 「我想退货」「帮我换货」「申请退款」→ order;「我想咨询一下退货政策」因不紧邻 → policy;
+# 「怎么申请退货」是问流程,前置疑问词的「申请」不算行动 → policy
+_ACTION_RE = re.compile(
+    r"(?<!怎么)(?<!如何)(?<!怎样)(?<!咋)"
+    r"(?:我要|我想|帮我|申请)"
+    r"(?:退货|退款|换货|维修|退|换)"
+)
 
 # interrupt 的模块级间接引用:测试 monkeypatch after_sales_mod._interrupt 注入 fake
 _interrupt = interrupt
@@ -80,8 +99,7 @@ def _is_order_related(text: str) -> bool:
     (无指代、无行动短语,按政策问法走知识路)。"""
     if not any(word in text for word in _AFTER_SALES_WORDS):
         return False
-    return (any(word in text for word in _ANAPHORA_WORDS)
-            or any(phrase in text for phrase in _ACTION_PHRASES))
+    return bool(_ANAPHORA_RE.search(text) or _ACTION_RE.search(text))
 
 
 def after_sales_slot(state: ChatGraphState) -> dict:

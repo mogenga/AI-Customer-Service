@@ -3,10 +3,12 @@
 
 槽位规则(确定性,spec §3/§12;节点 docstring 同文):
   1. resolved_question 或 user_message 里出现 4-20 位数字(词边界,避免从更长数字串
-     里截前 20 位)→ order + 该单号;
+     截前 20 位;日期/时间/金额形态排除)→ order + 该单号;
   2. 否则「售后动词(退/换/售后/维修/退款/退货)+ (指代词 这个/这件/这单/它/该订单/
-     此单 或 行动短语 我要/想/帮我/申请)」→ order,单号取历史消息里最近出现的一个;
-     历史里没有 → order + None(走订单卡片让用户选);
+     此单 或 行动短语)」→ order,单号取历史消息里最近出现的一个;历史里没有 →
+     order + None(走订单卡片让用户选)。「它」带词边界(「其它」不误命中);行动短语
+     须「我要/我想/帮我/申请」+ 售后动词紧邻(「我想退货」是 order,「我想咨询一下
+     退货政策」「怎么申请退货」是 policy);
   3. 其余 → policy(纯政策问法走普通知识路,如「退货政策是什么」)。
 
 pick_order 的 interrupt 用模块级间接 `_interrupt = interrupt`(monkeypatch
@@ -100,6 +102,54 @@ async def test_slot_anaphora_without_history_order_id_still_order():
     # 指代 + 售后动词但历史无线索 → order + None(ctx 交给订单卡片)
     out = after_sales_slot(_state("它能退吗", messages=[AIMessage(content="好的")]))
     assert out == {"after_sales_scope": "order", "order_id": None}
+
+
+async def test_slot_history_date_not_taken_as_order_id():
+    """T8 评审 Important-1:历史里的 ISO 日期(2026-10-16 08:45)不能被当成单号;
+    真实历史单号 1002 才是该取的线索。"""
+    history = [
+        HumanMessage(content="订单 1002 到哪了"),
+        AIMessage(content="您的包裹已于 2026-10-16 08:45 签收"),
+    ]
+    out = after_sales_slot(_state("这个能退吗", messages=history))
+    assert out == {"after_sales_scope": "order", "order_id": "1002"}
+
+
+async def test_slot_history_only_date_yields_no_order_id():
+    """历史只有日期/金额、没有订单号 → order + None(弹卡片),绝不拿日期片段当单号。"""
+    history = [AIMessage(content="您的包裹已于 2026-10-16 08:45 签收,金额 ¥599.00")]
+    out = after_sales_slot(_state("这个能退吗", messages=history))
+    assert out == {"after_sales_scope": "order", "order_id": None}
+
+
+@pytest.mark.parametrize("text", [
+    "您的包裹已于 2026-10-16 08:45 签收",   # ISO 日期 + 时间
+    "金额 ¥599.00,实付 599.00 元",          # 金额(货币符 + 小数)
+    "2026/10/16 下的单",                    # 斜杠日期段里的 2026 仍是日期
+    "2026年10月16日 下的单",                # 中文日期形态
+])
+async def test_slot_extraction_ignores_date_and_amount_forms(text):
+    # 单号形态校验:排除后不应抽出任何 4-20 位数字段
+    from app.graph.nodes.after_sales import _extract_order_id
+    assert _extract_order_id(text) is None
+
+
+async def test_slot_action_phrase_must_be_adjacent_to_after_sales_verb():
+    """T8 评审 Important-2:「我想咨询一下退货政策」是问政策,不是对某单动手 → policy。"""
+    out = after_sales_slot(_state("我想咨询一下退货政策"))
+    assert out == {"after_sales_scope": "policy", "order_id": None}
+
+
+async def test_slot_how_to_apply_is_policy():
+    """「怎么申请退货」问的是流程 → policy,不能弹订单卡片。"""
+    out = after_sales_slot(_state("怎么申请退货"))
+    assert out == {"after_sales_scope": "policy", "order_id": None}
+
+
+async def test_slot_other_order_is_policy_not_anaphora():
+    """「其它」里的「它」不是指代词:无单号、无行动短语 → policy。"""
+    out = after_sales_slot(_state("其他订单能退吗"))
+    assert out == {"after_sales_scope": "policy", "order_id": None}
 
 
 async def test_slot_ignores_numeric_runs_longer_than_20_digits():
