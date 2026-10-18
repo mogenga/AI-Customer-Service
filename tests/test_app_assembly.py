@@ -12,6 +12,7 @@ import pytest
 from langchain_core.messages import AIMessage
 from sqlalchemy.exc import DBAPIError
 
+import app.main
 import app.tools
 from app.core.config import Settings
 from app.main import create_app
@@ -86,21 +87,65 @@ async def test_default_assembly_owns_db_and_builds_default_toolkit(monkeypatch):
 def test_make_toolkit_builder_binds_cid_user_message_and_tools(monkeypatch):
     """G4 位置参契约:GraphChatService 以 (conversation_id, 用户原话) 两个位置参调用
     toolkit_builder——原话必须落到 make_query_faq 的 user_message,业务三件套为
-    app.tools.ecommerce 原件,low_conf_sink 原样进 Toolkit(自评闸落池通道)。"""
+    app.tools.ecommerce 原件,low_conf_sink 原样进 Toolkit(自评闸落池通道)。
+    ch06:after_sales_retrieve 与 query_faq 同款绑定(kwargs 逐字一致),order_options
+    为 mock_data.list_orders() 的订单卡片候选。"""
     seen: dict = {}
-    monkeypatch.setattr(app.tools, "make_query_faq",
-                        lambda session_factory, settings, **kw: seen.update(kw) or "FAKE_FAQ")
+
+    def _fake_factory(kind):
+        def _make(session_factory, settings, **kw):
+            seen[kind] = kw
+            return f"FAKE_{kind.upper()}"
+
+        return _make
+
+    monkeypatch.setattr(app.tools, "make_query_faq", _fake_factory("faq"))
+    monkeypatch.setattr(app.tools, "make_after_sales_retrieve", _fake_factory("asr"))
 
     from app.tools import make_toolkit_builder
 
     builder = make_toolkit_builder(object(), _settings(), "SINK")
     toolkit = builder("7", "能帮我代写论文吗")  # GraphChatService 的调用形态:两个位置参
-    assert seen == {"low_conf_sink": "SINK", "conversation_id": "7",
-                    "user_message": "能帮我代写论文吗"}
+    assert seen["faq"] == {"low_conf_sink": "SINK", "conversation_id": "7",
+                           "user_message": "能帮我代写论文吗"}
+    assert seen["asr"] == seen["faq"]  # 售后检索工具与 query_faq 同款绑定,不错位
     assert [t.name for t in toolkit.business_tools] == [
         "query_order", "query_product", "query_logistics"]
     assert toolkit.low_conf_sink == "SINK"
     assert toolkit.query_faq == "FAKE_FAQ"
+    assert toolkit.after_sales_retrieve == "FAKE_ASR"
+
+    from app.tools import mock_data
+
+    assert toolkit.order_options == mock_data.list_orders()  # 订单卡片候选注入
+    assert toolkit.order_options  # 非空:3 张固定卡片(1001→1003)
+
+
+async def test_build_graph_receives_ch06_model_params(monkeypatch):
+    """ch06 预处理三模型透传:生产形态 resolve/expand 各建低温实例、intent_small 按
+    settings 非空构造,三者原样进 build_graph;InMemory 形态(chat_model 已注入)
+    三个参数全 None——单测不构造真实模型,不触网。"""
+    real_build_graph = app.main.build_graph
+    seen: list[dict] = []
+
+    def spy_build_graph(**kwargs):
+        seen.append(kwargs)
+        return real_build_graph(**kwargs)
+
+    monkeypatch.setattr(app.main, "build_graph", spy_build_graph)
+
+    create_app(_settings(intent_small_model="qwen-turbo"))  # 生产形态
+    prod = seen[-1]
+    assert prod["resolve_llm"] is not None
+    assert prod["expand_llm"] is not None
+    assert prod["intent_small_llm"] is not None
+    assert prod["resolve_llm"] is not prod["expand_llm"]  # 各自独立实例,互不共用
+
+    create_app(_settings(intent_small_model="qwen-turbo"),
+               chat_model=_chitchat_model(), store=InMemorySessionStore())
+    inmem = seen[-1]
+    assert (inmem["resolve_llm"], inmem["intent_small_llm"],
+            inmem["expand_llm"]) == (None, None, None)
 
 
 async def test_lifespan_ping_fails_fast_when_db_unreachable():

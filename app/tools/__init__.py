@@ -9,6 +9,9 @@ GraphChatService 每轮以 (conversation_id, 用户原话) 两个位置参调用
 low_conf_sink 原样透传(None = 不落池,单测形态)。
 create_ticket 不再进 toolkit:建单动作改由 suggest_actions 控制工具上报、路由层接走
 (app/tools/ticketing.py 本体保留,已由 /api/tickets 端点直接调用,T10 接线完毕)。
+ch06 追加两项:after_sales_retrieve 与 query_faq 同款每轮现做(kwargs 逐字一致——
+检索闸落池同口径,见 app/tools/after_sales.py),order_options 为 mock_data.list_orders()
+的订单卡片候选(售后槽位 interrupt 用,固定 3 张、纯内存零外呼)。
 """
 from collections.abc import Callable
 
@@ -16,6 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.graph.state import Toolkit
+from app.tools import mock_data
+from app.tools.after_sales import make_after_sales_retrieve
 from app.tools.ecommerce import query_logistics, query_order, query_product
 from app.tools.knowledge import make_query_faq
 
@@ -37,6 +42,14 @@ def make_toolkit_builder(session_factory: async_sessionmaker[AsyncSession],
                                      conversation_id=conversation_id,
                                      user_message=user_message),
             low_conf_sink=low_conf_sink,
+            # 售后多查询检索工具:与 query_faq 同款绑定(同 sink/cid/原话,落池口径逐字一致)
+            after_sales_retrieve=make_after_sales_retrieve(
+                session_factory, settings,
+                low_conf_sink=low_conf_sink,
+                conversation_id=conversation_id,
+                user_message=user_message),
+            # 订单卡片候选(售后槽位选择用):固定 mock 源,纯内存,每轮现取顺序稳定
+            order_options=mock_data.list_orders(),
         )
 
     return toolkit_builder
