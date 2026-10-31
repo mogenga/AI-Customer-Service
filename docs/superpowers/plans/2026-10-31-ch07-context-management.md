@@ -81,7 +81,7 @@ def is_insufficient(settings) -> bool          # history < settings.max_user_inp
 def budget_report(settings) -> str             # 单行:窗口/各预留/滑窗/层1/层2
 def insufficiency_message(settings) -> str     # D17 逐字文案
 ```
-- 公式(spec D7,逐字):`history = window − max_output − max_input − steps×tool_result − system_reserve − rerank_top_k×evidence_item − summary_reserve − safety_margin`;`layer1 = int(history × layer1_ratio)`(int 截断,不 round);`layer2 = history − layer1`。
+- 公式(spec D7,勘误后):`history = window − max_output − max_input − steps×tool_result − system_reserve − rerank_top_k×evidence_item − summary_reserve − safety_margin`;`layer1 = int(history × layer1_ratio)`(int 截断,不 round);`layer2 = int(history × (1 − layer1_ratio))`(双侧截断;实现者裁定:验收钉死 3954+1695=5649≠5650,「余数」表述是 spec 笔误,数字神圣)。
 
 - [ ] **Step 1: 失败测试**——核心一枚:
 ```python

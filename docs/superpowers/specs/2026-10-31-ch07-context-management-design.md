@@ -66,13 +66,14 @@ history_budget = model_context_window
   − agent_max_steps × tool_result_max_tokens(本轮 ReAct 瞬时峰值)
   − system_reserve_tokens − rerank_top_k × evidence_item_reserve_tokens
   − summary_reserve_tokens − safety_margin_tokens
-layer1_budget = int(history_budget × layer1_ratio)     # 0.7
-layer2_budget = history_budget − layer1_budget          # 余数
+layer1_budget = int(history_budget × layer1_ratio)          # 0.7;int 截断
+layer2_budget = int(history_budget × (1 − layer1_ratio))    # 双侧截断(勘误:曾写「取余数」;
+                                                            # 验收钉死 3954+1695=5649≠5650,差 1 token 保守,无害)
 ```
 
 默认常量 system=900 / evidence_item=230 / summary=900 / margin=1800。演示配置复算钉死为单测:
 18000−2000−2000−3×1200−900−5×230−900−1800 = **5650**;`int(5650×0.7)` 因浮点截断 = **3954**,层 2 = 5650−3954 = **1695**。与验收 2 给的三个数逐字一致。
-默认 `model_context_window=65536`(默认 steps=5 → history 50586 / 层 1 35410,常规 20 轮含工具往返 ≈23–30k 装得下,验收 3 靠它;验收 2 用 env 显式压到 18000)。前提:部署模型真实窗口 ≥ 65536 级——若上游实际窗口更小,此默认需随真实窗口下调,且验收 3「20 轮零降级」的成立前提随之重议(待用户确认窗口)。
+默认 `model_context_window=65536`(默认 steps=5 → history 50786 / 层 1 35550,常规 20 轮含工具往返 ≈23–30k 装得下,验收 3 靠它;验收 2 用 env 显式压到 18000;勘误:曾写 50586/35410,算术 slip)。前提:部署模型真实窗口 ≥ 65536 级——若上游实际窗口更小,此默认需随真实窗口下调,且验收 3「20 轮零降级」的成立前提随之重议(待用户确认窗口)。
 
 **D8 LangChain trim_messages 的角色 = 层 1 滑窗兜底**。
 锚点按整轮粒度切层,正常永远装得下;trim_messages(model_history 段, strategy="last", start_on="human", token_counter=共享估算器) 作为装配最后一道保险:start_on="human" 保证保留窗从 Human 起步,层 2/层 1 按 D2 合并后工具组内部有序,从 Human 边界裁切永不裁出孤儿 ToolMessage;不用 end_on(会把最新 assistant 终稿裁掉)。System 外置不参与 trim。裁完才打 model_ctx(打实际发出的)。Context7 已核 1.x API:`langchain_core.messages.utils.trim_messages`。
