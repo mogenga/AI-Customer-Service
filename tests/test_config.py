@@ -12,7 +12,6 @@ def _base_kwargs(**over):
         "llm_api_key": "sk-test",
         "llm_model": "deepseek-chat",
         "llm_temperature": 0.7,  # 钉死:_env_file=None 不挡 os.environ,环境变量会盖掉字段默认值
-        "history_token_budget": 3000,  # 同上
     }
     kw.update(over)
     return kw
@@ -20,7 +19,6 @@ def _base_kwargs(**over):
 
 def test_defaults():
     s = Settings(**_base_kwargs())
-    assert s.history_token_budget == 3000
     assert s.llm_temperature == 0.7
 
 
@@ -31,8 +29,7 @@ def test_required_fields_missing_raises(monkeypatch):
 
 
 def test_overrides():
-    s = Settings(**_base_kwargs(history_token_budget=100, llm_temperature=0.2))
-    assert s.history_token_budget == 100
+    s = Settings(**_base_kwargs(llm_temperature=0.2))
     assert s.llm_temperature == 0.2
 
 
@@ -111,3 +108,25 @@ def test_ch06_settings_overrides():
     assert s.intent_escalation_threshold == 0.75
     assert s.after_sales_max_queries == 3
     assert s.preprocess_timeout_seconds == 5.0
+
+
+def test_ch07_budget_defaults():
+    """ch07 上下文预算十二键:全部带默认值,后续任务(预算公式/分层/摘要/日志)按名消费。
+
+    默认窗口 65536(D7:验收 3 靠它,验收 2 用 env 显式压到 18000);各项预留之和
+    从窗口倒推 history_budget。超时 60.0 与 llm.py 客户端层 60s 双保险;log_file
+    空 = 仅 stdout(单测不写文件)。
+    """
+    s = Settings(**_base_kwargs())
+    assert s.model_context_window == 65536
+    assert s.max_output_tokens == 2000
+    assert s.max_user_input_tokens == 2000
+    assert s.tool_result_max_tokens == 1200
+    assert s.rerank_top_k == 5
+    assert s.layer1_ratio == 0.7
+    assert s.system_reserve_tokens == 900
+    assert s.evidence_item_reserve_tokens == 230
+    assert s.summary_reserve_tokens == 900
+    assert s.safety_margin_tokens == 1800
+    assert s.summary_timeout_seconds == 60.0
+    assert s.log_file == ""

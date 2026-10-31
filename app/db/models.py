@@ -1,8 +1,8 @@
 # app/db/models.py
-"""八个 ORM,严格对齐 sql/ch02.sql、sql/ch03.sql、sql/ch04.sql 的 DDL;改表先改 DDL 再改这里。"""
+"""九个 ORM,严格对齐 sql/ch02.sql、sql/ch03.sql、sql/ch04.sql、sql/ch07-ddl.sql、sql/ch07-layers.sql 的 DDL;改表先改 DDL 再改这里。"""
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, func
+from sqlalchemy import DateTime, ForeignKey, Index, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.mysql import BIGINT, ENUM, INTEGER, JSON, TINYINT
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -17,8 +17,32 @@ class ConversationORM(Base):
     id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
     user_id: Mapped[str] = mapped_column(String(64), index=True)
     status: Mapped[str] = mapped_column(ENUM("进行中", "已转人工", "已结束"), default="进行中")
+    # ── ch07:分层上下文(ch07-ddl.sql 两列 + ch07-layers.sql 一列)──
+    # 锚点只表达边界不搬数据:id ≤ summary_upto 已进梗概,其后到 layer1_from 为层 2 半压,再后为层 1 原文
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)  # 最近几段梗概拼成的投影,每次追加段落重建
+    summary_upto_msg_id: Mapped[int | None] = mapped_column(BIGINT(unsigned=True), nullable=True)  # 摘要已覆盖到哪条
+    layer1_from_msg_id: Mapped[int | None] = mapped_column(BIGINT(unsigned=True), nullable=True)  # 层1(原文)起点
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class ConversationSummaryORM(Base):
+    """分段摘要,一段一行只追加;压完的段落不再回炉重压(D5)。"""
+
+    __tablename__ = "conversation_summaries"
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    conversation_id: Mapped[int] = mapped_column(BIGINT(unsigned=True))  # DDL 未声明外键,ORM 同样不加
+    seq: Mapped[int] = mapped_column(INTEGER)  # 第几段,从 1 开始
+    from_msg_id: Mapped[int] = mapped_column(BIGINT(unsigned=True))  # 这段覆盖的消息区间,闭区间
+    upto_msg_id: Mapped[int] = mapped_column(BIGINT(unsigned=True))
+    content: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "seq", name="uk_conv_seq"),
+        Index("idx_conv_upto", "conversation_id", "upto_msg_id"),
+    )
 
 
 class MessageORM(Base):

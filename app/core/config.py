@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     llm_base_url: str
     llm_api_key: str
     llm_model: str
-    history_token_budget: int = 3000
+    history_token_budget: int = 3000  # ch07 退役中,Task 10 随 trimmer 一起删
     llm_temperature: float = 0.7
 
     # ── ch02:数据库与工具 ──
@@ -57,6 +57,20 @@ class Settings(BaseSettings):
     intent_escalation_threshold: float = 0.6  # 小模型置信度达到该值才采用,否则升级大模型
     after_sales_max_queries: int = 4        # Query 扩写上限(条/轮)
     preprocess_timeout_seconds: float = 15.0  # 指代消解/意图识别的单次 LLM 超时预算
+
+    # ── ch07:会话上下文管理(预算从窗口倒推,spec D7)──
+    model_context_window: int = 65536        # 部署模型上下文窗口:预算公式起点;真实窗口更小须随之下调
+    max_output_tokens: int = 2000            # 输出预留:给本轮回复留的 token
+    max_user_input_tokens: int = 2000        # 当前句预留;超过入口 400 拒绝(D12),层 1 原话一字不压的前提
+    tool_result_max_tokens: int = 1200       # 工具结果入 state 前截断阈值(D11),×agent_max_steps 封 ReAct 峰值
+    rerank_top_k: int = 5                    # 证据截到 top K(D13);faq_top_k 仍管召回条数,两键分工
+    layer1_ratio: float = 0.7                # 层 1 占 history_budget 的比例,余数归层 2
+    system_reserve_tokens: int = 900         # system prompt 预留;启动自检打印实测值校准口径(D9)
+    evidence_item_reserve_tokens: int = 230  # 单条证据预留,×rerank_top_k 计入
+    summary_reserve_tokens: int = 900        # 梗概投影预留
+    safety_margin_tokens: int = 1800         # 安全余量:cl100k 对中文估算偏差的兜底
+    summary_timeout_seconds: float = 60.0    # 摘要单次外呼超时(asyncio.wait_for),与 llm.py 客户端层 60s 双保险
+    log_file: str = ""                       # 日志落盘路径;空 = 仅 stdout(单测不写文件)
 
     @property
     def db_url(self) -> URL:
