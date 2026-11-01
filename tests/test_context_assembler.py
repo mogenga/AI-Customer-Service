@@ -308,6 +308,24 @@ def test_demote_moves_anchor_in_whole_turns():
     assert all(a is b for a, b in zip(res_b.model_history[-2:], history[6:]))
 
 
+def test_demote_skipped_without_summary_anchor():
+    """回归(评审 Critical):summary_upto=None 时无层 2 可退入,降级整体跳过——层 1
+    超预算也全量原样保留,不挪锚点、不死循环(None 锚点切层语义不变)。"""
+    history = [_h("问一"), _a("答一"), _h("问二"), _a("答二"), _h("问三"), _a("答三")]
+    rows = [_row(i + 1, "user" if i % 2 == 0 else "assistant", history[i].content)
+            for i in range(6)]
+    # legacy 形态(双锚点 NULL)与「只写过 layer1_from」形态都不得进降级循环
+    for snap in (ContextSnapshot(summary_upto=None, layer1_from=None, summary="", rows=rows),
+                 ContextSnapshot(summary_upto=None, layer1_from=2, summary="", rows=rows)):
+        res = assemble(history, snap, HistoryBudget(history=10_000, layer1=1, layer2=10_000),
+                       count=_len_count)  # 预算 1 必超,修复前此处死循环
+        assert res.layer1_from_new is None
+        assert res.ctx_meta["demoted"] is False
+        assert res.ctx_meta["layer1_tokens"] == 12  # 全量层 1 原文照旧计账(6 条 × 2 字)
+        assert all(a is b for a, b in zip(res.model_history, history))  # 全带原样直通
+        assert res.batch_text is None and res.ctx_meta["layer2_tokens"] == 0
+
+
 def test_no_demotion_within_budget():
     """装得下不降级(spec 验收 3:压缩是成本不是美德):layer1_from_new 恒 None。"""
     history = [_h("q1"), _a("r1"), _h("q2"), _a("r2")]

@@ -211,6 +211,13 @@ def _demote_turns(
     层 2——新锚点 = 该轮最后一条 msg_id(锚点只前移,绝不回移),至装下或只剩一轮止;
     单轮自身超预算不硬退(预留兜着,不崩)。in-flight 不在层 1 带里,永不退入。
     返回 (layer1_from_new(未降级为 None), 层 2 带, 层 1 带, 层 1 tokens)。"""
+    if summary_upto is None:
+        # 无摘要锚点(新会话/InMemory 退化/legacy 双 NULL)→ 无层 2 可退入,降级整体跳过
+        # (spec §4 退化形态:无层 2 → 不降级;锚点成对写,summary_upto=None ⇒ 没压过摘要)。
+        # 不加此守卫则 slice_layers 对 None 锚点短路返回全量层 1,锚点前移被无视,
+        # 层 1 超预算时循环不终止(评审 Critical 回归:test_demote_skipped_without_summary_anchor)。
+        layer2, layer1, _, layer1_tokens = slice_layers(band, summary_upto, layer1_from, count)
+        return None, layer2, layer1, layer1_tokens
     layer1_from_new: int | None = None
     _, layer1, _, layer1_tokens = slice_layers(band, summary_upto, layer1_from, count)
     while layer1_tokens > budget.layer1:
