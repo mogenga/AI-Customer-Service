@@ -25,6 +25,25 @@ from app.tools.knowledge import _HINT_GATE
 logger = logging.getLogger(__name__)
 
 
+def cap_evidence(results: list[dict], top_k: int) -> list[dict]:
+    """证据按排名键 n 截 top K,并保留输入数组的相对顺序(D13;知识路与售后路共用)。
+
+    为什么不能直接 `results[:top_k]`:工具出参是 _format_results 的 interleave 首尾序
+    (`[1, *range(3,k+1), 2]`,lost-in-the-middle 缓解),第 2 名在数组末尾、位置 i ≠ 排名
+    n——按位置切会把第 2 名丢掉而放进第 6 名。按 n 选:保留所有排名 ≤ K 的条目,数组
+    顺序原样(仍是首尾交错,前端角标 [n] 语义不变)。
+
+    - 缺 n(非真工具出参的通用 fake)按位置兜底:视为排名 0(不因缺键丢证据),再由
+      末尾 [:top_k] 按位置截总量——纯位置语义与旧行为一致;
+    - 非 dict 条目丢弃(防御坏出参);top_k ≤ 0 返回空(预算禁用证据,不误放行)。
+    """
+    if top_k <= 0:
+        return []
+    kept = [e for e in results
+            if isinstance(e, dict) and (e.get("n") if isinstance(e.get("n"), int) else 0) <= top_k]
+    return kept[:top_k]
+
+
 def make_retrieve_knowledge(settings: Settings):
     """检索节点工厂(闭包注入 Settings);图内节点名 retrieve_knowledge 保持不变。"""
 
@@ -33,9 +52,10 @@ def make_retrieve_knowledge(settings: Settings):
         """检索节点:resolved_question 交 query_faq(ch04 工具本体),出参 JSON 取 results。
 
         有证据 → writer 发一次 sources 事件(items 即证据全集,前端角标 [n] 引用与
-        Agent 侧同源)+ 返回 {"evidence": results};结果先按 rerank_top_k 截(D13:
-        faq_top_k 管召回、rerank_top_k 管进上下文与前端 sources,截在发事件之前,
-        两路同源);query_faq 缺席/调用抛错/超时/出参
+        Agent 侧同源)+ 返回 {"evidence": results};结果先按排名键 n 截 rerank_top_k
+        (D13:faq_top_k 管召回、rerank_top_k 管进上下文与前端 sources;出参是交错序,
+        按位置切会丢第 2 名,故走 cap_evidence;截在发事件之前,两路同源);
+        query_faq 缺席/调用抛错/超时/出参
         JSON 坏一律降级 {"evidence": []}——绝不向图抛异常(预处理节点同款纪律),空证据
         由闸拦去兜底话术,宁拒答不炸图。
 
@@ -57,9 +77,9 @@ def make_retrieve_knowledge(settings: Settings):
                 payload = json.loads(raw)
                 results = payload.get("results") or []
                 # ch07 D13:faq_top_k 管召回(工具内),rerank_top_k 管进上下文与前端
-                # sources——就在这里截,证据与 sources 与 Agent 看到的同源同步缩;
-                # 截头部保原序(n 角标语义不变),前端不再出现模型没看过的引用条。
-                results = results[:settings.rerank_top_k]
+                # sources——按排名键 n 截(出参是交错序,按位置切会丢第 2 名,见
+                # cap_evidence),证据与 sources 与 Agent 看到的同源同步缩。
+                results = cap_evidence(results, settings.rerank_top_k)
                 hint = payload.get("hint")
             except Exception:  # noqa: BLE001 —— 工具挂/超时/RerankInvalidError/出参坏都降级,不炸图
                 logger.warning("[node:retrieve_knowledge] query_faq 调用/出参异常或超时"

@@ -383,6 +383,37 @@ async def test_retrieve_node_order_scope_without_multi_tool_falls_back():
     assert out["evidence"] == EVIDENCE
 
 
+async def test_retrieve_node_evidence_capped_to_rerank_top_k():
+    """D13 售后路同口径:工具出真实形态的 interleave 首尾序(第 2 名在末尾),证据与
+    sources 都按排名键 n 截到 rerank_top_k(默认 5)——保留排名 1..5、保持交错相对序
+    [1,3,4,5,2];按位置切会丢第 2 名、留下第 6 名。"""
+    ranked = [1, 3, 4, 5, 6, 7, 8, 9, 10, 2]      # app/knowledge/retriever.py 的真实出参序
+    ten = [{"n": n, "question": f"q{n}", "answer": f"a{n}", "score": 1 - n / 100}
+           for n in ranked]
+    asr = make_recording_asr(json.dumps({"results": ten}, ensure_ascii=False), [])
+    writer: list[dict] = []
+    node = make_after_sales_retrieve_node(_settings(), None)
+    out = await node(_retrieve_state(), _retrieve_config(Toolkit([], None, None, asr)),
+                     writer.append)
+
+    assert [e["n"] for e in out["evidence"]] == [1, 3, 4, 5, 2]
+    assert writer == [{"type": "sources", "conversation_id": "88", "items": out["evidence"]}]
+
+    # policy 单查询路(query_faq)同款截:K=2 且工具只回交错序 [1,3,4](排名 2 未召回)
+    # → 只留排名 1,不按位置补第 6 名形态的尾部条目
+    @tool
+    async def fake_query_faq(keyword: str, category: str = "") -> str:
+        """固定出参的假检索工具(单测用)。"""
+        return json.dumps({"results": ten[:3]}, ensure_ascii=False)   # n = 1,3,4
+
+    writer2: list[dict] = []
+    node2 = make_after_sales_retrieve_node(_settings(rerank_top_k=2), None)
+    out2 = await node2(_retrieve_state(scope="policy", resolved="退货政策是什么"),
+                       _retrieve_config(Toolkit([], fake_query_faq, None)), writer2.append)
+    assert [e["n"] for e in out2["evidence"]] == [1]
+    assert writer2[0]["items"] == out2["evidence"]
+
+
 async def test_retrieve_node_gate_hint_pools_like_retrieval_node():
     """落池口径与 retrieve_knowledge 逐字一致:空证据 + hint==_HINT_GATE → pooled=True,
     不发空 sources 帧。"""
