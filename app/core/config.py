@@ -13,7 +13,6 @@ class Settings(BaseSettings):
     llm_base_url: str
     llm_api_key: str
     llm_model: str
-    history_token_budget: int = 3000  # ch07 退役中,Task 10 随 trimmer 一起删
     llm_temperature: float = 0.7
 
     # ── ch02:数据库与工具 ──

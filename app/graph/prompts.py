@@ -10,6 +10,11 @@ ch04 契约延续:知识路保留「【无法回答】拒答约定」与「[n] �
 「一般规则」字样不回潮;各 Agent 都约定缺信息先追问用户、建议转人工/建工单
 时调 suggest_actions 工具(工具本体在 app/graph/nodes/agent.py),绝不自行建单——
 图里不再给 Agent 挂 create_ticket。改语气/政策/工具规则只动这里。
+
+ch07 起(spec D6):本文件只存纯人设常量——检索证据块/订单数据块/早期梗概投影的
+挂载点从 system 挪到 agent 背景块(Human role,agent 内部 _context_block 拼装),
+三个 AGENT_*_SYSTEM_PROMPT 每轮字面稳定,上游前缀缓存不废;prompt 文本里的
+「本轮注入的订单数据与政策证据」等措辞仍指背景块,语义不变。
 """
 
 # ── ch06:指代消解(spec §5.1)──
