@@ -1,6 +1,14 @@
 # app/graph/nodes/preprocess.py
-"""图的预处理三件:START 后第一站 resolve_ctx、第二站 classify_intent,
-以及条件边路由函数 route_by_intent(不是节点,组装任务拿它连 conditional edge)。
+"""图的预处理三件:START 后第一站 assemble_ctx(组装任务)、第二站 resolve_ctx、
+第三站 classify_intent,以及条件边路由函数 route_by_intent(不是节点,组装任务拿它
+连 conditional edge)。
+
+历史契约(ch07 起):prompt 的历史改吃组装产物——滑窗只切 assemble_ctx 产的
+model_history(messages 键退役,预处理不再读);ctx_summary 非空时「早期对话梗概」
+段置顶进 prompt(不占滑窗额度,窗口只切 model_history)。
+history_ctx 留痕(D10):两种 resolve 形态(透传/LLM)每轮各打一行
+[ctx:history_ctx](摘要行 + 滑窗逐条 = prompt 历史段原文,log == prompt)——
+resolve 每轮必跑,这是闲聊/投诉/兜底轮的可观测根;classify_intent 不重复打。
 
 resolve_ctx——指代消解:缺省形态原样透传(无 LLM/单测);make_resolve_ctx 闭包注入
 LLM 后,结合最近 6 条历史把「它能退吗」补全成独立问法。消解是增益不是闸门:
@@ -18,6 +26,7 @@ import logging
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 
 from app.graph.prompts import INTENT_SYSTEM_PROMPT, RESOLVE_SYSTEM_PROMPT
 from app.graph.state import INTENT_ROUTES, ROUTE_NODES, ChatGraphState
@@ -34,9 +43,12 @@ _INTENT_HISTORY_WINDOW = 4
 _ROLE_NAMES: dict[type, str] = {HumanMessage: "用户", AIMessage: "客服"}
 
 
-async def resolve_ctx(state: ChatGraphState) -> dict:
+async def resolve_ctx(state: ChatGraphState, config: RunnableConfig) -> dict:
     """指代消解(缺省透传):resolved_question 原样取 user_message,
-    并把本轮 HumanMessage 追加进 turn_messages(落历史用)。"""
+    并把本轮 HumanMessage 追加进 turn_messages(落历史用)。
+    config 由 LangGraph 注入,这里只取 thread_id 打 history_ctx 观测行(D10:
+    透传形态也每轮必打,闲聊/兜底轮才有观测根)。"""
+    _log_history_ctx(state, config)
     user_message = state["user_message"]
     return {
         "resolved_question": user_message,
@@ -47,19 +59,21 @@ async def resolve_ctx(state: ChatGraphState) -> dict:
 def make_resolve_ctx(llm: BaseChatModel, *, timeout: float):
     """指代消解节点(闭包注入 LLM):结合最近 6 条历史改写本轮问法。
 
+    历史来自组装产物 model_history(滑窗)+ ctx_summary(梗概置顶,不占窗),
+    并每轮打一行 [ctx:history_ctx](D10,log == prompt 历史段原文)。
     消解只是增益不是闸门——LLM 失败/超时/坏 JSON/空字段一律回退用户原话,
     绝不向图抛异常。timeout 是单次 LLM 外呼预算(装配层给 preprocess_timeout_seconds),
     到点即降级,上游抖动不挂死整轮。
     """
 
-    async def resolve_ctx_llm(state: ChatGraphState) -> dict:
+    async def resolve_ctx_llm(state: ChatGraphState, config: RunnableConfig) -> dict:
         user_message = state["user_message"]
+        prompt = _build_prompt_input(state, RESOLVE_SYSTEM_PROMPT, _RESOLVE_HISTORY_WINDOW)
+        _log_history_ctx(state, config)   # D10:紧随 prompt 组装,行文与历史段逐字一致
         resolved = user_message
         raw = ""
         try:
-            response = await asyncio.wait_for(
-                llm.ainvoke(_build_prompt_input(state, RESOLVE_SYSTEM_PROMPT, _RESOLVE_HISTORY_WINDOW)),
-                timeout)
+            response = await asyncio.wait_for(llm.ainvoke(prompt), timeout)
             raw = _response_text(response)
             parsed = _first_json_block(raw)
             candidate = parsed.get("resolved_question") if isinstance(parsed, dict) else None
@@ -114,26 +128,52 @@ def route_by_intent(state: ChatGraphState) -> str:
     return ROUTE_NODES[state.get("route") or "knowledge"]
 
 
-def _build_prompt_input(state: ChatGraphState, system_prompt: str,
-                        window: int) -> list[BaseMessage]:
-    """resolve/intent 共用的 prompt 组装:系统提示 + 最近 window 条历史(角色: 内容
-    文本行)+ 本轮原话;历史为空就不加历史段。
+def _history_window_lines(state: ChatGraphState, window: int) -> list[str]:
+    """历史滑窗渲染,prompt 历史段与 history_ctx 日志共用同一份行(保证 log == prompt)。
 
-    生产服务层给 messages 的种子里已含本轮 HumanMessage(尾部),若照抄会让本轮问题
-    在 prompt 里出现两遍——尾条恰是本轮原话时先剔除再取窗口。给真模型的是标准消息
-    列表,给 fake 的是同一种输入。
+    历史源 = 组装产物 model_history(assemble_ctx 产;messages 键退役,不再读)。
+    本轮 HumanMessage 在 model_history 尾部,而它单独以「用户本轮消息」行进 prompt,
+    尾条恰是本轮原话时先剔除再取最近 window 条;按角色渲染「角色: 内容」文本行。
     """
-    history = list(state.get("messages") or [])
+    history = list(state.get("model_history") or [])
     user_message = state.get("user_message") or ""
     if history and isinstance(history[-1], HumanMessage) and history[-1].content == user_message:
         history = history[:-1]
     history = history[-window:]
+    return [f"{_ROLE_NAMES.get(type(m), '客服')}: {m.content}" for m in history]
+
+
+def _build_prompt_input(state: ChatGraphState, system_prompt: str,
+                        window: int) -> list[BaseMessage]:
+    """resolve/intent 共用的 prompt 组装:系统提示 + [早期对话梗概段] + 最近 window 条
+    历史(角色: 内容文本行)+ 本轮原话;历史为空就不加历史段。
+
+    历史改吃组装产物:滑窗只切 model_history(梗概不占窗);ctx_summary 非空时
+    「早期对话梗概」段置顶(在最近对话之前)。给真模型的是标准消息列表,
+    给 fake 的是同一种输入。
+    """
+    lines = _history_window_lines(state, window)
     parts: list[str] = []
-    if history:
-        lines = [f"{_ROLE_NAMES.get(type(m), '客服')}: {m.content}" for m in history]
+    summary = state.get("ctx_summary") or ""
+    if summary:
+        parts.append("早期对话梗概:\n" + summary)
+    if lines:
         parts.append("最近对话:\n" + "\n".join(lines))
-    parts.append(f"用户本轮消息:{user_message}")
+    parts.append(f"用户本轮消息:{state.get('user_message') or ''}")
     return [SystemMessage(content=system_prompt), HumanMessage(content="\n\n".join(parts))]
+
+
+def _log_history_ctx(state: ChatGraphState, config: RunnableConfig | None) -> None:
+    """D10 history_ctx 每轮必打(两种 resolve 形态都打):首行摘要位 + 滑窗逐条
+    (#k 角色: 内容),行文本 = _build_prompt_input 渲染进 prompt 的历史段原文
+    (log == prompt)。resolve 每轮必跑——这是闲聊/投诉/兜底轮的可观测根,
+    classify_intent 不重复打。config 由 LangGraph 注入,仅取 thread_id。"""
+    summary = state.get("ctx_summary") or ""
+    thread_id = ((config or {}).get("configurable") or {}).get("thread_id")
+    lines = _history_window_lines(state, _RESOLVE_HISTORY_WINDOW)
+    body = "\n".join([f"[ctx:history_ctx] thread={thread_id} summary={summary or '-'}",
+                      *[f"#{k} {line}" for k, line in enumerate(lines)]])
+    logger.info("%s", body)
 
 
 async def _classify_once(llm: BaseChatModel, prompt: list[BaseMessage], timeout: float,
