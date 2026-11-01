@@ -95,10 +95,11 @@ async def test_rehydrate_seeds_history_into_llm():
 
 
 async def test_normal_turn_persists_via_log_turn_not_service():
-    """正常走完:store 历史 = 完整轮一次落库(human+中间申请单+工具回执+最终回答),
-    service finally 零重复追加。(ch06:售后意图走确定性子流程——「我要找人工」是政策
-    问法 → query_faq 检索出证据 → 售后 Agent;假检索供证据让闸放行,验证售后意图
-    不再被图丢弃、整轮照常经 log_turn 落库)"""
+    """正常走完:store 历史 = 本轮一次落库且只含 D1 持久化种类(user 原话 + 无
+    tool_calls 正文 AI;中间申请单与工具回执不落表),service finally 零重复追加。
+    (ch06:售后意图走确定性子流程——「我要找人工」是政策问法 → query_faq 检索出
+    证据 → 售后 Agent;假检索供证据让闸放行,验证售后意图不再被图丢弃、整轮照常经
+    log_turn 落库)"""
     evidence = [{"question": "人工服务", "answer": "7x24 小时人工在线", "score": 0.9}]
 
     def faq_tools(cid: str, message: str) -> Toolkit:
@@ -117,9 +118,9 @@ async def test_normal_turn_persists_via_log_turn_not_service():
     [ev async for ev in service.stream_reply("88", "我要找人工")]
 
     history = await store.get_history("88")
-    assert [type(m).__name__ for m in history] == [
-        "HumanMessage", "AIMessage", "ToolMessage", "AIMessage"]
+    assert [type(m).__name__ for m in history] == ["HumanMessage", "AIMessage"]
     assert history[0].content == "我要找人工"
+    assert not history[-1].tool_calls
     assert history[-1].content == "已为您转接人工客服,请稍候~"
 
 
@@ -304,11 +305,11 @@ async def test_resume_completes_turn_and_persists_exactly_one_turn():
         {"type": "actions", "options": ["refund"], "reason": "agent", "order_id": "1001"},
         {"type": "delta", "content": "订单 1001 签收未满 7 天,支持无理由退货 [1]"},
     ]
-    # log_turn 恰落本轮一轮(Human + 申请单 + 工具回执 + 收敛),无重复追加
+    # log_turn 恰落本轮一轮、无重复追加;D1:申请单 + 工具回执不落表,只剩原话 + 收敛
     history = await store.get_history("88")
-    assert [type(m).__name__ for m in history] == [
-        "HumanMessage", "AIMessage", "ToolMessage", "AIMessage"]
+    assert [type(m).__name__ for m in history] == ["HumanMessage", "AIMessage"]
     assert history[0].content == "这个能退吗"
+    assert not history[-1].tool_calls
     assert "无理由退货" in history[-1].content
     snapshot = await service.graph.aget_state({"configurable": {"thread_id": "88"}})
     assert not snapshot.interrupts                 # resume 后中断清空
