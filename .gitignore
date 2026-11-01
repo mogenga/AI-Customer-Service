@@ -8,3 +8,5 @@ __pycache__/
 example/
 # ch04 评估产物:运行期生成(直接命令 / 作业 eval-rag),数字随轮次漂移不入库
 /data/rag_eval.json
+# ch07 运行期文件日志(LOG_FILE 缺省 log/app.log,setup_logging 自动建目录)
+/log/

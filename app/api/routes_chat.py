@@ -16,6 +16,10 @@ true})存在 → 走 chat_service.stream_resume(校验该 thread 有待定中断
 展示,不入图状态;conversation_id 必填,缺失 → 400(没有 thread 就没有挂起轮,
 入口即拦,不碰存储层)。
 
+ch07 D12 超长输入:入口第一件事 count_tokens(message) 判超长 → 400
+「消息过长(约 N token,上限 M),请拆开说」,先于 ensure_conversation(不碰存储)
+与 resume 校验;不截断——层 1 原话一字不压的前提是原话有限度(D12)。
+
 FastAPI 0.141 实现注记:装饰器上声明 `response_class=EventSourceResponse` 会启用
 「生成器端点」SSE 模式——框架要求端点本身是 async 生成器,且响应在生成器首事件
 之前就已提交,502 无法回传。故此处不声明 response_class,直接返回 EventSourceResponse
@@ -39,6 +43,7 @@ from fastapi.sse import EventSourceResponse, format_sse_event
 from pydantic import BaseModel, Field
 
 from app.core.config import Settings
+from app.core.tokens import count_tokens
 from app.services.graph_service import GraphChatService, NoPendingInterruptError
 
 
@@ -62,6 +67,16 @@ def create_chat_router(chat_service: GraphChatService, settings: Settings) -> AP
 
     @router.post("/api/chat")
     async def chat(req: ChatRequest) -> EventSourceResponse:
+        # ch07 D12:入口第一件事按唯一 token 口径判超长,先于 ensure_conversation
+        # (不碰存储),也先于任何图编排。不截断——层 1 原文一字不压的前提是原话
+        # 本来就有限度;超长让用户拆开说,而不是我们悄悄吃掉后半句。
+        toks = count_tokens(req.message)
+        if toks > settings.max_user_input_tokens:
+            raise HTTPException(
+                status_code=400,
+                detail=(f"消息过长(约 {toks} token,上限 {settings.max_user_input_tokens}),请拆开说"),
+            )
+
         if req.resume is not None and not req.conversation_id:
             # resume 必填会话 id(spec §6.2):没有 thread 就没有「待定中断」可言,
             # 入口即拦,不碰存储层

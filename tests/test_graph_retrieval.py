@@ -72,6 +72,30 @@ async def test_retrieve_emits_sources_and_evidence():
                        "items": [{"n": 1, "answer": "7 天无理由"}]}]
 
 
+async def test_evidence_capped_to_rerank_top_k():
+    """D13:faq_top_k 管召回(工具回 10 条),rerank_top_k(默认 5)管进上下文与前端
+    sources——证据与 sources 同源同步截,角标 n 语义不变(截的是尾部低分条)。"""
+    node = make_retrieve_knowledge(_settings())   # rerank_top_k 默认 5
+    ten = [{"n": i, "answer": f"答案{i}", "score": 1 - i / 100} for i in range(1, 11)]
+    fake = make_fake_query_faq(json.dumps({"results": ten}, ensure_ascii=False))
+    writer = []
+    out = await node({"resolved_question": "退货政策"}, _config(toolkit=Toolkit([], fake, None)), writer.append)
+    assert len(out["evidence"]) == 5
+    assert [e["n"] for e in out["evidence"]] == [1, 2, 3, 4, 5]   # 保留头部,原序不重排
+    assert len(writer) == 1 and writer[0]["type"] == "sources"
+    assert writer[0]["items"] == out["evidence"]                  # sources 与证据同源
+
+    # 召回不足 K 条时不补不裁;K 可配(压到 2 只留两条)
+    node2 = make_retrieve_knowledge(_settings(rerank_top_k=2))
+    writer2: list = []
+    out2 = await node2({"resolved_question": "退货政策"},
+                       _config(toolkit=Toolkit([], make_fake_query_faq(
+                           json.dumps({"results": ten[:3]}, ensure_ascii=False)), None)),
+                       writer2.append)
+    assert [e["n"] for e in out2["evidence"]] == [1, 2]
+    assert [e["n"] for e in writer2[0]["items"]] == [1, 2]
+
+
 async def test_retrieve_bad_payload_yields_empty_evidence():
     node = make_retrieve_knowledge(_settings())
     # 无 results 键、hint 非闸文案(真工具没有这条出参形态)→ 降级且不认落池

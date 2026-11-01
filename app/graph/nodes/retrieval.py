@@ -33,7 +33,9 @@ def make_retrieve_knowledge(settings: Settings):
         """检索节点:resolved_question 交 query_faq(ch04 工具本体),出参 JSON 取 results。
 
         有证据 → writer 发一次 sources 事件(items 即证据全集,前端角标 [n] 引用与
-        Agent 侧同源)+ 返回 {"evidence": results};query_faq 缺席/调用抛错/超时/出参
+        Agent 侧同源)+ 返回 {"evidence": results};结果先按 rerank_top_k 截(D13:
+        faq_top_k 管召回、rerank_top_k 管进上下文与前端 sources,截在发事件之前,
+        两路同源);query_faq 缺席/调用抛错/超时/出参
         JSON 坏一律降级 {"evidence": []}——绝不向图抛异常(预处理节点同款纪律),空证据
         由闸拦去兜底话术,宁拒答不炸图。
 
@@ -54,6 +56,10 @@ def make_retrieve_knowledge(settings: Settings):
                     settings.faq_tool_timeout_seconds)
                 payload = json.loads(raw)
                 results = payload.get("results") or []
+                # ch07 D13:faq_top_k 管召回(工具内),rerank_top_k 管进上下文与前端
+                # sources——就在这里截,证据与 sources 与 Agent 看到的同源同步缩;
+                # 截头部保原序(n 角标语义不变),前端不再出现模型没看过的引用条。
+                results = results[:settings.rerank_top_k]
                 hint = payload.get("hint")
             except Exception:  # noqa: BLE001 —— 工具挂/超时/RerankInvalidError/出参坏都降级,不炸图
                 logger.warning("[node:retrieve_knowledge] query_faq 调用/出参异常或超时"

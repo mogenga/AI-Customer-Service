@@ -37,7 +37,23 @@ job_runner 的组合语义(设计决定):显式注入 → 无论引擎形态都�
 InMemory 形态打 API);缺省时仅生产形态(自建引擎)构造
 JobRunner(build_default_registry(session_factory, settings))(四个 kb 作业,T12;
 懒构造依赖,装配期零外呼),InMemory 单测形态不挂。runner 同时挂 app.state.jobs。
+
+ch07 上下文管理装配:
+- 首行 setup_logging(settings.log_file):LOG_FILE 非空即给 root 挂轮转文件
+  handler(log/app.log,10MB×5);单测 log_file="" 时 no-op,不落盘(D10)
+- 生产形态(自建引擎)构造 ctx_store = MysqlContextStore(session_factory) 与
+  summarizer = Summarizer(get_chat_model(settings, temperature=0), ctx_store,
+  settings)——摘要模型 temperature=0 独立实例(与 resolve/intent/expand 同款);
+  Summarizer 必须 ONE instance 逐轮共享:单飞守卫是实例内状态,多实例会让同会话
+  并发摘要叠写。InMemory 单测形态两者 None → build_graph 缺省(全量层 1、不触发
+  摘要,行为退化但正确,spec §4-6)。两者同时挂 app.state.ctx_store/.summarizer
+  供诊断/探针
+- 启动自检(D7/D17):装配期打 `[ctx:budget] {budget_report}` INFO 作口径校准;
+  is_insufficient 时再打 insufficiency_message ERROR——历史连一轮用户原话都装不下
+- 注入语义不变:注入 store 仍全程不碰 DB;注入 chat_model 的单测形态不真外呼,
+  且 Summarizer 只在引擎分支构造,测试形态永不建它
 """
+import logging
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -59,15 +75,21 @@ from app.api.routes_tickets import create_tickets_router
 from app.core.config import Settings, get_settings
 from app.core.jobs import JobRunner, build_default_registry
 from app.core.llm import get_chat_model
+from app.core.logsetup import setup_logging
 from app.db.engine import create_db_engine, create_session_factory
 from app.graph.builder import build_graph
 from app.graph.state import Toolkit
+from app.services.context_budget import budget_report, insufficiency_message, is_insufficient
+from app.services.context_store_mysql import MysqlContextStore
 from app.services.extraction_service import ExtractionService
 from app.services.graph_service import GraphChatService
 from app.services.low_confidence_sink import make_low_conf_sink
 from app.services.session_store import SessionStore
 from app.services.session_store_mysql import MysqlSessionStore
+from app.services.summarizer import Summarizer
 from app.tools import make_toolkit_builder
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(
@@ -88,6 +110,8 @@ def create_app(
     expand_model: BaseChatModel | None = None,
 ):
     settings = settings or get_settings()
+    # ch07 D10 首行:文件日志就位(空串 no-op,单测不落盘);须在一切 logger 调用前
+    setup_logging(settings.log_file)
     llm = chat_model or get_chat_model(settings)
 
     # ch06 预处理三模型(控制器裁定,缺省链见模块 docstring):显式注入 > 单测形态
@@ -114,11 +138,21 @@ def create_app(
                                            model=settings.intent_small_model)
                             if settings.intent_small_model else None)
 
+    # ch07 上下文装配:生产形态 ctx_store + 单例 summarizer(见模块 docstring);
+    # InMemory 单测形态两者 None(图退化:全量层 1、不触发摘要,行为正确性不依赖 DB)
+    ctx_store = None
+    summarizer = None
+
     # DB 事实源:store 注入(单测)则不建引擎,lifespan 是否 ping 也随引擎而定
     engine = None if store is not None else create_db_engine(settings)
     if engine is not None:
         session_factory = session_factory or create_session_factory(engine)
         store = MysqlSessionStore(session_factory)
+        # 上下文仓储与检索闸/自评闸共用同一 session_factory;摘要模型 temperature=0
+        # 独立实例(与 resolve/intent/expand 同款);Summarizer ONE instance 逐轮共享
+        # ——单飞守卫是实例内状态,多实例会让同会话并发摘要叠写
+        ctx_store = MysqlContextStore(session_factory)
+        summarizer = Summarizer(get_chat_model(settings, temperature=0), ctx_store, settings)
 
     # ch04 拒答双闸共用的落池通道:生产形态(自建引擎)构造,经 Toolkit 同时喂检索闸
     # (query_faq 工具内)与自评闸(agent 节点);InMemory 单测形态 None(不落池,ch01 行为)
@@ -152,6 +186,8 @@ def create_app(
         expand_llm=expand_llm,
         settings=settings,
         store=store,
+        ctx_store=ctx_store,
+        summarizer=summarizer,
     )
     chat_service = GraphChatService(graph, store, settings, toolkit_builder)
 
@@ -165,6 +201,14 @@ def create_app(
 
     app = FastAPI(title="AI 客服", lifespan=lifespan)
     app.state.store = store
+    # ch07 探针/诊断:生产形态为实例,InMemory 单测形态 None(装配形态可观测)
+    app.state.ctx_store = ctx_store
+    app.state.summarizer = summarizer
+    # ch07 D7/D17 启动自检(装配收尾,单点):预算报告 INFO 作口径校准(实测 vs 预留);
+    # 不足时 ERROR——滑窗连一轮用户原话都装不下,「只压窗口不压旋钮」验收即看这行
+    logger.info("[ctx:budget] %s", budget_report(settings))
+    if is_insufficient(settings):
+        logger.error(insufficiency_message(settings))
     app.include_router(create_chat_router(chat_service, settings))
     app.include_router(create_extract_router(extraction_service, settings))
     # 知识库录入页(/kb):DB 支撑的管理页,仅在自建引擎的生产形态挂载(InMemory 单测形态无 DB 依赖)
