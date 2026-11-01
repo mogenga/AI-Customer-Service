@@ -6,9 +6,10 @@
   1. 每轮组装 toolkit(toolkit_builder(cid, message))与 config(thread_id + toolkit,
      另带 recursion_limit=50——T5 评审裁定:极端 ReAct 环逃逸时 LangGraph 抛
      GraphRecursionError,自然落入本类 finally 部分保存 + 路由层 error 事件,不专项处理);
-  2. 重灌:进程重启后(checkpointer 对该 thread 空)从 store 取历史经 trim_history
-     裁剪作 messages 种子,上下文不丢;checkpointer 已有状态(同进程续聊)则不重灌
-     (图内状态即事实源,比 store 多含本轮之前的完整消息序列);
+  2. 重灌:进程重启后(checkpointer 对该 thread 空)从 store 取完整历史作 messages
+     种子,上下文不丢(ch07 起不再裁剪——checkpoint = 事实源全量,窗口内裁剪/分层归
+     图首站 assemble_ctx);checkpointer 已有状态(同进程续聊)则不重灌(图内状态即
+     事实源,比 store 多含本轮之前的完整消息序列);
   3. 待定中断丢弃(ch06,spec §6.2):发新消息时该 thread 还挂在订单卡片中断上
      (用户放弃选单)→ 删 checkpointer 的 thread 状态后按新轮处理(checkpoint 清空 →
      重灌判定自然接管);checkpointer 不支持 adelete_thread 只 warn 不炸;
@@ -41,7 +42,6 @@ from langgraph.types import Command, Overwrite
 from app.core.config import Settings
 from app.graph.state import Toolkit
 from app.services.session_store import SessionStore
-from app.services.trimmer import trim_history
 
 logger = logging.getLogger(__name__)
 
@@ -97,13 +97,13 @@ class GraphChatService:
             snapshot = await self.graph.aget_state(config)
 
         # 重灌:checkpointer 有该 thread 的状态 → 不重灌;空(重启后首轮)→ store
-        # 历史裁剪作种子。trim_history 不含 system(store 历史只有对话消息),整列
-        # 即种子;本轮 HumanMessage 追加其后(spec §10)。
+        # 完整历史作种子(ch07 起不再 3000 截断:checkpoint = 事实源全量,窗口内
+        # 裁剪/分层归图首站 assemble_ctx)。store 历史不含 system,整列即种子;本轮
+        # HumanMessage 追加其后(spec §10)。
         if snapshot.values.get("messages"):
             seed: list = []
         else:
-            seed = list(trim_history(await self.store.get_history(conversation_id),
-                                     self.settings.history_token_budget))
+            seed = list(await self.store.get_history(conversation_id))
 
         chat_input = {
             "messages": [*seed, HumanMessage(content=message)],
@@ -127,6 +127,11 @@ class GraphChatService:
             "order_lookup_ok": None,
             "expanded_queries": [],
             "after_sales_cancelled": None,
+            # ch07 ctx 三键(state 扩到 23 键):初值给全由 assemble_ctx 首站在图内
+            # 整键覆盖(ctx_store None 的 InMemory 形态=空 snapshot 全量层 1)
+            "ctx_summary": "",
+            "model_history": [],
+            "ctx_meta": {},
             # turn_messages 是 operator.add 通道:裸 [] 清不掉跨轮残留(checkpointer 逐轮
             # 累加,第二轮起 log_turn 会把上一轮消息再落一遍库,store 历史 O(n²) 膨胀、
             # 违反零重复落库)。Overwrite 在 input 超步整键替换为 [](langgraph 1.2.11

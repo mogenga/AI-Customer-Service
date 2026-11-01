@@ -422,3 +422,16 @@ async def test_after_sales_retrieve_uses_expand_llm_queries():
 
     assert asr_calls == [["七天无理由退货条件", "退货运费谁承担"]]
     assert result["expanded_queries"] == ["七天无理由退货条件", "退货运费谁承担"]
+
+
+# ── ch07:拓扑首站 assemble_ctx(spec §3)────────────────────────────────────
+
+def test_assemble_ctx_is_start_station():
+    """ch07 拓扑:assemble_ctx 节点在场且 START→assemble_ctx→resolve_ctx
+    (读锚点/投影/摘要表、分层降级触发归它,原 ch06 拓扑不变)。"""
+    graph, _, _, _ = _make_graph('{"intent": "闲聊", "confidence": 0.9}')
+    drawable = graph.get_graph()
+    assert "assemble_ctx" in drawable.nodes
+    edges = {(e.source, e.target) for e in drawable.edges}
+    assert ("__start__", "assemble_ctx") in edges
+    assert ("assemble_ctx", "resolve_ctx") in edges
