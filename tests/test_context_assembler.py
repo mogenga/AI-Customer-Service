@@ -14,6 +14,7 @@ from app.services.context_assembler import (
     BandItem,
     align,
     assemble,
+    render_layer2,
     slice_layers,
 )
 from app.services.context_budget import HistoryBudget
@@ -230,3 +231,135 @@ def test_assemble_appends_inflight_tail():
 def test_task6_render_constants_pinned():
     """Task 6 渲染阈值常量在本模块定义,取值钉死。"""
     assert KEEP_CHARS == 60 and TOOL_KEEP_TOKENS == 100
+
+
+# ── Task 6:render_layer2(D6 类型纯度渲染)───────────────────────────
+
+def test_render_layer2_type_purity():
+    """RR2/D6 类型纯度:层 2 渲染产物只含文本形态 Human/AI 消息——长正文截 60+「……」;
+    AI(tool_calls)+2 Tool 折成一条 AI(调用行 + 每条工具结果一行);短工具结果保留原文。"""
+    long_body = "长" * 100
+    long_result = "果" * 200  # 假计数器(len)下 200 token > TOOL_KEEP_TOKENS
+    items = [
+        BandItem(_h("你好"), 1),
+        BandItem(_a(long_body), 2),
+        BandItem(_tc(), 3),
+        BandItem(_tool("已发货"), 4),
+        BandItem(_tool(long_result), 5),
+    ]
+    out = render_layer2(items, count=_len_count)
+    assert all(isinstance(m, (HumanMessage, AIMessage)) for m in out)
+    assert not any(isinstance(m, ToolMessage) for m in out)  # 不出现 ToolMessage 对象
+    assert all(not m.tool_calls for m in out if isinstance(m, AIMessage))  # 无 tool_calls
+    assert [type(m).__name__ for m in out] == ["HumanMessage", "AIMessage", "AIMessage"]
+    assert out[0].content == "你好"                                # 用户原话一字不动
+    assert out[1].content == "长" * KEEP_CHARS + "……"              # 长正文截 60+「……」
+    group = out[2].content
+    assert "[客服调用工具 query_order]" in group                    # 工具组首行
+    assert "[工具结果] 已发货" in group                             # 短结果保留原文
+    assert f"[工具结果约 {len(long_result)} token 已省略]" in group  # 超出渲染省略行
+
+
+def test_render_layer2_orphan_tool_becomes_ai_line():
+    """孤儿 ToolMessage(带内无前导 AI(tool_calls))按工具结果规则自成一条 AI 行。"""
+    out = render_layer2([BandItem(_tool("孤儿结果"), 9)], count=_len_count)
+    assert [type(m).__name__ for m in out] == ["AIMessage"]
+    assert out[0].content == "[工具结果] 孤儿结果"
+
+
+# ── Task 6:降级(D4 整轮挪锚点)与触发(D5 判定)────────────────────
+
+def test_demote_moves_anchor_in_whole_turns():
+    """D4 降级按整轮挪锚点:三轮装不下退最老一轮(layer1_from_new = 该轮最后一条
+    msg_id,退出的轮在 model_history 里变层 2 渲染形态);连半轮都装不下也只退到
+    剩一轮止,不硬退。"""
+    long_answer = "长" * 100
+    history = [
+        _h("问一"), _a("答一"),        # ids 1,2 → 初始层 2
+        _h("问二"), _a(long_answer),   # ids 3,4 → 层 1 最老轮(110 里占 102)
+        _h("问三"), _a("答三"),        # ids 5,6
+        _h("问四"), _a("答四"),        # ids 7,8
+    ]
+    rows = [_row(1, "user", "问一"), _row(2, "assistant", "答一"),
+            _row(3, "user", "问二"), _row(4, "assistant", long_answer),
+            _row(5, "user", "问三"), _row(6, "assistant", "答三"),
+            _row(7, "user", "问四"), _row(8, "assistant", "答四")]
+    snap = ContextSnapshot(summary_upto=0, layer1_from=2, summary="", rows=rows)
+
+    # 层 1 三轮 = 2+100 + 2+2 + 2+2 = 110;预算 106 只装两轮 → 恰退最老一轮
+    res = assemble(history, snap, HistoryBudget(history=10_000, layer1=106, layer2=10_000),
+                   count=_len_count)
+    assert res.layer1_from_new == 4              # 最老轮(问二/长答)最后一条 msg_id
+    assert res.ctx_meta["demoted"] is True
+    assert res.ctx_meta["layer1_from"] == 4      # 现行锚点(降级后)
+    assert res.ctx_meta["layer1_tokens"] == 8    # 只剩问三/问四两轮
+    assert res.ctx_meta["layer2_tokens"] == 2 + 2 + 2 + (KEEP_CHARS + 2)  # 退出轮已渲染
+    assert len(res.model_history) == 8
+    assert res.model_history[3].content == "长" * KEEP_CHARS + "……"  # 退出轮变层 2 渲染形态
+    assert all(a is b for a, b in zip(res.model_history[4:], history[4:]))  # 层 1 原文同对象
+    assert res.batch_text is None                # 层 2 预算宽裕,不触发
+
+    # 预算连半轮都装不下:一路退到只剩一轮(问四),不再退
+    res_b = assemble(history, snap, HistoryBudget(history=10_000, layer1=1, layer2=10_000),
+                     count=_len_count)
+    assert res_b.layer1_from_new == 6            # 锚点停在问三轮末,层 1 只剩问四轮
+    assert res_b.ctx_meta["demoted"] is True
+    assert res_b.ctx_meta["layer1_tokens"] == 4  # 问四轮原样保留(不硬退)
+    assert all(a is b for a, b in zip(res_b.model_history[-2:], history[6:]))
+
+
+def test_no_demotion_within_budget():
+    """装得下不降级(spec 验收 3:压缩是成本不是美德):layer1_from_new 恒 None。"""
+    history = [_h("q1"), _a("r1"), _h("q2"), _a("r2")]
+    rows = [_row(1, "user", "q1"), _row(2, "assistant", "r1"),
+            _row(3, "user", "q2"), _row(4, "assistant", "r2")]
+    snap = ContextSnapshot(summary_upto=0, layer1_from=2, summary="", rows=rows)
+    res = assemble(history, snap, HistoryBudget(history=100, layer1=8, layer2=30),
+                   count=_len_count)
+    assert res.layer1_from_new is None
+    assert res.ctx_meta["demoted"] is False
+    assert res.ctx_meta["layer1_from"] == 2      # 锚点原位
+    assert res.ctx_meta["layer1_tokens"] == 4    # 层 1 原文照旧计账
+    assert res.batch_text is None and res.ctx_meta["summary_fired"] is False
+
+
+def test_summary_trigger_only_over_budget():
+    """D5 触发只看渲染后用量:层 2 渲染 tokens ≤ 预算不触发;超出才填 batch_*
+    (from=层2最小 msg_id、upto=现行 layer1_from)并记 summary_fired——只判定,
+    起任务归 Task 8 节点。"""
+    history = [_h("帮我查订单"), _tc(), _tool("已发货"), _a("查到了")]
+    rows = [_row(1, "user", "帮我查订单"), _row(2, "assistant", "查到了")]
+    snap = ContextSnapshot(summary_upto=0, layer1_from=2, summary="", rows=rows)
+    band, _ = align(history, rows)
+    layer2_band = [it for it in band if it.msg_id <= 2]
+    rendered_total = sum(len(m.text) for m in render_layer2(layer2_band, count=_len_count))
+
+    res_ok = assemble(history, snap, HistoryBudget(history=10_000, layer1=10_000, layer2=rendered_total),
+                      count=_len_count)
+    assert res_ok.batch_text is None
+    assert (res_ok.batch_from, res_ok.batch_upto) == (0, 0)
+    assert res_ok.ctx_meta["summary_fired"] is False
+
+    res_over = assemble(history, snap,
+                        HistoryBudget(history=10_000, layer1=10_000, layer2=rendered_total - 1),
+                        count=_len_count)
+    assert res_over.batch_text is not None
+    assert res_over.batch_text.startswith("用户: 帮我查订单")   # 用户原话在批文里
+    assert "[客服调用工具" in res_over.batch_text               # 工具组渲染形态也在
+    assert (res_over.batch_from, res_over.batch_upto) == (1, 2)
+    assert res_over.ctx_meta["summary_fired"] is True
+    assert res_over.ctx_meta["layer2_tokens"] == rendered_total
+    assert res_over.layer1_from_new is None                     # 触发与降级互不牵连
+
+
+def test_assemble_default_count_is_project_counter():
+    """默认 count 接线真口径(cl100k):layer2_tokens 按渲染产物走 app.core.tokens。"""
+    history = [_h("你好"), _tc(), _tool("已发货"), _a("好的")]
+    rows = [_row(1, "user", "你好"), _row(2, "assistant", "好的")]
+    snap = ContextSnapshot(summary_upto=0, layer1_from=2, summary="", rows=rows)
+    res = assemble(history, snap, HistoryBudget(history=10_000, layer1=10_000, layer2=10_000))
+    expected = (count_tokens("你好")                                            # Human 原样
+                + count_tokens("[客服调用工具 query_order]\n[工具结果] 已发货")  # 工具组折一条
+                + count_tokens("好的"))                                         # 同 id 终稿也在层 2
+    assert res.ctx_meta["layer2_tokens"] == expected
+    assert res.layer1_from_new is None and res.batch_text is None
