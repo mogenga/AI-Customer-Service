@@ -602,10 +602,130 @@
     opacity: 0.92;
   }
   .statusbar .cid { color: var(--orange-bright); }
+
+  /* ── ch07 会话侧栏 ─────────────────────────── */
+  .app-shell {
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+    gap: 14px;
+    width: min(960px, 100%);
+  }
+  .sidebar {
+    width: 220px;
+    flex-shrink: 0;
+    background: var(--paper);
+    border: 3px solid var(--ink);
+    box-shadow: 8px 8px 0 rgba(43, 26, 14, 0.25);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .sidebar[hidden] { display: none; }   /* 首载失败静默藏起(hidden 会压过上面的 flex) */
+  .sidebar-head {
+    background: var(--ink);
+    padding: 10px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border-bottom: 3px solid var(--ink);
+    flex-shrink: 0;
+  }
+  .sidebar-title {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 3px;
+    color: var(--orange-bright);
+  }
+  .new-chat {
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    padding: 7px 10px;
+    color: #FFF6EE;
+    background: var(--orange);
+    border: 2px solid var(--orange-deep);
+    box-shadow: 3px 3px 0 var(--orange-deep);
+    cursor: pointer;
+    transition: transform 0.06s steps(2), box-shadow 0.06s steps(2), background 0.1s;
+  }
+  .new-chat:hover:not(:disabled) { background: var(--orange-bright); }
+  .new-chat:active:not(:disabled) { transform: translate(3px, 3px); box-shadow: 0 0 0 var(--orange-deep); }
+  .session-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--orange) var(--orange-soft);
+  }
+  .session-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    font-family: inherit;
+    text-align: left;
+    padding: 7px 9px;
+    color: var(--ink);
+    background: var(--white);
+    border: 2px solid var(--line);
+    cursor: pointer;
+    transition: background 0.1s, border-color 0.1s;
+  }
+  .session-item:hover { background: var(--orange-soft); border-color: var(--orange); }
+  .session-item.cur {
+    background: var(--orange-soft);
+    border-color: var(--orange-deep);
+    box-shadow: inset 4px 0 0 var(--orange);
+  }
+  .session-item .s-preview {
+    flex: 1;
+    min-width: 0;
+    font-size: 12.5px;
+    line-height: 1.4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .session-item .s-badge {
+    flex-shrink: 0;
+    font-family: var(--mono);
+    font-size: 10px;
+    line-height: 1;
+    letter-spacing: 1px;
+    color: var(--orange-deep);
+    background: var(--orange-soft);
+    border: 1px solid var(--orange);
+    padding: 2px 4px;
+  }
+  .session-empty {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--ink-soft);
+    text-align: center;
+    padding: 14px 0;
+  }
+  @media (max-width: 900px) {
+    .sidebar { display: none; }   /* 窄屏静默降级:只留聊天主界面 */
+  }
 </style>
 </head>
 <body>
-  <div class="console">
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" hidden>
+      <div class="sidebar-head">
+        <div class="sidebar-title">SESSIONS</div>
+        <button type="button" class="new-chat" id="newChat">新对话</button>
+      </div>
+      <div class="session-list" id="sessionList"></div>
+    </aside>
+    <div class="console">
     <header>
       <svg id="catSprite" class="sprite-cat" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"></svg>
       <div class="title-block">
@@ -628,6 +748,7 @@
     <div class="statusbar">
       <span>MODEL: <span id="model">—</span></span>
       <span class="cid">CID: <span id="cid">新建中</span></span>
+    </div>
     </div>
   </div>
 
@@ -1191,8 +1312,138 @@
     if (force || nearBottom) chatEl.scrollTop = chatEl.scrollHeight;
   }
 
+  /* ══ ch07:多会话侧栏(列表 / 新对话 / 切换回载)══════════════════════
+     GET /api/conversations 与 /api/conversations/{id}/messages(Task 13 只读接口);
+     任一失败一律静默——首载失败藏起侧栏,发送后刷新失败保留旧列表,切换回载失败
+     视图不动;全程不弹错,聊天主流程零影响(spec D14 静默降级)。 */
+
+  const sidebarEl = document.getElementById("sidebar");
+  const sessionListEl = document.getElementById("sessionList");
+  const newChatEl = document.getElementById("newChat");
+
+  // 视图代际:回载途中发消息 / 新对话 / 再点别的条目 → 旧回载响应作废,
+  // 防慢响应落地后把当前视图与 cid 串台
+  let viewSeq = 0;
+
+  // 拉列表:网络/非 2xx/JSON 畸形都抛出,由调用方决定静默策略
+  async function fetchSessions() {
+    const resp = await fetch("/api/conversations?user_id=" + encodeURIComponent(guestId));
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const data = await resp.json();
+    if (!Array.isArray(data.items)) throw new Error("bad payload");
+    return data.items;
+  }
+
+  // 高亮随 conversationId;新会话尚不在列表 → 无高亮
+  function markCurrentSession() {
+    for (const el of sessionListEl.querySelectorAll(".session-item")) {
+      el.classList.toggle("cur", el.dataset.cid === conversationId);
+    }
+  }
+
+  // 列表重绘(新在前由服务端保证);预览用 textContent,空前缀给占位
+  function renderSessions(items) {
+    sessionListEl.innerHTML = "";
+    for (const it of items) {
+      if (!it || typeof it !== "object" || it.id == null) continue;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "session-item";
+      btn.dataset.cid = String(it.id);
+      const preview = document.createElement("span");
+      preview.className = "s-preview";
+      preview.textContent = it.preview || "(空会话)";
+      btn.appendChild(preview);
+      if (it.summarized) {
+        const badge = document.createElement("span");
+        badge.className = "s-badge";
+        badge.textContent = "摘";
+        btn.appendChild(badge);
+      }
+      btn.addEventListener("click", () => switchSession(btn.dataset.cid));
+      sessionListEl.appendChild(btn);
+    }
+    if (!sessionListEl.children.length) {
+      const empty = document.createElement("div");
+      empty.className = "session-empty";
+      empty.textContent = "暂无历史会话";
+      sessionListEl.appendChild(empty);
+    }
+    markCurrentSession();
+  }
+
+  // 首载:失败静默藏栏(聊天零影响)
+  async function loadSessions() {
+    try {
+      renderSessions(await fetchSessions());
+      sidebarEl.hidden = false;
+    } catch {
+      sidebarEl.hidden = true;
+    }
+  }
+
+  // 发送/回载后刷新预览与排序:best-effort,失败旧列表不动
+  async function refreshSessions() {
+    try {
+      renderSessions(await fetchSessions());
+      sidebarEl.hidden = false;
+    } catch {}
+  }
+
+  // 清空对话视图(切换/新对话共用):暂停态与引用弹层随旧 DOM 作废,不发提示
+  function resetChatView() {
+    pausedAi = null;
+    closeRefPop();
+    chatEl.innerHTML = "";
+  }
+
+  // 新对话:只清当前视图与 cid,旧会话仍在侧栏;chips 属欢迎区,保留
+  function newSession() {
+    if (streaming) return;                 // 流式中不切,同 switchSession
+    viewSeq++;                             // 作废在途回载
+    resetChatView();
+    addBubble("ai", GREETING);             // 与首屏同一条欢迎语
+    conversationId = null;
+    sessionStorage.removeItem("cs_cid");
+    cidEl.textContent = "新建中";
+    markCurrentSession();
+  }
+
+  // 切会话:回载历史 → 重建气泡 → 置 cid;历史不挂角标/反馈/轻提示
+  async function switchSession(id) {
+    if (streaming) return;                 // 流式中点条目无反应
+    const seq = ++viewSeq;
+    let items;
+    try {
+      const resp = await fetch("/api/conversations/" + encodeURIComponent(id) + "/messages");
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const data = await resp.json();
+      if (!Array.isArray(data.items)) throw new Error("bad payload");
+      items = data.items;
+    } catch {
+      return;                              // 静默:保持当前视图
+    }
+    if (seq !== viewSeq) return;           // 回载期间视图已被别处改写 → 丢弃
+    resetChatView();
+    for (const it of items) {
+      if (!it || typeof it !== "object") continue;
+      // 用户纯文本走 textContent;助手正文由 addBubble("ai") 走 renderMD。
+      // 历史纯展示:角标/轻提示/反馈/动作钮一律不挂
+      if (it.role === "user") addBubble("user", String(it.content ?? ""));
+      else if (it.role === "assistant") addBubble("ai", String(it.content ?? ""));
+    }
+    conversationId = String(id);
+    sessionStorage.setItem("cs_cid", conversationId);
+    cidEl.textContent = conversationId;
+    scrollBottom(true);
+    markCurrentSession();
+  }
+
+  newChatEl.addEventListener("click", newSession);
+
   /* ── 欢迎语 + 快捷提问 ────────────────────── */
-  addBubble("ai", "您好,我是智能客服,售前咨询、售后受理都可以找我。请问有什么可以帮您?");
+  const GREETING = "您好,我是智能客服,售前咨询、售后受理都可以找我。请问有什么可以帮您?";
+  addBubble("ai", GREETING);
 
   const starters = ["订单 1001 的物流到哪了", "退货政策是什么", "发票抬头开错了怎么改?"];
   for (const s of starters) {
@@ -1251,6 +1502,7 @@
               conversationId = ev.conversation_id;
               sessionStorage.setItem("cs_cid", conversationId);
               cidEl.textContent = conversationId;
+              markCurrentSession();          // ch07:新会话首帧即点亮(列表刷新前)
               if (ev.model) modelEl.textContent = ev.model;
             } else if (ev.type === "tool") {
               received = true;                       // 工具有动静就不算「上游无返回」
@@ -1342,11 +1594,13 @@
     } finally {
       cursor.remove();
       scrollBottom(false);
+      refreshSessions();   // ch07:回合结束(含 resume)刷新预览/排序,best-effort 静默
     }
   }
 
   async function send(text) {
     cancelPausedTurn();   // 暂停中发新消息:旧卡片置灰,后端丢弃待定轮(spec §6.2)
+    viewSeq++;            // 作废在途回载(用户已在新回合发言,视图归属当前 cid)
     streaming = true;
     sendEl.disabled = true;
     addBubble("user", text);
@@ -1379,6 +1633,8 @@
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); trySend(); }
   });
   inputEl.focus();
+
+  loadSessions();   // ch07:首载会话列表(fail → 侧栏隐藏,聊天照常)
 })();
 </script>
 </body>
