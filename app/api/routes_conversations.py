@@ -5,7 +5,8 @@
   每项 {id, preview, summarized, created_at, updated_at}:
   preview = 该会话最早一条 user 消息 content 前 50 字(无消息 → "",不加省略号),
   summarized = summary 非空(IS NOT NULL AND <> '',有梗概 = 已进过摘要)。
-- `GET /api/conversations/{cid}/messages` → 会话不存在(含 cid 非十进制数字串)→ 404;
+- `GET /api/conversations/{cid}/messages` → 会话不存在(含 cid 非十进制数字串、
+  或长度超出 BIGINT unsigned 20 位)→ 404,三种情形同一条文案;
   否则 {items: [{role, content, created_at}]} 按 id 升序,**只含 user 与正文非空 assistant**
   ——与上下文仓储读取侧同一条规则(spec D2 的 legacy 条款):老数据 tool 行与空正文行
   天然排除,前端不会看到工具帧。
@@ -21,6 +22,8 @@ from sqlalchemy import and_, func, or_, select
 from app.db.models import ConversationORM, MessageORM
 
 PREVIEW_CHARS = 50
+# 全部 404(非数字串 / 超长数字串 / 行不存在)共用同一条文案,前端据此统一按「查无此会话」处理
+_NOT_FOUND = "会话不存在"
 
 
 def _iso(dt) -> str:
@@ -69,13 +72,15 @@ def create_conversations_router(session_factory, settings) -> APIRouter:
     @router.get("/{cid}/messages")
     async def conversation_messages(cid: str) -> dict:
         """历史回载:只留 user 与正文非空 assistant(读取侧同 spec D2 规则),id 升序。"""
-        # isdecimal 而非 isdigit:上标数字("²")过 isdigit 却过不了 int();非数字按不存在
-        if not cid.isdecimal():
-            raise HTTPException(404, f"会话不存在: {cid}")
+        # isdecimal 而非 isdigit:上标数字("²")过 isdigit 却过不了 int();非数字按不存在。
+        # 长度上限同列宽 BIGINT unsigned(20 位):再长的纯数字串会撞 CPython 3.11+ 的
+        # int() 4300 位限制炸成 500,而不鉴权 GET 上任何人都能打(评审 Important)。
+        if not cid.isdecimal() or len(cid) > 20:
+            raise HTTPException(404, _NOT_FOUND)
         async with session_factory() as s:
             conv = await s.get(ConversationORM, int(cid))
             if conv is None:
-                raise HTTPException(404, f"会话不存在: {cid}")
+                raise HTTPException(404, _NOT_FOUND)
             rows = (await s.execute(
                 select(MessageORM.role, MessageORM.content, MessageORM.created_at)
                 .where(

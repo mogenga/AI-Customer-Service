@@ -167,10 +167,17 @@ async def test_messages_filters_legacy_rows(session_factory):
 
 @pytest.mark.integration
 async def test_messages_404_unknown_conversation(session_factory):
-    """会话不存在 → 404;cid 非十进制数字串同样 404(不是 422/500)。"""
+    """会话不存在 → 404;cid 非十进制数字串同样 404(不是 422/500);4301+ 位纯数字串
+    (CPython 3.11+ int() 的 4300 位上限)也必须 404,不能炸成 500——公网无鉴权 GET。"""
     async with _client(session_factory) as http:
-        assert (await http.get(f"/api/conversations/{_MISSING}/messages")).status_code == 404
-        assert (await http.get("/api/conversations/abc/messages")).status_code == 404
+        missing = await http.get(f"/api/conversations/{_MISSING}/messages")
+        non_numeric = await http.get("/api/conversations/abc/messages")
+        overflow = await http.get("/api/conversations/" + "9" * 5000 + "/messages")
+    assert missing.status_code == 404
+    assert non_numeric.status_code == 404
+    assert overflow.status_code == 404
+    # 超长数字串与非数字串同一条「查无此会话」文案(超长 cid 不回显)
+    assert overflow.json()["detail"] == non_numeric.json()["detail"]
 
 
 @pytest.mark.integration
