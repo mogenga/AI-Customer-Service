@@ -1132,6 +1132,7 @@
       for (const el of ai.box.querySelectorAll(sel)) el.remove();
     }
 
+    viewSeq++;                           // 续跑也开新回合:作废在途回载(同 send)
     streaming = true;
     sendEl.disabled = true;
     try {
@@ -1423,7 +1424,8 @@
     } catch {
       return;                              // 静默:保持当前视图
     }
-    if (seq !== viewSeq) return;           // 回载期间视图已被别处改写 → 丢弃
+    // 回载期间视图已被改写或流已开跑(含续跑)→ 丢弃,防 cid 与视图串台
+    if (streaming || seq !== viewSeq) return;
     resetChatView();
     for (const it of items) {
       if (!it || typeof it !== "object") continue;
