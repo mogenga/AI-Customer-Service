@@ -66,6 +66,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.routes_chat import create_chat_router
+from app.api.routes_conversations import create_conversations_router
 from app.api.routes_extract import create_extract_router
 from app.api.routes_jobs import create_jobs_router
 from app.api.routes_kb import create_kb_router
@@ -224,6 +225,8 @@ def create_app(
         # ch06 退款端点(/api/refunds):GET reasons 纯静态常量,POST 写 tickets 表
         # (不改会话状态);POST 需 DB 通道,挂载条件随 tickets
         app.include_router(create_refunds_router(session_factory))
+        # ch07 D16 多会话只读接口(/api/conversations):侧栏列表 + 历史回载,同款条件
+        app.include_router(create_conversations_router(session_factory, settings))
 
     # ch04 作业运行器(白名单见 app/core/jobs.py):显式注入(测试 fake registry)→ 无论引擎
     # 形态都挂(设计决定:显式注入即强制挂载);缺省仅生产形态构造 build_default_registry
