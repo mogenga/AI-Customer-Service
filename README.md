@@ -64,13 +64,11 @@ NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python -c \
 
 ## 验收 2:演示配置全链路级联(压缩 → 摘要 → 回指)
 
-> ⚠️ **已知缺陷(2026-11-07 真模型演练实测)**:新会话的两个锚点
-> (`summary_upto_msg_id` / `layer1_from_msg_id`)建会话时都写 NULL,而
-> `_demote_turns` 对 `summary_upto is None` 直接跳过降级(Task 6 修死循环时加的守卫)。
-> 结果:**全新会话永远不会自己降级、也不会触发摘要**——层 1 一路涨到几千 token 也保持原文。
-> 下面这套验收因此要先把 `summary_upto_msg_id` 人工灌一个 0(「首次摘要前」的语义值、
-> Task 4 的初始口径)才能跑通级联。修法应落在建会话/首轮(把 `summary_upto` 初始化为 0),
-> 属代码改动,不在 Task 16(文档任务)范围内。
+> 新会话的两个锚点(`summary_upto_msg_id` / `layer1_from_msg_id`)建会话时都是 NULL。
+> 装配节点在真实 store 形态下把 `summary_upto is None` 归一为 0(「尚未压过任何摘要」,
+> 仅内存、不落库),**全新会话从第一轮起就会在层 1 超预算时自动降级、层 2 超预算时自动
+> 触发摘要**,无需任何手工 SQL。
+> 真实锚点由首次降级(`layer1_from_msg_id`)与首段摘要(`summary_upto_msg_id`)自然落库。
 
 `MODEL_CONTEXT_WINDOW=18000` 把滑窗压到 5650 token(层 1=3954、层 2=1695),天然演示三层。
 启动日志 `[ctx:budget]` 应打出这三个数:
@@ -78,16 +76,19 @@ NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python -c \
 ```bash
 NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 \
 MODEL_CONTEXT_WINDOW=18000 MAX_OUTPUT_TOKENS=2000 MAX_USER_INPUT_TOKENS=2000 \
-AGENT_MAX_STEPS=3 TOOL_RESULT_MAX_TOKENS=1200 RERANK_TOP_K=5 \
+MAX_AGENT_STEPS=3 TOOL_RESULT_MAX_TOKENS=1200 RERANK_TOP_K=5 PREPROCESS_TIMEOUT_SECONDS=90 \
 uv run python -c "import logging; logging.basicConfig(level=logging.INFO); import uvicorn; uvicorn.run('app.main:app', port=8000, log_config=None)" \
   > /tmp/ch07_demo.log 2>&1 &
 grep "ctx:budget" /tmp/ch07_demo.log
 # INFO:app.main:[ctx:budget] 上下文预算:窗口=18000 ... → 滑窗=5650 层1=3954 层2=1695
 ```
 
-> 注意 `AGENT_MAX_STEPS`(不是 `MAX_AGENT_STEPS`)——Settings 字段名是 `agent_max_steps`,
-> pydantic-settings 按字段名大小写不敏感匹配环境变量;写成 `MAX_AGENT_STEPS` 会被静默忽略,
-> 预算复算变成 滑窗=3250 / 层1=2275 / 层2=975。
+> 步数上限两个环境变量名都认:`MAX_AGENT_STEPS`(历史验收命令原文)与
+> `AGENT_MAX_STEPS`(字段名派生),二者同时存在时后者优先;写错名会让预算静默落回默认 5
+> → 滑窗=3250 / 层1=2275 / 层2=975。
+>
+> 本机模型(`hy3`)在长 prompt 上单次外呼可超 15s 的默认预处理超时,真模型演练一律带上
+> `PREPROCESS_TIMEOUT_SECONDS=90`(换更快上游可去掉):
 
 然后脚本化对话(轮 1 埋订单号,之后混合业务/知识/闲聊,每轮带上一轮的 `conversation_id`):
 
@@ -104,61 +105,54 @@ curl -s -N --noproxy '*' -X POST http://127.0.0.1:8000/api/chat \
 # … 继续聊:业务(订单/物流/售后)、知识(退换货政策/发票/保修)、闲聊交替,单轮内容长一些
 ```
 
-**级联前必须先把首段锚点灌 0**(见上方 ⚠️;`<cid>` 换成上一步的会话 id):
-
-```bash
-docker exec cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 \
-  ai_customer_service -e "UPDATE conversations SET summary_upto_msg_id=0 WHERE id=<cid>;"
-```
-
-下一轮起日志应出现下面三行(实测:同一会话连聊数十轮、层 1 已远超 3954 后灌锚,
-**下一轮即齐**):
+新会话**不需要任何 SQL**:层 1 涨过 3954 的那一轮起,日志应出现下面三行
+(实测:全新 uid / 全新 cid,连聊到层 1 超预算后级联自然起步):
 
 ```bash
 grep -E "层1 降级|summary trigger 层2 约|summary done 第[0-9]+段" log/app.log | tail -3
 ```
 
-实测三行(2026-11-07,真模型):
+实测三行(2026-11-07,真模型,全新会话 cid=2127;轮 23 降级 / 轮 33 触发并**当场 SSE 正常返回** /
+轮 34 期间落段——摘要后台跑,不占当轮回复):
 
 ```
-[ctx:assemble] 层1 降级 0→4658
-summary trigger 层2 约 2978 token > 预算 1695
-summary done 第1段 覆盖(4607..4658) 耗时53500ms
+[ctx:assemble] 层1 降级 0→5092
+summary trigger 层2 约 1723 token > 预算 1695
+summary done 第1段 覆盖(5091..5116) 耗时50750ms
 ```
 
 末轮探针「最开始那个订单后来怎么说」——**答案里的订单号来自梗概投影**(该轮
-`[ctx:model_ctx]` 头字段 `summary_chars=290`,即层 3 非空):
+`[ctx:model_ctx]` 头字段 `summary_chars>0`,即层 3 非空)。探针与上图同一份起服命令
+(已含 `PREPROCESS_TIMEOUT_SECONDS=90`),无需重启:
 
 ```bash
-# 本机模型在长 prompt 上单次外呼可超 15s 的默认预处理超时,探针轮把预处理超时放宽
-# (换更快上游可去掉 PREPROCESS_TIMEOUT_SECONDS;先按需停旧进程)
-NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 \
-MODEL_CONTEXT_WINDOW=18000 MAX_OUTPUT_TOKENS=2000 MAX_USER_INPUT_TOKENS=2000 \
-AGENT_MAX_STEPS=3 TOOL_RESULT_MAX_TOKENS=1200 RERANK_TOP_K=5 PREPROCESS_TIMEOUT_SECONDS=90 \
-uv run python -c "import logging; logging.basicConfig(level=logging.INFO); import uvicorn; uvicorn.run('app.main:app', port=8000, log_config=None)" \
-  > /tmp/ch07_probe.log 2>&1 &
-
 printf '%s' '{"message":"最开始那个订单后来怎么说","user_id":"ch07-demo","conversation_id":"<cid>"}' > /tmp/req.json
 curl -s -N --noproxy '*' -X POST http://127.0.0.1:8000/api/chat \
   -H "Content-Type: application/json" --data-binary @/tmp/req.json -o /tmp/probe.txt
-grep "ctx:model_ctx" log/app.log | tail -1     # summary_chars=290 …(非 0 = 梗概已注入)
+grep "ctx:model_ctx" log/app.log | tail -1     # summary_chars=200 …(非 0 = 梗概已注入)
 grep -c "1002" /tmp/probe.txt                  # 回答里带回了首轮订单号
 ```
 
-实测回答原文:
+实测回答原文(同上 cid=2127;探针是该会话第 36 轮,层 1 早已不含首轮原文):
 
 ```
-📦 关于最开始反馈的「耳机破音」售后:
+订单 1002（您说的"最开始那单"）目前情况如下：
 
-• 系统里订单 1002 实为 **2×104键机械键盘**(¥658,运输中未签收),并非耳机,耳机订单暂查不到 [订单]
-• 当前键盘订单未签收,7天无理由/换货期限均未起算,暂无法退换 [4]
-• 耳机破音的退款/换货诉求因无对应订单,我这边处理不了
+📦 **实际商品：104键机械键盘 ×2，¥658**，并非耳机哦——之前提到的"耳机破音"可能是记混或另单，本单工具数据无耳机。
 
-建议转人工核实耳机订单与质量问题～😊
+🚚 **当前状态：运输中，未签收**
+- 中通 ZT78945612301234
+- 最新轨迹：10-16 08:45「运输中」，之后无新更新
+
+📌 **待跟进事项（仍有效）：**
+1. 物流多日未更新 → 建议发起核实工单
+2. 改收货地址（已发货）→ 需转人工
+
+👉 建议**转人工客服**统一处理：已为您记录转人工建议 📝,可一并交接物流核实、地址改派等未决事项。其余如发票、积分、换货流程、键盘推荐等规则类问题,我暂无知识依据,也需人工为您解答。
 ```
 
-订单号 1002 逐字命中首轮埋点,且该轮 `summary_chars=290`(来自 `conversation_summaries`
-第 1 段的投影)——回指靠的是层 3 梗概,不是原文滑窗。
+订单号 1002 与「耳机破音」原始诉求都逐字命中首轮埋点,且该轮 `summary_chars=200`
+(来自 `conversation_summaries` 第 1 段的投影)——回指靠的是层 3 梗概,不是原文滑窗。
 
 ## 验收 3:默认窗口 20 轮零压缩
 
@@ -231,7 +225,7 @@ curl -s -o /dev/null -w "%{http_code}\n" --noproxy '*' "http://127.0.0.1:8000/ap
 
 ```bash
 NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run pytest -q
-# 实测 619 passed / 0 failed(MySQL+Milvus 起齐时集成用例实跑;库没起自动 skip)
+# 实测 623 passed / 0 failed(MySQL+Milvus 起齐时集成用例实跑;库没起自动 skip)
 
 # 摘要提示词评估集:9 条标注批次,真模型 temperature=0 直驱 SUMMARY_SYSTEM_PROMPT,
 # 确定性校验必含/禁现/长度;数据错退出 2,实现缺席 SKIP 退出 0

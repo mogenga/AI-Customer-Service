@@ -4,7 +4,8 @@
 
 每轮执行序(spec §4):
   1. 经 context store 读:锚点二元组、summary 投影、messages 行(ctx_store None = InMemory
-     单测形态,跳过 DB 直取全空 snapshot——行为正确性不依赖 DB);
+     单测形态,跳过 DB 直取全空 snapshot——行为正确性不依赖 DB);真实 store 形态下
+     `summary_upto is None` 归一为 0(不落库,首段摘要落地才写真实锚点)——修掉死锁;
   2. D2 三段对齐 checkpoint(state.messages)与 DB 行 → 匹配前缀/DB 超前尾/in-flight 起点
      (对齐/切层/渲染/降级判定/触发判定全是 assemble 纯函数,本节点只做 I/O 编排);
   3. 按锚点切层拼 model_history(层 2 半压渲染 + 层 1 原文 + in-flight 收尾);
