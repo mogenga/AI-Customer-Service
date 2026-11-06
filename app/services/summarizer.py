@@ -2,7 +2,7 @@
 """后台异步摘要器(spec D5/§5/D17):层 2 超预算时把批次压成一段梗概落表。
 
 契约:
-- 提示词(spec §5 逐字,评估集验证的对象):输入 = [System(SUMMARY_SYSTEM_PROMPT),
+- 提示词(spec §5(评估校准版)逐字,评估集验证的对象):输入 = [System(SUMMARY_SYSTEM_PROMPT),
   Human(旧梗概背景段 + 批次渲染文本)];旧梗概只作背景(可空),输出只覆盖新批次,
   strip 后入表、不加任何前后缀。任务不接触 graph state,批次文本由 assemble_ctx 传参进来。
 - 单飞守卫(实例内 set[str]):每会话至多一个在途任务,重复触发记 skip 并返回 False。

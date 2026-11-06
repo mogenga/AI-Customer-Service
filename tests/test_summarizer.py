@@ -75,7 +75,7 @@ def _kick(s: Summarizer, cid: str, old_summary: str = "") -> bool:
     return s.kick_off(cid, BATCH, 1, 2, old_summary, est_tokens=2000, layer2_budget=1695)
 
 
-# ── 提示词契约(spec §5 逐字 + 组装形态)──────────────────────────────
+# ── 提示词契约(spec §5(评估校准版)逐字 + 组装形态)──────────────────
 
 def test_system_prompt_verbatim():
     """SUMMARY_SYSTEM_PROMPT 与现行契约逐字一致(评估集验证的对象);
