@@ -1,6 +1,7 @@
 # app/core/config.py
 from functools import lru_cache
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -48,7 +49,10 @@ class Settings(BaseSettings):
     faq_tool_timeout_seconds: float = 20.0  # query_faq 单独超时预算:含改写 LLM+embed+hybrid+rerank 多外呼,通用 5s 撑不住且重试 ×3
 
     # ── ch05:LangGraph 编排(主力 Agent 双停止条件)──
-    agent_max_steps: int = 5        # agent 单轮工具调用步数上限:触顶不再 bind_tools 强制收敛
+    # 环境变量两名并存:AGENT_MAX_STEPS(字段名派生)+ MAX_AGENT_STEPS(ch07 验收命令原
+    # 文写法;只认前者时写错名会被静默忽略,预算悄悄变成 3250/2275/975)
+    agent_max_steps: int = Field(5, validation_alias=AliasChoices(
+        "AGENT_MAX_STEPS", "MAX_AGENT_STEPS"))  # agent 单轮工具调用步数上限:触顶不再 bind_tools 强制收敛
     agent_max_tokens: int = 20000   # agent 单轮 token 消耗上限:触顶同上(防跑飞烧钱)
 
     # ── ch06:分流器(意图识别 / 指代消解 / Query 扩写 / 售后子流程)──

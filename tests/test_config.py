@@ -110,6 +110,24 @@ def test_ch06_settings_overrides():
     assert s.preprocess_timeout_seconds == 5.0
 
 
+def test_agent_max_steps_accepts_both_env_names(monkeypatch):
+    """环境变量两名并存:ch07 验收命令按 brief 原文写 MAX_AGENT_STEPS=3,
+    字段名派生的 AGENT_MAX_STEPS 同为合法名;缺省仍 5。
+
+    修复前只有 AGENT_MAX_STEPS 生效,MAX_AGENT_STEPS 被静默忽略,
+    演示预算静默变成 3250/2275/975(而非 5650/3954/1695)。"""
+    monkeypatch.delenv("AGENT_MAX_STEPS", raising=False)
+    monkeypatch.delenv("MAX_AGENT_STEPS", raising=False)
+    assert Settings(**_base_kwargs()).agent_max_steps == 5
+
+    monkeypatch.setenv("MAX_AGENT_STEPS", "3")
+    assert Settings(**_base_kwargs()).agent_max_steps == 3
+
+    monkeypatch.delenv("MAX_AGENT_STEPS")
+    monkeypatch.setenv("AGENT_MAX_STEPS", "4")
+    assert Settings(**_base_kwargs()).agent_max_steps == 4
+
+
 def test_ch07_budget_defaults():
     """ch07 上下文预算十二键:全部带默认值,后续任务(预算公式/分层/摘要/日志)按名消费。
 

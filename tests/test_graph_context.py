@@ -245,6 +245,105 @@ async def test_assemble_node_demotes_and_fires_summary(caplog):
     assert history[-1].content == "在吗"                    # 本轮在途殿后
 
 
+# ── 新会话锚点双 NULL:装配侧归一为 0,级联才能起步 ────────────────────
+
+def _seed_fresh_conversation(cid: str, ctx_store: RecordingStore) -> None:
+    """播种一个全新会话:有消息行、但两锚点皆 None、无摘要段(真库新会话形态)。
+
+    seed 只建行与空的锚点/段表,不调 save_layer1_from / append_summary——
+    与人工预置锚点的 test_assemble_node_demotes_and_fires_summary 相对照。"""
+    ctx_store.seed(cid, [
+        ContextRow(1, "user", _long_text("一")), ContextRow(2, "assistant", _long_text("一")),
+        ContextRow(3, "user", _long_text("二")), ContextRow(4, "assistant", _long_text("二")),
+        ContextRow(5, "user", _long_text("三")), ContextRow(6, "assistant", _long_text("三")),
+    ])
+
+
+async def test_new_conversation_demotes_without_anchor_seed():
+    """新会话(summary_upto/layer1_from 双 NULL,无人为灌锚)层 1 超预算 → 仍整轮批退。
+
+    修复前 `_demote_turns` 的 None 守卫把新会话与 InMemory 退化混为一谈:降级永不发生 →
+    layer1_from 永不落库 → 层 2 永不存在 → 摘要永不触发,整条级联死锁。
+    修复后装配侧把 summary_upto 归一为 0(「尚未压过任何摘要」),降级照常。"""
+    cid = "89"
+    ctx_store = RecordingStore()
+    _seed_fresh_conversation(cid, ctx_store)
+    graph, _store = _chitchat_graph(_squeezed_settings(), ctx_store=ctx_store)
+    config = _config(Toolkit([], None, None), cid=cid)
+    # checkpoint 预置三轮已持久化消息(对齐 rows 1..6),本轮 Human 为在途
+    await graph.aupdate_state(config, {"messages": [
+        HumanMessage(_long_text("一")), AIMessage(_long_text("一")),
+        HumanMessage(_long_text("二")), AIMessage(_long_text("二")),
+        HumanMessage(_long_text("三")), AIMessage(_long_text("三")),
+    ]})
+
+    result = await graph.ainvoke(_input("在吗"), config)
+
+    # 降级发生并落库:最老可退两轮批退后锚点 = 4(与预置锚点用例同数据同期望)
+    assert result["ctx_meta"]["demoted"] is True
+    assert result["ctx_meta"]["layer1_from"] == 4
+    assert ctx_store.saved == [(cid, 4)]
+    # 归一只是装配内存行为:本节点不写 summary_upto,锚点仍 NULL(首段摘要落表才推进)
+    snap = await ctx_store.load_context(cid)
+    assert snap.summary_upto is None
+    assert snap.layer1_from == 4          # 唯一落库的是降级锚点
+
+
+async def test_new_conversation_triggers_summary_after_demotion():
+    """新会话归一后同一轮就能走完整条级联:降级腾出层 2 → 渲染超层 2 预算 → kick_off。
+
+    修复前层 2 永不存在(锚点双 NULL),`summary_fired` 恒 False、kick_off 零调用。"""
+    cid = "91"
+    ctx_store = RecordingStore()
+    _seed_fresh_conversation(cid, ctx_store)
+    summarizer = FakeSummarizer()
+    graph, _store = _chitchat_graph(_squeezed_settings(), ctx_store=ctx_store,
+                                    summarizer=summarizer)
+    config = _config(Toolkit([], None, None), cid=cid)
+    await graph.aupdate_state(config, {"messages": [
+        HumanMessage(_long_text("一")), AIMessage(_long_text("一")),
+        HumanMessage(_long_text("二")), AIMessage(_long_text("二")),
+        HumanMessage(_long_text("三")), AIMessage(_long_text("三")),
+    ]})
+
+    result = await graph.ainvoke(_input("在吗"), config)
+
+    assert result["ctx_meta"]["demoted"] is True
+    assert result["ctx_meta"]["summary_fired"] is True
+    assert len(summarizer.calls) == 1
+    call = summarizer.calls[0]
+    assert call["conversation_id"] == cid
+    assert call["from_msg_id"] >= 1        # 层 2 最小 msg_id(新会话从第一条起)
+    assert call["upto_msg_id"] == 4        # 降级后现行 layer1_from
+    assert call["old_summary"] == ""       # 新会话无旧梗概投影
+    assert call["est_tokens"] == result["ctx_meta"]["layer2_tokens"] > 0
+
+
+async def test_new_conversation_normalization_is_not_persisted():
+    """归一不落库:预算装得下(无降级、无摘要)→ 节点跑完 store 两锚点仍双 NULL。
+
+    落库只发生在两处:降级经 save_layer1_from、首段摘要经 append_summary——
+    归一本身是每轮幂等的内存投影,不产生任何 DB 写。"""
+    cid = "92"
+    ctx_store = RecordingStore()
+    ctx_store.seed(cid, [
+        ContextRow(1, "user", "在吗"), ContextRow(2, "assistant", "在的"),
+    ])
+    graph, _store = _chitchat_graph(_settings(), ctx_store=ctx_store)
+    config = _config(Toolkit([], None, None), cid=cid)
+    await graph.aupdate_state(config, {"messages": [
+        HumanMessage("在吗"), AIMessage("在的"),
+    ]})
+
+    result = await graph.ainvoke(_input("随便聊聊"), config)
+
+    assert result["ctx_meta"]["demoted"] is False
+    assert ctx_store.saved == []                            # 未写降级锚点
+    assert result["ctx_meta"]["summary_upto"] == 0          # 装配视角 = 归一后的 0
+    snap = await ctx_store.load_context(cid)                # 库侧视角:仍双 NULL
+    assert (snap.summary_upto, snap.layer1_from) == (None, None)
+
+
 # ── 绑定测试 3:绝不向图抛异常 ────────────────────────────────────────
 
 async def test_assemble_node_never_raises(caplog):

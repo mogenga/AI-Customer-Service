@@ -23,6 +23,7 @@ best-effort 退化契约(同预处理纪律,绝不向图抛异常):store 读/写
 节点热路径零重复计算。
 """
 import logging
+from dataclasses import replace
 
 from langchain_core.runnables import RunnableConfig
 
@@ -52,6 +53,15 @@ def make_assemble_ctx(ctx_store: ContextStore | None, settings: Settings,
                 snapshot = ContextSnapshot(summary_upto=None, layer1_from=None, summary="", rows=[])
             else:
                 snapshot = await ctx_store.load_context(thread_id)
+                if snapshot.summary_upto is None:
+                    # 新会话死锁修复:summary_upto = NULL 无人初始化,而 _demote_turns 见
+                    # None 就整体跳降级 → layer1_from 永不落库 → 层 2 永不存在 → 摘要
+                    # 触发条件永远不成立 → summary_upto 永远 NULL(实测 53 轮零降级)。
+                    # 装配视角归一为 0 = 「尚未压过任何摘要」:msg_id 是 BIGINT 从 1 起,
+                    # 0 作为左开区间下界让首轮起的所有行都落在 (0, layer1_from] 的层 2,
+                    # 级联得以起步。每轮幂等,不落库——真锚点由首段摘要 append_summary
+                    # 推进;ctx_store None(InMemory 退化形态)不归一,退化语义逐字不变。
+                    snapshot = replace(snapshot, summary_upto=0)
             # §4-2/3 对齐 + 切层 + 降级/触发判定(spec §4-2~5,纯函数)
             result = assemble(list(state.get("messages") or []), snapshot, budget)
             # §4-4 降级落锚(best-effort):只挪锚点不搬数据;失败 warn,本轮照用降级后投影,
