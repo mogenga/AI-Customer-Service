@@ -211,14 +211,19 @@ grep "上下文预算不足" /tmp/ch07_insufficient.log
 
 ```bash
 curl -s --noproxy '*' "http://127.0.0.1:8000/api/conversations?user_id=ch07-demo"
-# → {"items":[{"id":1999,"preview":"我买的订单 1002 出了点问题…","summarized":true,
-#              "created_at":"2026-11-07T00:19:41","updated_at":"2026-11-07T01:13:49"}]}
-#   (updated_at 倒序;preview = 首问前 50 字;summarized = 已有梗概投影)
+# → {"items":[{"id":1999,
+#              "preview":"我买的订单 1002 出了点问题,耳机破音。刚拆封试听就发现右耳一直有滋滋的杂音,声音开大一点更明显",
+#              "summarized":true,
+#              "created_at":"2026-11-06T16:20:35","updated_at":"2026-11-06T17:12:52"}]}
+#   (updated_at 倒序;preview = 首问前 50 字;summarized = 已有梗概投影;
+#    时间为 MySQL 侧时区,与本机 +08:00 差 8 小时属预期)
 
 curl -s --noproxy '*' "http://127.0.0.1:8000/api/conversations/<cid>/messages"
-# → {"items":[{"role":"user","content":"...","created_at":"..."},
-#             {"role":"assistant","content":"...","created_at":"..."}]}
+# → {"items":[{"role":"user","content":"我买的订单 1002 出了点问题…","created_at":"..."},
+#             {"role":"assistant","content":"…","created_at":"..."}]}
 # 只含 user 与正文非空 assistant(老数据 tool 行与空正文行天然排除);不存在/非数字 cid → 404
+curl -s -o /dev/null -w "%{http_code}\n" --noproxy '*' "http://127.0.0.1:8000/api/conversations/abc/messages"
+# → 404
 ```
 
 ## 测试与评估
