@@ -111,7 +111,8 @@ docker exec cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=ut
   ai_customer_service -e "UPDATE conversations SET summary_upto_msg_id=0 WHERE id=<cid>;"
 ```
 
-下一轮起日志应出现下面三行(实测:同一会话连聊到第 52 轮、灌锚后下一轮即齐):
+下一轮起日志应出现下面三行(实测:同一会话连聊数十轮、层 1 已远超 3954 后灌锚,
+**下一轮即齐**):
 
 ```bash
 grep -E "层1 降级|summary trigger 层2 约|summary done 第[0-9]+段" log/app.log | tail -3
