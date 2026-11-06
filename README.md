@@ -88,11 +88,14 @@ grep "ctx:budget" /tmp/ch07_demo.log
 > → 滑窗=3250 / 层1=2275 / 层2=975。
 >
 > 本机模型(`hy3`)在长 prompt 上单次外呼可超 15s 的默认预处理超时,真模型演练一律带上
-> `PREPROCESS_TIMEOUT_SECONDS=90`(换更快上游可去掉):
+> `PREPROCESS_TIMEOUT_SECONDS=90`(换更快上游可去掉)。
 
-然后脚本化对话(轮 1 埋订单号,之后混合业务/知识/闲聊,每轮带上一轮的 `conversation_id`):
+然后脚本化对话(轮 1 埋订单号,之后混合业务/知识/闲聊,每轮带上一轮的 `conversation_id`;
+先打一行分隔标记,后面的 grep 只数标记之后的行——`log/app.log` 是跨轮次累积的):
 
 ```bash
+echo "=== ACCEPT2 START $(date) ===" >> log/app.log
+
 printf '%s' '{"message":"我买的订单 1002 出了点问题,耳机破音","user_id":"ch07-demo"}' > /tmp/req.json
 curl -s -N --noproxy '*' -X POST http://127.0.0.1:8000/api/chat \
   -H "Content-Type: application/json" --data-binary @/tmp/req.json -o /tmp/turn_1.txt
@@ -109,7 +112,11 @@ curl -s -N --noproxy '*' -X POST http://127.0.0.1:8000/api/chat \
 (实测:全新 uid / 全新 cid,连聊到层 1 超预算后级联自然起步):
 
 ```bash
-grep -E "层1 降级|summary trigger 层2 约|summary done 第[0-9]+段" log/app.log | tail -3
+# 只取标记之后、每类的首次出现(首次降级 / 首次触发 / 首段落成)
+awk '/=== ACCEPT2 START/{f=1;next} f' log/app.log > /tmp/acc2.log
+{ grep -m1 "层1 降级" /tmp/acc2.log
+  grep -m1 "summary trigger 层2 约" /tmp/acc2.log
+  grep -m1 "summary done 第[0-9]*段" /tmp/acc2.log; }
 ```
 
 实测三行(2026-11-07,真模型,全新会话 cid=2127;轮 23 降级 / 轮 33 触发并**当场 SSE 正常返回** /
@@ -120,6 +127,9 @@ grep -E "层1 降级|summary trigger 层2 约|summary done 第[0-9]+段" log/app
 summary trigger 层2 约 1723 token > 预算 1695
 summary done 第1段 覆盖(5091..5116) 耗时50750ms
 ```
+
+上面的命令只打印行主体;实际日志每行带时间戳与模块名,可直接照抄的完整形态如
+`2026-11-07 … INFO app.graph.nodes.context: [ctx:assemble] 层1 降级 0→5092`。
 
 末轮探针「最开始那个订单后来怎么说」——**答案里的订单号来自梗概投影**(该轮
 `[ctx:model_ctx]` 头字段 `summary_chars>0`,即层 3 非空)。探针与上图同一份起服命令
