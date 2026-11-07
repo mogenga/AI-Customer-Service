@@ -122,7 +122,10 @@ def make_query_faq(
         if not keyword.strip():   # 空/纯空白词直接未命中:不外呼不落池(ch03 空词守卫沿用)
             return json.dumps({"results": [], "hint": _HINT_MISS}, ensure_ascii=False)
         embedder_, store_, reranker_, rewriter_ = _real_deps()
-        rewrite = await rewrite_query(rewriter_, keyword)   # 失败降级 (原话, []) 不挡检索
+        # 改写超时/异常降级为原话,检索照常:独立超时远小于整段工具预算,
+        # 避免挂住的改写 LLM 吃掉 embed+hybrid+rerank 的时间
+        rewrite = await rewrite_query(rewriter_, keyword,
+                                      timeout=settings.rewrite_timeout_seconds)
         query_vector = await embed_query(embedder_, rewrite.normalized, settings.embed_dim)
         bm25_text = " ".join([rewrite.normalized, *rewrite.synonyms])   # 词面扩展只进 BM25 路
         cat = category or None          # 空串 → None(store 侧才不拼 expr)

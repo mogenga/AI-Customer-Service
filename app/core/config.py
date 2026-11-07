@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     judge_model: str = ""                   # 评估裁判模型;空 → 取 llm_model
     hybrid_candidates: int = 50             # hybrid 两路各召回条数
     faq_tool_timeout_seconds: float = 20.0  # query_faq 单独超时预算:含改写 LLM+embed+hybrid+rerank 多外呼,通用 5s 撑不住且重试 ×3
+    rewrite_timeout_seconds: float = 8.0    # query_faq 改写 LLM 单次超时:到点降级为原话继续检索;
+                                            # 必须显著小于 faq_tool_timeout_seconds(20s),给 embed+hybrid+rerank 留足
 
     # ── ch05:LangGraph 编排(主力 Agent 双停止条件)──
     # 环境变量两名并存:Settings 字段名生成 AGENT_MAX_STEPS,ch07 验收命令原文用

@@ -4,7 +4,9 @@
 改写是增益不是闸门:任何解析失败/上游异常一律降级为 (原话, []),绝不抛出;
 降级断言逐字比对原话(normalized == query,不得 strip/清洗)。
 """
+import asyncio
 import json
+import time
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -27,6 +29,17 @@ class FakeLLM:
         self.seen.append(list(messages))
         if self._exc is not None:
             raise self._exc
+        return AIMessage(content=self._text or "")
+
+
+class SlowLLM:
+    """慢 fake:ainvoke 先睡 1s 再返回——超时必须由 rewrite_query 自己兜住,不靠外层取消。"""
+
+    def __init__(self, text=None):
+        self._text = text
+
+    async def ainvoke(self, messages):
+        await asyncio.sleep(1)
         return AIMessage(content=self._text or "")
 
 
@@ -79,6 +92,25 @@ async def test_fallback_on_llm_error(fake_llm):
     out = await rewrite_query(fake_llm(exc=RuntimeError("upstream down")), QUERY)
     assert out == RewriteResult(normalized=QUERY, synonyms=[])
     assert out.normalized == QUERY  # 逐字
+
+
+async def test_rewrite_timeout_degrades_to_original():
+    """改写 LLM 挂住 → 自己的 wait_for 到点 TimeoutError → 既有 except 降级 (原话, []),
+    绝不把取消抛给调用方(外层 20s 工具预算不能被改写吃光)。"""
+    started = time.monotonic()
+    out = await rewrite_query(SlowLLM(), "原话", timeout=0.05)
+    elapsed = time.monotonic() - started
+    assert out == RewriteResult(normalized="原话", synonyms=[])
+    assert elapsed < 0.5
+
+
+async def test_rewrite_without_timeout_still_works(fake_llm):
+    """timeout 显式 None = 缺省行为:不加 wait_for,正常解析出参不变。"""
+    llm = fake_llm(text=json.dumps({"normalized": "标准问法", "synonyms": ["同义"]},
+                                   ensure_ascii=False))
+    out = await rewrite_query(llm, QUERY, timeout=None)
+    assert out == RewriteResult(normalized="标准问法", synonyms=["同义"])
+    assert len(llm.seen) == 1
 
 
 async def test_synonyms_capped(fake_llm):

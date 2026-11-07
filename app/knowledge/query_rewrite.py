@@ -3,6 +3,7 @@
 
 改写是增益不是闸门:解析失败/上游异常一律降级为 (原话, []),绝不挡检索。
 """
+import asyncio
 import json
 import re
 from dataclasses import dataclass
@@ -68,11 +69,20 @@ class RewriteResult:
     synonyms: list[str]
 
 
-async def rewrite_query(llm: "BaseChatModel", query: str) -> RewriteResult:
-    """改写成功 → (normalized, ≤5 个同义词);任何失败 → (query 原话, [])。绝不向上抛。"""
+async def rewrite_query(llm: "BaseChatModel", query: str, *,
+                        timeout: float | None = None) -> RewriteResult:
+    """改写成功 → (normalized, ≤5 个同义词);任何失败 → (query 原话, [])。绝不向上抛。
+
+    timeout 非 None 时给单次 LLM 外呼加 asyncio.wait_for:到点 asyncio.TimeoutError 由既有
+    except Exception 走降级,绝不挡检索(外层工具预算不能被改写吃光)。
+    """
     try:
-        msg = await llm.ainvoke([SystemMessage(content=QUERY_REWRITE_SYSTEM_PROMPT),
-                                 HumanMessage(content=query)])
+        messages = [SystemMessage(content=QUERY_REWRITE_SYSTEM_PROMPT),
+                    HumanMessage(content=query)]
+        if timeout is not None:
+            msg = await asyncio.wait_for(llm.ainvoke(messages), timeout)
+        else:
+            msg = await llm.ainvoke(messages)
         data = parse_json_object(msg.text)      # 容忍代码围栏;失败抛 ValueError
         # 字段必须真字符串(qa_extract 严格先例):dict/数值 str() 收敛成 "{'a': 1}"/"123" 当检索词,不如回退
         raw_normalized = data.get("normalized")

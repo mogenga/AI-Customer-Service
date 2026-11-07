@@ -9,7 +9,9 @@ fake 五件套全注入不出网(plain class,沿用 ch03 fake embedder/store 风
   免真外呼改写模型;ch03 回查 monkeypatch 手法沿用)
 - FakeSink 记录落池调用
 """
+import asyncio
 import json
+import time
 from dataclasses import dataclass, field
 
 import pytest
@@ -78,6 +80,19 @@ class FakeRewriter:
 
     async def ainvoke(self, messages):
         self.seen.append(list(messages))
+        return AIMessage(content=json.dumps(
+            {"normalized": self.normalized, "synonyms": self.synonyms}, ensure_ascii=False))
+
+
+class SlowRewriter:
+    """改写 LLM 挂住的 fake:睡 1s 再返回正常 JSON——工具必须靠改写超时降级回原话继续检索。"""
+
+    def __init__(self, normalized="标准问法", synonyms=None):
+        self.normalized = normalized
+        self.synonyms = list(synonyms or [])
+
+    async def ainvoke(self, messages):
+        await asyncio.sleep(1)
         return AIMessage(content=json.dumps(
             {"normalized": self.normalized, "synonyms": self.synonyms}, ensure_ascii=False))
 
@@ -195,6 +210,25 @@ async def test_synonyms_only_in_bm25_query(fake_stack, monkeypatch):
     assert len(fake_stack.store.calls) == 2
     for call in fake_stack.store.calls:
         assert call["query_text"] == "标准问法 同义A 同义B"        # 同义词只进 BM25 文本
+
+
+async def test_rewrite_timeout_degrades_and_retrieval_continues(monkeypatch):
+    """改写 LLM 挂住 → 改写自己的超时降级为原话,检索照常走完(不再整段被取消)。
+
+    观测点:results 非空、dense 用原话(embedder.texts)、不落池、总耗时 < 1s
+    (SlowRewriter 睡 1s,说明确实在 rewrite_timeout_seconds=0.05 处被掐断)。"""
+    _patch_repo(monkeypatch, {11: FakeRepoRow(11, "问", "答", "类")})
+    stack = FakeStack(settings=_stub_settings(rewrite_timeout_seconds=0.05),
+                      rewriter=SlowRewriter())
+    stack.store = FakeStore(hybrid=[(11, 0.05)])
+    stack.reranker = FakeReranker(ranked=[(0, 0.9)])
+    started = time.monotonic()
+    out = json.loads(await stack.tool().ainvoke({"keyword": "邮费多少钱"}))
+    elapsed = time.monotonic() - started
+    assert out["results"]
+    assert stack.embedder.texts == [["邮费多少钱"]]               # 原话驱动 dense
+    assert stack.sink.calls == []                                 # 不入池
+    assert elapsed < 1
 
 
 async def test_retrieval_gate_low_score(fake_stack, monkeypatch):

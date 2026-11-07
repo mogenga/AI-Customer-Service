@@ -89,6 +89,16 @@ def test_ch04_settings_defaults():
     assert s.faq_top_k == 10
 
 
+def test_rewrite_timeout_default_and_env_example():
+    """改写 LLM 独立超时:默认 8.0s(远小于 faq_tool_timeout_seconds 20s),
+    且 .env.example 记录该键(运维照样例敲得对)。"""
+    from pathlib import Path
+
+    assert Settings(**_base_kwargs()).rewrite_timeout_seconds == 8.0
+    text = (Path(__file__).resolve().parents[1] / ".env.example").read_text(encoding="utf-8")
+    assert "REWRITE_TIMEOUT_SECONDS" in text
+
+
 def test_ch06_settings_defaults():
     """ch06 分流器四配置:小模型缺省空(只用大模型)、升级阈值 0.6、
     扩写上限 4 条、预处理(消解/意图)单次超时 15 秒。"""
