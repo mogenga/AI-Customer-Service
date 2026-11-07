@@ -3,7 +3,8 @@
 
 ch05 五场景覆盖四条出口:闲聊(ainvoke 看终态+store 历史)、投诉(astream custom 收
 事件帧钉 reply→actions 次序)、知识路证据闸拦截(兜底话术,agent 不沾边)、知识路放行
-(证据进 system、答案引角标)、业务路多步 ReAct 环(两假工具三步收敛)。
+(证据进背景块 Human——ch07 D6,system 纯人设、答案引角标)、业务路多步 ReAct 环
+(两假工具三步收敛)。
 ch06 六场景钉售后两分支:纯政策(policy → 知识路 sources)、订单相关有单号(取单→
 多查询检索→售后 Agent 只绑 suggest_actions、refund 事件带 order_id)、订单相关无单号
 (首跑停在订单卡片 __interrupt__,resume 续跑恰落一轮)、取消(固定话术出口)、
@@ -195,10 +196,13 @@ async def test_knowledge_pass_end_to_end():
     final = result["messages"][-1]
     assert isinstance(final, AIMessage)
     assert "7 天无理由退货" in final.content and "[1]" in final.content
-    # 证据端到端进了 agent 的 system prompt(检索→闸→agent 注入全链打通)
+    # 证据端到端进了 agent 的背景块 Human(ch07 D6:system 纯人设,检索→闸→agent 全链打通)
     sys_msg = agent_model.seen[0][0]
     assert isinstance(sys_msg, SystemMessage)
-    assert "7 天无理由退货" in sys_msg.content and "0.87" in sys_msg.content
+    assert sys_msg.content == AGENT_KNOWLEDGE_SYSTEM_PROMPT
+    block = agent_model.seen[0][-1]
+    assert isinstance(block, HumanMessage)
+    assert "7 天无理由退货" in block.content and "0.87" in block.content
 
 
 async def test_intent_llm_defaults_to_llm():
@@ -268,7 +272,9 @@ async def test_after_sales_policy_scope_takes_knowledge_path():
     assert "7 天无理由退货" in state["messages"][-1].content
     sys_msg = agent_model.seen[0][0]
     assert isinstance(sys_msg, SystemMessage)
-    assert "0.87" in sys_msg.content                # 证据块注入(售后路同一套渲染)
+    block = agent_model.seen[0][-1]
+    assert isinstance(block, HumanMessage)
+    assert "0.87" in block.content                  # 证据块注入背景块(售后路同一套渲染)
 
 
 async def test_after_sales_order_with_id_fetch_retrieves_and_binds_suggest_only():
@@ -405,7 +411,9 @@ async def test_resolve_llm_completes_entity_before_slot():
     assert asr_calls == [["订单 1001 的耳机能退吗"]]
     sys_msg = agent_model.seen[0][0]
     assert isinstance(sys_msg, SystemMessage)
-    assert "1001" in sys_msg.content                # 消解→槽位→取单→注入全链打通
+    block = agent_model.seen[0][-1]
+    assert isinstance(block, HumanMessage)
+    assert "1001" in block.content                  # 消解→槽位→取单→背景块注入全链打通
 
 
 async def test_after_sales_retrieve_uses_expand_llm_queries():
@@ -422,3 +430,16 @@ async def test_after_sales_retrieve_uses_expand_llm_queries():
 
     assert asr_calls == [["七天无理由退货条件", "退货运费谁承担"]]
     assert result["expanded_queries"] == ["七天无理由退货条件", "退货运费谁承担"]
+
+
+# ── ch07:拓扑首站 assemble_ctx(spec §3)────────────────────────────────────
+
+def test_assemble_ctx_is_start_station():
+    """ch07 拓扑:assemble_ctx 节点在场且 START→assemble_ctx→resolve_ctx
+    (读锚点/投影/摘要表、分层降级触发归它,原 ch06 拓扑不变)。"""
+    graph, _, _, _ = _make_graph('{"intent": "闲聊", "confidence": 0.9}')
+    drawable = graph.get_graph()
+    assert "assemble_ctx" in drawable.nodes
+    edges = {(e.source, e.target) for e in drawable.edges}
+    assert ("__start__", "assemble_ctx") in edges
+    assert ("assemble_ctx", "resolve_ctx") in edges

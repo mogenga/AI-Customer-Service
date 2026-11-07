@@ -12,7 +12,6 @@ def _base_kwargs(**over):
         "llm_api_key": "sk-test",
         "llm_model": "deepseek-chat",
         "llm_temperature": 0.7,  # 钉死:_env_file=None 不挡 os.environ,环境变量会盖掉字段默认值
-        "history_token_budget": 3000,  # 同上
     }
     kw.update(over)
     return kw
@@ -20,7 +19,6 @@ def _base_kwargs(**over):
 
 def test_defaults():
     s = Settings(**_base_kwargs())
-    assert s.history_token_budget == 3000
     assert s.llm_temperature == 0.7
 
 
@@ -31,8 +29,7 @@ def test_required_fields_missing_raises(monkeypatch):
 
 
 def test_overrides():
-    s = Settings(**_base_kwargs(history_token_budget=100, llm_temperature=0.2))
-    assert s.history_token_budget == 100
+    s = Settings(**_base_kwargs(llm_temperature=0.2))
     assert s.llm_temperature == 0.2
 
 
@@ -111,3 +108,68 @@ def test_ch06_settings_overrides():
     assert s.intent_escalation_threshold == 0.75
     assert s.after_sales_max_queries == 3
     assert s.preprocess_timeout_seconds == 5.0
+
+
+def test_agent_max_steps_accepts_both_env_names(monkeypatch):
+    """环境变量两名并存:ch07 验收命令按 brief 原文写 MAX_AGENT_STEPS=3,
+    字段名派生的 AGENT_MAX_STEPS 同为合法名;缺省仍 5。
+
+    修复前只有 AGENT_MAX_STEPS 生效,MAX_AGENT_STEPS 被静默忽略,
+    演示预算静默变成 3250/2275/975(而非 5650/3954/1695)。"""
+    monkeypatch.delenv("AGENT_MAX_STEPS", raising=False)
+    monkeypatch.delenv("MAX_AGENT_STEPS", raising=False)
+    assert Settings(**_base_kwargs()).agent_max_steps == 5
+
+    monkeypatch.setenv("MAX_AGENT_STEPS", "3")
+    assert Settings(**_base_kwargs()).agent_max_steps == 3
+
+    monkeypatch.delenv("MAX_AGENT_STEPS")
+    monkeypatch.setenv("AGENT_MAX_STEPS", "4")
+    assert Settings(**_base_kwargs()).agent_max_steps == 4
+
+
+def test_rerank_top_k_rejects_non_positive():
+    """rerank_top_k 至少 1(终审 Minor):0 会让证据截取静默丢掉全部检索结果,
+    K=0 是配置错误不是「不截」开关。"""
+    assert Settings(**_base_kwargs()).rerank_top_k == 5
+    assert Settings(**_base_kwargs(rerank_top_k=1)).rerank_top_k == 1
+    with pytest.raises(ValidationError):
+        Settings(**_base_kwargs(rerank_top_k=0))
+
+
+def test_env_example_documents_ch07_knobs():
+    """I3 回归(终审):.env.example 与 Settings 同步——ch07 有实际取值/意义的字段都要在
+    样例里出现(可注释形式),退役的 HISTORY_TOKEN_BUDGET 不得残留。
+
+    这是轻量守卫(只查键名在场),不做 .env.example ↔ .env 的逐行镜像——样例文件允许
+    注释掉的可调旋钮,只保证「运维照样例敲名字敲得对」。"""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[1] / ".env.example").read_text(encoding="utf-8")
+    for key in ("LOG_FILE", "MODEL_CONTEXT_WINDOW", "MAX_OUTPUT_TOKENS",
+                "MAX_USER_INPUT_TOKENS", "MAX_AGENT_STEPS", "TOOL_RESULT_MAX_TOKENS",
+                "RERANK_TOP_K", "SUMMARY_TIMEOUT_SECONDS"):
+        assert key in text, f".env.example 缺 ch07 键 {key}"
+    assert "HISTORY_TOKEN_BUDGET" not in text, "退役键 HISTORY_TOKEN_BUDGET 不应留在样例里"
+
+
+def test_ch07_budget_defaults():
+    """ch07 上下文预算十二键:全部带默认值,后续任务(预算公式/分层/摘要/日志)按名消费。
+
+    默认窗口 65536(D7:验收 3 靠它,验收 2 用 env 显式压到 18000);各项预留之和
+    从窗口倒推 history_budget。超时 60.0 与 llm.py 客户端层 60s 双保险;log_file
+    空 = 仅 stdout(单测不写文件)。
+    """
+    s = Settings(**_base_kwargs())
+    assert s.model_context_window == 65536
+    assert s.max_output_tokens == 2000
+    assert s.max_user_input_tokens == 2000
+    assert s.tool_result_max_tokens == 1200
+    assert s.rerank_top_k == 5
+    assert s.layer1_ratio == 0.7
+    assert s.system_reserve_tokens == 900
+    assert s.evidence_item_reserve_tokens == 230
+    assert s.summary_reserve_tokens == 900
+    assert s.safety_margin_tokens == 1800
+    assert s.summary_timeout_seconds == 60.0
+    assert s.log_file == ""

@@ -1,6 +1,7 @@
 # app/core/config.py
 from functools import lru_cache
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -13,7 +14,6 @@ class Settings(BaseSettings):
     llm_base_url: str
     llm_api_key: str
     llm_model: str
-    history_token_budget: int = 3000
     llm_temperature: float = 0.7
 
     # ── ch02:数据库与工具 ──
@@ -49,7 +49,10 @@ class Settings(BaseSettings):
     faq_tool_timeout_seconds: float = 20.0  # query_faq 单独超时预算:含改写 LLM+embed+hybrid+rerank 多外呼,通用 5s 撑不住且重试 ×3
 
     # ── ch05:LangGraph 编排(主力 Agent 双停止条件)──
-    agent_max_steps: int = 5        # agent 单轮工具调用步数上限:触顶不再 bind_tools 强制收敛
+    # 环境变量两名并存:Settings 字段名生成 AGENT_MAX_STEPS,ch07 验收命令原文用
+    # MAX_AGENT_STEPS——两名都认(别名,同时存在时字段名派生名优先),避免写错名时预算静默缩水
+    agent_max_steps: int = Field(5, validation_alias=AliasChoices(
+        "AGENT_MAX_STEPS", "MAX_AGENT_STEPS"))  # agent 单轮工具调用步数上限:触顶不再 bind_tools 强制收敛
     agent_max_tokens: int = 20000   # agent 单轮 token 消耗上限:触顶同上(防跑飞烧钱)
 
     # ── ch06:分流器(意图识别 / 指代消解 / Query 扩写 / 售后子流程)──
@@ -57,6 +60,20 @@ class Settings(BaseSettings):
     intent_escalation_threshold: float = 0.6  # 小模型置信度达到该值才采用,否则升级大模型
     after_sales_max_queries: int = 4        # Query 扩写上限(条/轮)
     preprocess_timeout_seconds: float = 15.0  # 指代消解/意图识别的单次 LLM 超时预算
+
+    # ── ch07:会话上下文管理(预算从窗口倒推,spec D7)──
+    model_context_window: int = 65536        # 部署模型上下文窗口:预算公式起点;真实窗口更小须随之下调
+    max_output_tokens: int = 2000            # 输出预留:给本轮回复留的 token
+    max_user_input_tokens: int = 2000        # 当前句预留;超过入口 400 拒绝(D12),层 1 原话一字不压的前提
+    tool_result_max_tokens: int = 1200       # 工具结果入 state 前截断阈值(D11),×agent_max_steps 封 ReAct 峰值
+    rerank_top_k: int = Field(5, ge=1)       # 证据截到 top K(D13);faq_top_k 仍管召回条数,两键分工
+    layer1_ratio: float = 0.7                # 层 1 占 history_budget 的比例,余数归层 2
+    system_reserve_tokens: int = 900         # system prompt 预留;启动自检打印实测值校准口径(D9)
+    evidence_item_reserve_tokens: int = 230  # 单条证据预留,×rerank_top_k 计入
+    summary_reserve_tokens: int = 900        # 梗概投影预留
+    safety_margin_tokens: int = 1800         # 安全余量:cl100k 对中文估算偏差的兜底
+    summary_timeout_seconds: float = 60.0    # 摘要单次外呼超时(asyncio.wait_for),与 llm.py 客户端层 60s 双保险
+    log_file: str = ""                       # 日志落盘路径;空 = 仅 stdout(单测不写文件)
 
     @property
     def db_url(self) -> URL:

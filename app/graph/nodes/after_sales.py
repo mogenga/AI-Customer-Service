@@ -50,6 +50,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import StreamWriter, interrupt
 
 from app.core.config import Settings
+from app.graph.nodes.retrieval import cap_evidence
 from app.graph.prompts import AFTER_SALES_CANCEL_REPLY
 from app.graph.state import ChatGraphState, Toolkit
 from app.knowledge.query_expand import expand_query
@@ -214,7 +215,9 @@ def make_after_sales_retrieve_node(settings: Settings, expand_llm: BaseChatModel
     (expand_llm None = 不扩写,单查询原话)再调多查询工具;扩写超时/异常单独兜住,
     降级为单查询原话后**继续调检索工具**(扩写是增益不是闸门);policy scope 或工具
     缺席 → 与 ch05 retrieve_knowledge 同款 query_faq 单路降级。两工具出参同形,证据/
-    sources/evidence_pooled 口径逐字同 retrieve_knowledge:检索调用/出参异常或超时一律
+    sources/evidence_pooled 口径逐字同 retrieve_knowledge(含 D13 证据截断:按排名键 n 截
+    rerank_top_k,知识路/售后路同 helper——售后证据同样进背景块,D7 预算项两路都要成立);
+    检索调用/出参异常或超时一律
     {"evidence": []},绝不向图抛异常;evidence_pooled = (hint == _HINT_GATE),只有检索
     闸这一源真落了池,绝不谎报「已入池」。扩写受 preprocess_timeout_seconds、检索受
     faq_tool_timeout_seconds 预算,到点各自降级。
@@ -257,6 +260,11 @@ def make_after_sales_retrieve_node(settings: Settings, expand_llm: BaseChatModel
                         settings.faq_tool_timeout_seconds)
                 payload = json.loads(raw)
                 results = payload.get("results") or []
+                # ch07 D13:与 retrieve_knowledge 同源同口径——按排名键 n 截
+                # rerank_top_k(出参是 interleave 交错序,按位置切会丢第 2 名);
+                # 售后路证据同样进背景块,D7 的 rerank_top_k×evidence_item 预留
+                # 只有两路都截才成立。sources 与 evidence 同源同步缩。
+                results = cap_evidence(results, settings.rerank_top_k)
                 hint = payload.get("hint")
             except Exception:  # noqa: BLE001 —— 工具挂/超时/RerankInvalidError/出参坏都降级,不炸图
                 logger.warning("[node:after_sales_retrieve] 检索调用/出参异常或超时"

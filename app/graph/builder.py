@@ -5,7 +5,7 @@
 
     START
       ▼
-    resolve_ctx ──► classify_intent ──(route_by_intent)──┬─► retrieve_knowledge ──► confidence_gate
+    assemble_ctx ──► resolve_ctx ──► classify_intent ──(route_by_intent)──┬─► retrieve_knowledge ──► confidence_gate
                                                           │                                        │(gate_route)
                                                           │                        过 ─► agent ◄────┘
                                                           │                        拦 ─► fallback_reply
@@ -33,6 +33,8 @@ llm(生产侧意图用 temperature=0 的独立实例);resolve_llm None → resol
 (单测/降级形态,消解是增益不是闸门);intent_small_llm 注入则小模型先判、低置信升级
 大模型;expand_llm None → 售后检索不扩写、单查询原话。工具绑定面/停止条件等闭包依赖
 由各 make_* 工厂注入;业务工具与多查询检索工具/订单卡片候选每轮经 Toolkit 注入。
+ch07 起拓扑首站是 assemble_ctx(ctx_store/summarizer 缺省 None = InMemory 单测形态:
+全空 snapshot 全量层 1、不触发摘要;生产装配归 Task 12)。
 recursion_limit 不在此配——归服务层每调用 config 携带。
 """
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -51,6 +53,7 @@ from app.graph.nodes.after_sales import (
     route_after_slot,
 )
 from app.graph.nodes.agent import make_agent_node, make_tools_node, route_after_agent
+from app.graph.nodes.context import make_assemble_ctx
 from app.graph.nodes.preprocess import (
     make_classify_intent,
     make_resolve_ctx,
@@ -68,7 +71,8 @@ def build_graph(*, llm: BaseChatModel, settings: Settings, store: SessionStore,
                 checkpointer=None, intent_llm: BaseChatModel | None = None,
                 resolve_llm: BaseChatModel | None = None,
                 intent_small_llm: BaseChatModel | None = None,
-                expand_llm: BaseChatModel | None = None) -> CompiledStateGraph:
+                expand_llm: BaseChatModel | None = None,
+                ctx_store=None, summarizer=None) -> CompiledStateGraph:
     """组装并编译整机图(checkpointer 缺省 InMemorySaver:单测/无持久化形态)。"""
     if intent_llm is None:
         intent_llm = llm
@@ -85,6 +89,7 @@ def build_graph(*, llm: BaseChatModel, settings: Settings, store: SessionStore,
     builder = StateGraph(ChatGraphState)
 
     # 节点注册名逐字(名字即拓扑契约,路由函数返回值按名字寻址)
+    builder.add_node("assemble_ctx", make_assemble_ctx(ctx_store, settings, summarizer))
     builder.add_node("resolve_ctx", resolve_node)
     builder.add_node("classify_intent", classify_node)
     builder.add_node("retrieve_knowledge", make_retrieve_knowledge(settings))
@@ -102,7 +107,8 @@ def build_graph(*, llm: BaseChatModel, settings: Settings, store: SessionStore,
     builder.add_node("log_turn", make_log_turn(store))
 
     # 边逐条连(五条条件边 + 固定边,五出口终汇 log_turn)
-    builder.add_edge(START, "resolve_ctx")
+    builder.add_edge(START, "assemble_ctx")
+    builder.add_edge("assemble_ctx", "resolve_ctx")
     builder.add_edge("resolve_ctx", "classify_intent")
     builder.add_conditional_edges("classify_intent", route_by_intent)
     builder.add_conditional_edges("after_sales_slot", route_after_slot)

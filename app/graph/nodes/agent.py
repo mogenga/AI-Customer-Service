@@ -17,27 +17,62 @@ legal 中剔除(退款表单必须带单,不发不可提交的按钮);actions �
 
 自评闸沿 ch04 契约:最终收敛文本(无 tool_calls)以「【无法回答】」开头 → low_conf_sink
 落池(best-effort,None 跳过),拒答文本此时已对用户完整流出。token 计量:优先 provider
-的 usage_metadata.total_tokens,无计量场景(fake 单测/未回计量)用 tiktoken cl100k 近似,
-与 trimmer 同口径。
+的 usage_metadata.total_tokens,无计量场景(fake 单测/未回计量)用 cl100k 近似——
+口径全链路唯一,一律走 app/core/tokens.count_tokens(D9;ch02 裁剪模块的旧计数器
+已收敛到此,裁剪模块随本章退役)。
 
-喂模型前孤儿消毒(R1 评审裁定,移植 ch02 ChatService 同款):断连/异常落在 agent→tools
+喂模型拼装(D6,agent 每一步含 ReAct 步 2+ 同形,装配顺序逐字):
+
+    [System(按路由取人设,纯净无变量块)]
+    [trim_messages(model_history)]        ← 层 2 半压 + 层 1 原文 + 本轮 Human(尾)
+    [Human(背景块:早期梗概投影 + 检索证据 + 订单数据 + 今天日期,按需出现)]
+    [本轮在途 ReAct:AI(tool_calls)→Tool→…](turn_messages[1:],剔首条本轮 Human)
+
+本轮用户原话不再单独重建——它是 model_history 的尾条(assemble_ctx 组装契约),杜绝
+「同一句话以两个对象入列」。证据块/订单数据块/日期从 system 挪进背景块(D6):system
+每轮字面稳定,上游前缀缓存不废;三路注入内容全空就不加块(业务路裸 system 与现状同形)。
+背景块 Human role,OpenAI 兼容上游接受连续 Human。
+
+滑窗兜底(D8):锚点按整轮切层正常永远装得下,langchain trim_messages 只是组装最后一道
+保险(异常巨轮兜底)。strategy="last" 保最新;start_on="human" 保证保留窗从 Human 起步
+——层 2/层 1 按 D2 对齐合并后工具组内部有序,从 Human 边界裁切永不裁出孤儿 ToolMessage
+(裁切点若落在组内,起步非 Human 的组被整组前剔);**不用 end_on**——那会把最新 assistant
+终稿裁掉。max_tokens 取 compute_history_budget().history(安全网口径:各带由锚点保证
+装得下,这里只防异常);System 外置不参与 trim,token_counter 与 D9 唯一口径同源。
+
+孤儿消毒(R1 评审裁定,移植 ch02 ChatService 同款):断连/异常落在 agent→tools
 窗口时,checkpointer 残留「AI(tool_calls) 无回执」半轮,原样回灌给上游会 400 且该会话
 每轮复现。每次 LLM 调用前对喂给模型的 messages 副本消毒:合成回执 ToolMessage **就地
 插到孤儿 AIMessage 之后**(R2 复审更正:tool 须紧跟带 tool_calls 的 assistant——下轮
 HumanMessage 经 add_messages 已排在孤儿之后,补尾得 [..., AI(tc), Human, Tool] 照样
-400);只动副本(重建新列表)、不回写、不经 log_turn 落库。
+400);只动副本(重建新列表)、不回写、不经 log_turn 落库(D18:消毒对象 = 组装产物
+model_history + 在途段拼出的副本,语义不变)。
+
+tools 节点(D11):真工具结果在合成 ToolMessage **入 state 之前**按
+tool_result_max_tokens 截断(尾部替换「…[截断]」)——D7 预算公式的 ReAct 峰值项
+(×agent_max_steps)才真正封顶,checkpoint 里也不留巨型结果;suggest_actions 拦截回执
+是合成短文本,不经截断。
 """
 import json
 import logging
 from datetime import date
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langchain_core.messages.utils import trim_messages
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from langgraph.types import StreamWriter
 
 from app.core.config import Settings
+from app.core.tokens import count_tokens
 from app.graph.prompts import (
     AGENT_AFTER_SALES_SYSTEM_PROMPT,
     AGENT_BUSINESS_SYSTEM_PROMPT,
@@ -45,7 +80,7 @@ from app.graph.prompts import (
     VALID_ACTIONS,
 )
 from app.graph.state import ChatGraphState, Toolkit
-from app.services.trimmer import _default_counter, trim_history
+from app.services.context_budget import compute_history_budget
 from app.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -57,6 +92,21 @@ _REFUSAL_MARKER = "【无法回答】"
 
 # 孤儿消毒的合成回执正文(断连时合成 cancelled 回执,ch02 ChatService 语义移植)
 _CANCELLED_RESULT = json.dumps({"error": "cancelled"}, ensure_ascii=False)
+
+# 工具结果截断(D11)的尾部标记
+_TRUNCATION_SUFFIX = "…[截断]"
+
+# model_ctx 逐条行(D10)的角色名与截断宽度
+_ROLE_NAMES: dict[type, str] = {SystemMessage: "系统", HumanMessage: "用户",
+                                AIMessage: "客服", ToolMessage: "工具"}
+_TOOL_LINE_CHARS = 80
+
+
+def _list_tokens(messages: list[BaseMessage]) -> int:
+    """消息列表 token 估算(D9 唯一口径):trim_messages 的 token_counter 与 model_ctx
+    的 window_tokens/total_est 共用本函数——预算与留痕同源,log == 实发口径。"""
+    return sum(count_tokens(m.text if isinstance(m.text, str) else str(m.text))
+               for m in messages)
 
 
 def _sanitize_orphan_tool_calls(messages: list[BaseMessage]) -> list[BaseMessage]:
@@ -144,34 +194,75 @@ def _order_block(state: ChatGraphState) -> str:
 
 
 def _system_prompt(state: ChatGraphState) -> str:
-    """按路由选 system prompt:knowledge 追加证据块;after_sales 换售后 prompt 并追加
-    订单数据块 + 证据块(渲染与知识路同一套 [n] 角标逻辑);其余路原样,不带注入块。"""
+    """按路由选纯人设 system prompt(ch07 D6):证据块/订单数据块已从 system 摘除
+    (挪去背景块 Human,见 _context_block),三路逐字等于 prompts 常量——system 每轮
+    字面稳定,上游前缀缓存不废。"""
     route = state.get("route")
-    evidence = state.get("evidence") or []
     if route == "after_sales":
-        prompt = AGENT_AFTER_SALES_SYSTEM_PROMPT + _order_block(state)
-        return prompt + _evidence_block(evidence) if evidence else prompt
+        return AGENT_AFTER_SALES_SYSTEM_PROMPT
     if route != "knowledge":
         return AGENT_BUSINESS_SYSTEM_PROMPT
-    return (AGENT_KNOWLEDGE_SYSTEM_PROMPT + _evidence_block(evidence) if evidence
-            else AGENT_KNOWLEDGE_SYSTEM_PROMPT)
+    return AGENT_KNOWLEDGE_SYSTEM_PROMPT
+
+
+def _context_block(state: ChatGraphState) -> str:
+    """背景块(D6,Human role):早期梗概投影 + 检索证据块 + 订单数据块(含今天日期)
+    按需拼装——三部分各自空缺就跳过(证据空不铺块头、查单没跑不铺订单块),整体为空
+    返回空串(调用侧据此不加块:业务路裸 system 与现状同形,无块轮连第二条 Human 都没有)。"""
+    parts: list[str] = []
+    summary = state.get("ctx_summary") or ""
+    if summary:
+        parts.append("## 早期对话梗概(背景,供参考)\n" + summary)
+    evidence = state.get("evidence") or []
+    if evidence:
+        parts.append(_evidence_block(evidence))
+    order = _order_block(state)
+    if order:
+        parts.append(order)
+    return "\n\n".join(parts)
+
+
+def _truncate_tool_result(tmsg: ToolMessage, limit: int) -> ToolMessage:
+    """D11:工具结果按 tool_result_max_tokens 截断(仅真工具结果走这里;suggest_actions
+    拦截回执是合成短文本,不经本函数)。按字符等比折算保留量:estimate = 字符总数 ×
+    limit / token 估算(防除零、估出 <1 兜 1),尾部替换「…[截断]」——截断在入 state
+    前发生,ReAct 峰值(D7 公式 ×agent_max_steps 项)才真正被封顶,checkpoint 同样
+    不留巨型结果。"""
+    text = tmsg.text if isinstance(tmsg.text, str) else str(tmsg.text)
+    tokens = count_tokens(text)
+    if tokens <= limit:
+        return tmsg
+    estimate = int(len(text) * limit / tokens) if tokens > 0 else 1
+    if estimate < 1:
+        estimate = 1
+    return ToolMessage(content=text[:estimate] + _TRUNCATION_SUFFIX,
+                       tool_call_id=tmsg.tool_call_id)
+
+
+def _model_ctx_line(m: BaseMessage) -> str:
+    """model_ctx 逐条行(D10)的消息侧渲染:带 tool_calls 的 AI 渲染申请单计数
+    (客服: (工具调用 2 项));工具回执只留前 80 字;其余全文。"""
+    if isinstance(m, AIMessage) and m.tool_calls:
+        return f"(工具调用 {len(m.tool_calls)} 项)"
+    text = m.text if isinstance(m.text, str) else str(m.text)
+    return text[:_TOOL_LINE_CHARS] if isinstance(m, ToolMessage) else text
 
 
 def _usage_tokens(acc: AIMessageChunk | None, in_messages: list[BaseMessage]) -> int:
     """本步 token 消耗:优先 provider 的 usage_metadata.total_tokens(chunk 相加时
-    langchain 自动合并);无计量时 tiktoken cl100k 对输入各消息文本+输出正文近似。"""
+    langchain 自动合并);无计量时 cl100k 对输入各消息文本+输出正文近似(D9 同款口径)。"""
     usage = acc.usage_metadata if acc is not None else None
     if usage and usage.get("total_tokens") is not None:
         return int(usage["total_tokens"])
-    count = _default_counter()
     out_text = acc.text if acc is not None else ""
-    in_text = sum(count(m.text if isinstance(m.text, str) else str(m.text)) for m in in_messages)
-    return in_text + count(out_text)
+    return _list_tokens(in_messages) + count_tokens(out_text)
 
 
 def make_agent_node(llm: BaseChatModel, settings: Settings):
     """agent 节点(闭包注入 LLM 与 Settings);LangGraph 注入 config(RunnableConfig,
-    configurable 里取 Toolkit/thread_id)与 writer(StreamWriter,发 SSE 事件帧)。"""
+    configurable 里取 Toolkit/thread_id)与 writer(StreamWriter,发 SSE 事件帧)。
+    滑窗预算(D8 安全网口径)在闭包里算一次,节点热路径零重复计算(context 节点同款)。"""
+    history_budget = compute_history_budget(settings).history
 
     async def agent(state: ChatGraphState, config: RunnableConfig, writer: StreamWriter) -> dict:
         configurable = config["configurable"]
@@ -182,8 +273,31 @@ def make_agent_node(llm: BaseChatModel, settings: Settings):
         over_limit = (state.get("agent_steps", 0) >= settings.agent_max_steps
                       or state.get("agent_tokens", 0) >= settings.agent_max_tokens)
 
+        # D6 拼装(每一步含 ReAct 步 2+ 同形):
+        #   [System(纯人设)] + [trim_messages(model_history)] + [Human(背景块,按需)]
+        #   + [本轮在途 ReAct = turn_messages[1:](剔首条 resolve_ctx 的本轮 Human)]
+        # 本轮用户原话是 model_history 的尾条(assemble_ctx 组装契约),不单独重建;
+        # trim 兜底见模块 docstring D8 注(strategy=last/start_on=human、不用 end_on)。
+        history = trim_messages(
+            list(state.get("model_history") or []),
+            max_tokens=history_budget,
+            strategy="last",
+            start_on="human",
+            token_counter=_list_tokens,
+        )
+        # 防御性兜底(C2):本轮问题若不在组装历史尾部(空历史/上游退化/历史错位),
+        # 在这里补一条 Human——问题绝不丢;尾条恰为本轮原话(正常契约)则零动作,
+        # 不让同一句话以两个对象入列。
+        user_message = state.get("user_message") or ""
+        if user_message and not (history and isinstance(history[-1], HumanMessage)
+                                 and history[-1].text == user_message):
+            history = [*history, HumanMessage(content=user_message)]
+        block = _context_block(state)
         messages: list[BaseMessage] = [SystemMessage(content=_system_prompt(state))]
-        messages += trim_history(list(state.get("messages") or []), settings.history_token_budget)
+        messages += history
+        if block:
+            messages.append(HumanMessage(content=block))
+        messages += list(state.get("turn_messages") or [])[1:]
 
         # 孤儿消毒(R2 复审更正):合成回执**就地插到孤儿 AIMessage 之后**——下轮
         # HumanMessage 经 add_messages 已排在孤儿之后,补尾得 [..., AI(tc), Human, Tool]
@@ -197,6 +311,19 @@ def make_agent_node(llm: BaseChatModel, settings: Settings):
         only_suggest = over_limit or state.get("route") == "after_sales"
         caller = (llm.bind_tools([suggest_actions]) if only_suggest
                   else llm.bind_tools(list(toolkit.business_tools) + [suggest_actions]))
+
+        # model_ctx 留痕(D10,调模型前打实际发出的):一行头(会话/路由/梗概字数/滑窗
+        # 条数与 token/整体估算)+ 梗概全文行 + 实际消息列表逐条 #k 行(log == prompt)
+        summary = state.get("ctx_summary") or ""
+        logger.info(
+            "%s",
+            "\n".join(
+                [f"[ctx:model_ctx] thread={thread_id} route={state.get('route')} "
+                 f"summary_chars={len(summary)} window_msgs={len(history)} "
+                 f"window_tokens={_list_tokens(history)} total_est={_list_tokens(messages)}",
+                 f"summary={summary or '-'}",
+                 *[f"#{k} {_ROLE_NAMES.get(type(m), type(m).__name__)}: {_model_ctx_line(m)}"
+                   for k, m in enumerate(messages)]]))
 
         acc: AIMessageChunk | None = None
         async for chunk in caller.astream(messages, config):
@@ -233,7 +360,7 @@ def make_agent_node(llm: BaseChatModel, settings: Settings):
 def make_tools_node(settings: Settings):
     """tools 节点(闭包注入 Settings):逐个消化最后一条 AIMessage 的 tool_calls。
     suggest_actions 拦截合成 ToolMessage 不真执行;其余交 ToolRegistry(永不抛契约),
-    给前端发 running/done 状态帧。"""
+    给前端发 running/done 状态帧;真工具结果入 state 前按 tool_result_max_tokens 截断(D11)。"""
 
     async def tools(state: ChatGraphState, config: RunnableConfig, writer: StreamWriter) -> dict:
         toolkit: Toolkit = config["configurable"]["toolkit"]
@@ -263,7 +390,8 @@ def make_tools_node(settings: Settings):
                 writer({"type": "tool", "name": tc.get("name", ""), "status": "running"})
                 tmsg, ok = await registry.execute(tc)
                 writer({"type": "tool", "name": tc.get("name", ""), "status": "done", "ok": ok})
-                tmsgs.append(tmsg)
+                # D11:截断在入 state 前发生(ReAct 峰值真封顶;拦截回执是合成短文本,不经此)
+                tmsgs.append(_truncate_tool_result(tmsg, settings.tool_result_max_tokens))
 
         out: dict = {"messages": tmsgs, "turn_messages": tmsgs}
         if actions:

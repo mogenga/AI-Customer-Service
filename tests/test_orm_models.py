@@ -1,7 +1,14 @@
-"""ORM 与 sql/ch04.sql DDL 对齐:表名/列名/ENUM 值逐一对上(ch04 起 ORM 先行,灌表靠存量卷手工 DDL)。"""
-from sqlalchemy.dialects.mysql import INTEGER
+"""ORM 与 sql/ch04.sql、sql/ch07-ddl.sql、sql/ch07-layers.sql DDL 对齐:表名/列名/约束名逐一对上。"""
+from sqlalchemy import Text, UniqueConstraint
+from sqlalchemy.dialects.mysql import BIGINT, INTEGER
 
-from app.db.models import Base, FaithCaseORM, LowConfidenceQuestionORM
+from app.db.models import (
+    Base,
+    ConversationORM,
+    ConversationSummaryORM,
+    FaithCaseORM,
+    LowConfidenceQuestionORM,
+)
 
 
 def test_new_tables_registered():
@@ -36,3 +43,36 @@ def test_indexes_match_ddl():
     assert key_sets(LowConfidenceQuestionORM) == {("source",), ("created_at",)}
     # faith_cases:idx_status / idx_last_seen_at(uk_eval_id 是 UniqueConstraint,不在 indexes)
     assert key_sets(FaithCaseORM) == {("status",), ("last_seen_at",)}
+
+
+def test_conversation_new_columns():
+    """ch07 三列可空:summary 投影(Text)+ 两个锚点(BIGINT UNSIGNED)。
+
+    可空是 DDL 语义:老会话行没摘要没锚点,分层全部退化为层 1 原文。
+    """
+    cols = {c.name: c for c in ConversationORM.__table__.columns}
+    assert isinstance(cols["summary"].type, Text) and cols["summary"].nullable is True
+    for name in ("summary_upto_msg_id", "layer1_from_msg_id"):
+        col = cols[name]
+        assert isinstance(col.type, BIGINT) and col.type.unsigned is True
+        assert col.nullable is True
+
+
+def test_conversation_summary_orm_columns():
+    """conversation_summaries:表名/列名/约束名逐字对齐 ch07-layers.sql,防 ORM 静默漂移。"""
+    assert ConversationSummaryORM.__tablename__ == "conversation_summaries"
+    cols = {c.name: c for c in ConversationSummaryORM.__table__.columns}
+    assert set(cols) == {"id", "conversation_id", "seq", "from_msg_id", "upto_msg_id",
+                         "content", "created_at"}
+    # DDL 权威:seq 是 INT(有符号),其余 id 列是 BIGINT UNSIGNED
+    assert isinstance(cols["seq"].type, INTEGER) and cols["seq"].type.unsigned is False
+    for name in ("id", "conversation_id", "from_msg_id", "upto_msg_id"):
+        col = cols[name]
+        assert isinstance(col.type, BIGINT) and col.type.unsigned is True
+    # uk_conv_seq(conversation_id, seq):一段一行只追加的唯一性所在
+    uks = [c for c in ConversationSummaryORM.__table__.constraints if isinstance(c, UniqueConstraint)]
+    assert len(uks) == 1 and uks[0].name == "uk_conv_seq"
+    assert tuple(c.name for c in uks[0].columns) == ("conversation_id", "seq")
+    # idx_conv_upto(conversation_id, upto_msg_id):按会话拉全部段落拼投影的路径
+    idx = {i.name: tuple(c.name for c in i.columns) for i in ConversationSummaryORM.__table__.indexes}
+    assert idx == {"idx_conv_upto": ("conversation_id", "upto_msg_id")}

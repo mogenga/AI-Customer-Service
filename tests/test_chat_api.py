@@ -23,12 +23,13 @@ from app.services.session_store import InMemorySessionStore
 from tests.fakes import ScriptedChatModel
 
 
-def _settings():
+def _settings(**overrides):
     return Settings(
         _env_file=None,  # 封闭化:防真实 .env 串味
         llm_base_url="https://api.deepseek.com",
         llm_api_key="sk-test",
         llm_model="deepseek-chat",
+        **overrides,
     )
 
 
@@ -81,10 +82,10 @@ class NumericIdStore(InMemorySessionStore):
         return await super().get_or_create(cid_hint, user_id)
 
 
-def _app(chat_model, store=None, toolkit_builder=None, intent_model=None):
+def _app(chat_model, store=None, toolkit_builder=None, intent_model=None, settings=None):
     """create_app 注入形态:store 缺省 InMemory(不建引擎、lifespan 不 ping,DB 零依赖)。"""
     return create_app(
-        _settings(),
+        settings or _settings(),
         chat_model=chat_model,
         intent_model=intent_model,
         store=store or InMemorySessionStore(),
@@ -145,6 +146,27 @@ async def test_empty_message_422():
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         resp = await client.post("/api/chat", json={"message": ""})
     assert resp.status_code == 422
+
+
+async def test_chat_rejects_overlong_input():
+    """D12:入口第一件事按 count_tokens 判超长(max_user_input_tokens=10 压小构造),
+    超 → 400「消息过长…请拆开说」且不触存储层;原话一字不截,不让超长句进图。"""
+    store = RecordingUserStore()
+    app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊", "confidence": 0.9}')]),
+               store=store, settings=_settings(max_user_input_tokens=10))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        overlong = await client.post("/api/chat", json={"message": "你好" * 20})   # 约 40 token
+        assert overlong.status_code == 400
+        detail = overlong.json()["detail"]
+        assert "请拆开说" in detail
+        assert "上限 10" in detail                       # 上限值原样回显,便于用户理解
+        assert store.seen_user_ids == []                 # 先于 ensure_conversation,不碰存储
+
+        async with client.stream("POST", "/api/chat", json={"message": "你好"}) as resp:
+            assert resp.status_code == 200               # 正常长度照常 200
+            events = await _read_sse_events(resp)
+    assert [e["type"] for e in events] == ["meta", "reply", "done"]
 
 
 async def test_upstream_down_before_first_chunk_502():

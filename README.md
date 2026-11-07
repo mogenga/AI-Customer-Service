@@ -1,3 +1,266 @@
+# ch07 会话上下文管理(三层结构 + 后台异步摘要)
+
+> ch07 把 ch02 起的一刀切滑窗(`trim_history` + `HISTORY_TOKEN_BUDGET`)升级为三层上下文:
+> **层 1** 附近原文、**层 2** 中距半压(assistant 截 60 字、工具组折一行)、**层 3** 远期分段梗概;
+> 边界是两个锚点 id(`summary_upto_msg_id` / `layer1_from_msg_id`),降级只挪 id 不搬数据。
+> 层 2 超预算时在后台起摘要任务(不阻塞当轮回复),压完追加新段、推进锚点、重建投影。
+> token 预算全部从模型窗口倒推(可配置),`log/app.log` 每轮留 `model_ctx` / `history_ctx`。
+> 前端新增会话侧栏(列表 / 新对话 / 切换回载 / 静默降级)与两个只读接口。
+
+## 启动与建库
+
+```bash
+cp .env.example .env   # 若已配置 .env 则跳过
+uv sync
+docker compose up -d   # MySQL 8.4 @3307 + Milvus standalone @19530
+uv run python -m app.jobs.build_knowledge --rebuild   # 知识库为空(跑过测试/评估)时恢复 43 块演示态
+
+# ch07 两个 DDL 按文件头「第一步/第二步」依次 apply(每个库一次;compose 的 initdb 只挂
+# 了 ch02/ch03 两个文件,ch07 这两个不在首建自动执行之列)
+docker exec -i cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service < sql/ch07-ddl.sql
+docker exec -i cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service < sql/ch07-layers.sql
+```
+
+ch07 新增配置(均可不配,走缺省;改这里 = 改预算公式的每一项):
+
+| 配置项 | 缺省 | 含义 |
+|---|---|---|
+| `MODEL_CONTEXT_WINDOW` | `65536` | 部署模型上下文窗口,**预算公式起点**;真实窗口更小须随之下调 |
+| `MAX_OUTPUT_TOKENS` | `2000` | 输出预留 |
+| `MAX_USER_INPUT_TOKENS` | `2000` | 当前句预留;超过在 `/api/chat` 入口 400「消息过长…请拆开说」 |
+| `AGENT_MAX_STEPS` | `5` | ReAct 步数上限(×`TOOL_RESULT_MAX_TOKENS` 封本轮瞬时峰值) |
+| `TOOL_RESULT_MAX_TOKENS` | `1200` | 工具结果入 state 前截断阈值 |
+| `RERANK_TOP_K` | `5` | 证据截到 top K(`FAQ_TOP_K=10` 仍管召回条数,两键分工) |
+| `LOG_FILE` | `.env` 里 `log/app.log` | 文件日志(10MB×5 轮转);留空 = 仅 stdout |
+
+预算公式(`app/services/context_budget.py`,全部取自上面这些键,无硬编码常量):
+
+```
+history = window − 输出预留 − 当前句预留 − 步数×工具结果预留
+          − system 预留(900) − topK×证据预留(230) − 梗概预留(900) − 安全余量(1800)
+layer1  = int(history × 0.7)        # 演示配置下 3954(int 截断,不是四舍五入)
+layer2  = int(history × 0.3)        # 演示配置下 1695
+```
+
+**日志落盘**:`LOG_FILE=log/app.log` 生效时 `setup_logging` 给 root 挂轮转文件 handler
+(目录自动建),启动命令不再需要 `basicConfig` 内联 hack;节点行直接:
+
+```bash
+tail -f log/app.log
+```
+
+**标准启动命令**(`NO_PROXY` 前缀防本机注册表系统代理被 httpx 拾取):
+
+```bash
+NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run uvicorn app.main:app --port 8000
+```
+
+要看控制台也出节点行时用(ch06 同款写法,`log_config=None` 不压 root handler):
+
+```bash
+NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python -c \
+  "import logging; logging.basicConfig(level=logging.INFO); import uvicorn; uvicorn.run('app.main:app', port=8000, log_config=None)"
+```
+
+## 验收 2:演示配置全链路级联(压缩 → 摘要 → 回指)
+
+> 新会话的两个锚点(`summary_upto_msg_id` / `layer1_from_msg_id`)建会话时都是 NULL。
+> 装配节点在真实 store 形态下把 `summary_upto is None` 归一为 0(「尚未压过任何摘要」,
+> 仅内存、不落库),**全新会话从第一轮起就会在层 1 超预算时自动降级、层 2 超预算时自动
+> 触发摘要**,无需任何手工 SQL。
+> 真实锚点由首次降级(`layer1_from_msg_id`)与首段摘要(`summary_upto_msg_id`)自然落库。
+
+`MODEL_CONTEXT_WINDOW=18000` 把滑窗压到 5650 token(层 1=3954、层 2=1695),天然演示三层。
+启动日志 `[ctx:budget]` 应打出这三个数:
+
+```bash
+NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 \
+MODEL_CONTEXT_WINDOW=18000 MAX_OUTPUT_TOKENS=2000 MAX_USER_INPUT_TOKENS=2000 \
+MAX_AGENT_STEPS=3 TOOL_RESULT_MAX_TOKENS=1200 RERANK_TOP_K=5 PREPROCESS_TIMEOUT_SECONDS=90 \
+uv run python -c "import logging; logging.basicConfig(level=logging.INFO); import uvicorn; uvicorn.run('app.main:app', port=8000, log_config=None)" \
+  > /tmp/ch07_demo.log 2>&1 &
+grep "ctx:budget" /tmp/ch07_demo.log
+# INFO:app.main:[ctx:budget] 上下文预算:窗口=18000 ... → 滑窗=5650 层1=3954 层2=1695
+```
+
+> 步数上限两个环境变量名都认:`MAX_AGENT_STEPS`(历史验收命令原文)与
+> `AGENT_MAX_STEPS`(字段名派生),二者同时存在时后者优先;写错名会让预算静默落回默认 5
+> → 滑窗=3250 / 层1=2275 / 层2=975。
+>
+> 本机模型(`hy3`)在长 prompt 上单次外呼可超 15s 的默认预处理超时,真模型演练一律带上
+> `PREPROCESS_TIMEOUT_SECONDS=90`(换更快上游可去掉)。
+
+然后脚本化对话(轮 1 埋订单号,之后混合业务/知识/闲聊,每轮带上一轮的 `conversation_id`;
+先打一行分隔标记,后面的 grep 只数标记之后的行——`log/app.log` 是跨轮次累积的):
+
+```bash
+echo "=== ACCEPT2 START $(date) ===" >> log/app.log
+
+printf '%s' '{"message":"我买的订单 1002 出了点问题,耳机破音","user_id":"ch07-demo"}' > /tmp/req.json
+curl -s -N --noproxy '*' -X POST http://127.0.0.1:8000/api/chat \
+  -H "Content-Type: application/json" --data-binary @/tmp/req.json -o /tmp/turn_1.txt
+
+# 从 meta 帧取 cid:{"type":"meta","conversation_id":"..."};后续每轮带上
+printf '%s' '{"message":"那先帮我查下订单 1002 的物流到哪了","user_id":"ch07-demo","conversation_id":"<cid>"}' > /tmp/req.json
+curl -s -N --noproxy '*' -X POST http://127.0.0.1:8000/api/chat \
+  -H "Content-Type: application/json" --data-binary @/tmp/req.json -o /tmp/turn_2.txt
+
+# … 继续聊:业务(订单/物流/售后)、知识(退换货政策/发票/保修)、闲聊交替,单轮内容长一些
+```
+
+新会话**不需要任何 SQL**:层 1 涨过 3954 的那一轮起,日志应出现下面三行
+(实测:全新 uid / 全新 cid,连聊到层 1 超预算后级联自然起步):
+
+```bash
+# 只取标记之后、每类的首次出现(首次降级 / 首次触发 / 首段落成)
+awk '/=== ACCEPT2 START/{f=1;next} f' log/app.log > /tmp/acc2.log
+{ grep -m1 "层1 降级" /tmp/acc2.log
+  grep -m1 "summary trigger 层2 约" /tmp/acc2.log
+  grep -m1 "summary done 第[0-9]*段" /tmp/acc2.log; }
+```
+
+实测三行(2026-11-07,真模型,全新会话 cid=2127;轮 23 降级 / 轮 33 触发并**当场 SSE 正常返回** /
+轮 34 期间落段——摘要后台跑,不占当轮回复):
+
+```
+[ctx:assemble] 层1 降级 0→5092
+summary trigger 层2 约 1723 token > 预算 1695
+summary done 第1段 覆盖(5091..5116) 耗时50750ms
+```
+
+上面的命令只打印行主体;实际日志每行带时间戳与模块名,可直接照抄的完整形态如
+`2026-11-07 … INFO app.graph.nodes.context: [ctx:assemble] 层1 降级 0→5092`。
+
+末轮探针「最开始那个订单后来怎么说」——**答案里的订单号来自梗概投影**(该轮
+`[ctx:model_ctx]` 头字段 `summary_chars>0`,即层 3 非空)。探针与上图同一份起服命令
+(已含 `PREPROCESS_TIMEOUT_SECONDS=90`),无需重启:
+
+```bash
+printf '%s' '{"message":"最开始那个订单后来怎么说","user_id":"ch07-demo","conversation_id":"<cid>"}' > /tmp/req.json
+curl -s -N --noproxy '*' -X POST http://127.0.0.1:8000/api/chat \
+  -H "Content-Type: application/json" --data-binary @/tmp/req.json -o /tmp/probe.txt
+grep "ctx:model_ctx" log/app.log | tail -1     # summary_chars=200 …(非 0 = 梗概已注入)
+grep -c "1002" /tmp/probe.txt                  # 回答里带回了首轮订单号
+```
+
+实测回答原文(同上 cid=2127;探针是该会话第 36 轮,层 1 早已不含首轮原文):
+
+```
+订单 1002（您说的"最开始那单"）目前情况如下：
+
+📦 **实际商品：104键机械键盘 ×2，¥658**，并非耳机哦——之前提到的"耳机破音"可能是记混或另单，本单工具数据无耳机。
+
+🚚 **当前状态：运输中，未签收**
+- 中通 ZT78945612301234
+- 最新轨迹：10-16 08:45「运输中」，之后无新更新
+
+📌 **待跟进事项（仍有效）：**
+1. 物流多日未更新 → 建议发起核实工单
+2. 改收货地址（已发货）→ 需转人工
+
+👉 建议**转人工客服**统一处理：已为您记录转人工建议 📝,可一并交接物流核实、地址改派等未决事项。其余如发票、积分、换货流程、键盘推荐等规则类问题,我暂无知识依据,也需人工为您解答。
+```
+
+订单号 1002 与「耳机破音」原始诉求都逐字命中首轮埋点,且该轮 `summary_chars=200`
+(来自 `conversation_summaries` 第 1 段的投影)——回指靠的是层 3 梗概,不是原文滑窗。
+
+## 验收 3:默认窗口 20 轮零压缩
+
+默认窗口 65536 → 滑窗 50786(层 1=35550),常规 20 轮装得下——**压缩是成本不是美德**,
+装得下就不该压。日志先打一行分隔标记,只统计标记之后的行(日志跨轮次累积):
+
+```bash
+echo "=== ACCEPT3 START $(date) ===" >> log/app.log
+
+# 不带任何 MODEL_CONTEXT_WINDOW / MAX_* 环境变量重启服务,新 user_id 连聊 20 轮普通问答
+# 轮 1 不带 conversation_id;从 meta 帧取 cid 后,轮 2..20 每轮带上(同一会话)
+printf '{"message":"你好,我想了解一下你们的耳机产品线","user_id":"ch07-zero"}' > /tmp/req.json
+curl -s -N --noproxy '*' -X POST http://127.0.0.1:8000/api/chat \
+  -H "Content-Type: application/json" --data-binary @/tmp/req.json -o /tmp/turn_1.txt
+CID=$(grep -o '"conversation_id": *"[0-9]*"' /tmp/turn_1.txt | head -1 | grep -o '[0-9]*')
+# 轮 2..20:单行 for(避免 Windows/CRLF 下多行 do 被误读),每轮链同一 CID
+for i in $(seq 2 20); do printf '{"message":"第 %s 轮:退货政策/发票/保修/物流随便挑一个问","user_id":"ch07-zero","conversation_id":"%s"}' "$i" "$CID" > /tmp/req.json; curl -s -N --noproxy '*' -X POST http://127.0.0.1:8000/api/chat -H "Content-Type: application/json" --data-binary @/tmp/req.json -o /tmp/turn_$i.txt; done
+
+# 只数标记之后的行
+awk '/=== ACCEPT3 START/{f=1;next} f' log/app.log | grep -c "层1 降级\|summary trigger"
+# → 0
+```
+
+实测(2026-11-07,真模型,同一会话 20 轮):`0`,该会话 `layer1` 峰值 2862 token(预算 35550)。
+
+## 验收「预算不足」报警:只压窗口不压旋钮
+
+只把窗口压到 6000、其余预留不动 → 滑窗算成负数,启动即 ERROR(按 D17 文案逐字):
+
+```bash
+NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 MODEL_CONTEXT_WINDOW=6000 \
+uv run python -c "import logging; logging.basicConfig(level=logging.INFO); import uvicorn; uvicorn.run('app.main:app', port=8000, log_config=None)" \
+  > /tmp/ch07_insufficient.log 2>&1 &
+grep "上下文预算不足" /tmp/ch07_insufficient.log
+# ERROR:app.main:上下文预算不足:滑窗 -8750 < 最小一轮 2000,历史将装不下一轮,
+#   请调大 MODEL_CONTEXT_WINDOW 或调小预留
+# (6000 − 2000 − 2000 − 5×1200 − 900 − 5×230 − 900 − 1800 = −8750)
+```
+
+## 会话侧栏与两个只读接口
+
+聊天页(`/`)左侧新增 **SESSIONS** 侧栏:
+
+- **新对话**:只清当前视图并置空 cid(旧会话仍在侧栏,随时可切回);
+- **切换/回载**:点条目 → `GET /api/conversations/{id}/messages` 拉历史重建气泡 → 直接接着聊;
+- **静默降级**:列表首载失败只把侧栏藏起来,聊天主流程零影响;切换回载失败视图不动;
+  窄屏(≤900px)侧栏直接隐藏;
+- 条目带首问预览(前 50 字)与「摘」徽标(该会话已有梗概投影)。
+
+两个只读接口(无鉴权,课程形态):
+
+```bash
+curl -s --noproxy '*' "http://127.0.0.1:8000/api/conversations?user_id=ch07-demo"
+# → {"items":[{"id":1999,
+#              "preview":"我买的订单 1002 出了点问题,耳机破音。刚拆封试听就发现右耳一直有滋滋的杂音,声音开大一点更明显",
+#              "summarized":true,
+#              "created_at":"2026-11-06T16:20:35","updated_at":"2026-11-06T17:12:52"}]}
+#   (updated_at 倒序;preview = 首问前 50 字;summarized = 已有梗概投影;
+#    时间为 MySQL 侧时区,与本机 +08:00 差 8 小时属预期)
+
+curl -s --noproxy '*' "http://127.0.0.1:8000/api/conversations/<cid>/messages"
+# → {"items":[{"role":"user","content":"我买的订单 1002 出了点问题…","created_at":"..."},
+#             {"role":"assistant","content":"…","created_at":"..."}]}
+# 只含 user 与正文非空 assistant(老数据 tool 行与空正文行天然排除);不存在/非数字 cid → 404
+curl -s -o /dev/null -w "%{http_code}\n" --noproxy '*' "http://127.0.0.1:8000/api/conversations/abc/messages"
+# → 404
+```
+
+## 测试与评估
+
+```bash
+NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run pytest -q
+# 实测 623 passed / 0 failed(MySQL+Milvus 起齐时集成用例实跑;库没起自动 skip)
+
+# 摘要提示词评估集:9 条标注批次,真模型 temperature=0 直驱 SUMMARY_SYSTEM_PROMPT,
+# 确定性校验必含/禁现/长度;数据错退出 2,实现缺席 SKIP 退出 0
+NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python evals/run_ch07_eval.py --summary-only
+# PASS 9/9 / [结果] PASS(退出 0)
+```
+
+> ⚠️ 集成测试会清空知识库(ch03 起惯例):跑完先 `uv run python -m app.jobs.build_knowledge --rebuild`。
+
+## 三层上下文一句话架构
+
+```
+START → assemble_ctx → resolve_ctx → classify_intent → …(ch06 拓扑不变)→ log_turn
+assemble_ctx 每轮:
+  读锚点/投影/摘要段 → checkpoint↔DB 顺序对齐 → 按锚点切三层
+   层 3 梗概投影(conversation_summaries,一段一行只追加)
+   层 2 半压(summary_upto < id ≤ layer1_from;AI 截 60 字、工具组折一行)
+   层 1 原文(id > layer1_from)
+  层 1 超预算 → 整轮批退进层 2(只挪 layer1_from)      → 日志「层1 降级 X→Y」
+  层 2 超预算 → 后台摘要任务压新段(不阻塞回复)         → 日志 summary trigger/done
+组装 = [System 纯净人设] + trim(model_history) + [背景块 Human] + 本轮 ReAct 在途
+```
+
+---
+
 # ch06 分流器正式版(意图识别 / 指代消解 / Query 扩写 / 售后确定性子流程)
 
 > ch06 把 ch05 的占位分流器升级为正式版:LLM 指代消解 + Query 改写(失败透传)、

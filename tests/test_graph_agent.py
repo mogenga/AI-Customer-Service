@@ -1,14 +1,22 @@
 # tests/test_graph_agent.py
-"""ReAct 主力 Agent 单测:agent 节点(流式 delta/证据注入 system/双停止条件/自评闸落池)、
-tools 节点(suggest_actions 控制工具拦截+合法过滤/真工具 running-done 事件)、route_after_agent
-两向路由。
+"""ReAct 主力 Agent 单测:agent 节点(D6 三层拼装/纯净 system/背景块 Human/滑窗兜底
+trim/model_ctx 留痕/双停止条件/自评闸落池)、tools 节点(suggest_actions 拦截+合法过滤/
+真工具 running-done 事件/超长结果 D11 截断)、route_after_agent 两向路由。
+
+ch07 契约(Task 10):agent 不再读 messages 键——滑窗源 = 组装产物 model_history
+(层 2 渲染 + 层 1 原文 + 本轮 Human 殿后);本轮 Human 不单独重建,本轮 ReAct 在途
+取 turn_messages[1:](resolve_ctx 追加的首条 Human 剔除);证据/订单数据/梗概从 system
+挪进背景块 Human(按需出现,三路全空则无块);滑窗兜底 = langchain trim_messages
+(max_tokens = 预算 history 口径,start_on="human")。
 
 钉死的是编排语义,不掺真模型/真外呼:模型用 ScriptedChatModel(scripted 逐条回放,
-binds/seen 双观测点),业务工具与落池通道用 @tool/闭包假件(先例:tests/test_graph_retrieval.py)。
-多步循环用例手工串节点并模拟通道合并(messages=add_messages 纯追加、turn_messages=
-operator.add、其余键 LastValue 覆盖),不进真图——拓扑连线由组装任务(Task 7)负责。
+binds/seen 双观测点——seen 即「实际喂给模型的消息」,拼装顺序断言全靠它),业务工具与
+落池通道用 @tool/闭包假件(先例:tests/test_graph_retrieval.py)。多步循环用例手工串
+节点并模拟通道合并(messages=add_messages 纯追加、turn_messages=operator.add、其余键
+LastValue 覆盖),不进真图——拓扑连线由组装任务(Task 7)负责。
 """
 import json
+import logging
 from datetime import date
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -16,9 +24,11 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
 from app.core.config import Settings
+from app.core.tokens import count_tokens
 from app.graph.nodes.agent import (
     SUGGEST_ACTIONS_NAME,
     _SUGGEST_EMPTY_HINT,
+    _SUGGEST_RECORDED,
     make_agent_node,
     make_tools_node,
     route_after_agent,
@@ -30,6 +40,7 @@ from app.graph.prompts import (
     AGENT_KNOWLEDGE_SYSTEM_PROMPT,
 )
 from app.graph.state import Toolkit
+from app.services.context_budget import compute_history_budget
 from tests.fakes import ScriptedChatModel
 
 
@@ -52,6 +63,14 @@ def _config(toolkit: Toolkit, cid: str = "88") -> RunnableConfig:
 async def fake_query_order(order_id: str) -> str:
     """查询订单(单测假件)。"""
     return json.dumps({"order_id": order_id, "status": "已发货"}, ensure_ascii=False)
+
+
+@tool("fat_tool")
+async def fake_fat_tool(query: str) -> str:
+    """超长结果假件(D11 截断测试用):稀疏英文前缀 + 致密中文主体,count_tokens 远超
+    任何合理截断阈值;等比截断的保留段落在稀疏前缀内,token 数远低于阈值(留足
+    「…[截断]」后缀余量)。"""
+    return "word " * 400 + "订单物流信息" * 900
 
 
 def make_fake_sink():
@@ -83,7 +102,7 @@ async def test_agent_streams_deltas_and_returns_final():
     model = ScriptedChatModel(pieces=["您好，", "请问有什么可以帮您？"])
     node = make_agent_node(model, _settings())
     writer: list[dict] = []
-    state = {"route": "business", "messages": [HumanMessage("在吗")],
+    state = {"route": "business", "model_history": [HumanMessage("在吗")],
              "agent_steps": 0, "agent_tokens": 0}
     out = await node(state, _config(Toolkit([], None, None)), writer.append)
 
@@ -109,7 +128,12 @@ async def test_agent_multi_step_loop():
     node = make_agent_node(model, settings)
     tools_node = make_tools_node(settings)
     tk = Toolkit([fake_query_order], None, None)
-    state: dict = {"route": "business", "messages": [HumanMessage("订单 1001 到哪了")],
+    # 手工串多步镜像真实图通道:messages/checkpoint 累加,model_history = 组装产物
+    # (本轮 Human 殿后),turn_messages[0] 是 resolve_ctx 追加的本轮 Human(真实流程)。
+    state: dict = {"route": "business",
+                   "messages": [HumanMessage("订单 1001 到哪了")],
+                   "model_history": [HumanMessage("订单 1001 到哪了")],
+                   "turn_messages": [HumanMessage("订单 1001 到哪了")],
                    "agent_steps": 0, "agent_tokens": 0}
 
     out1 = await node(state, _config(tk), [].append)
@@ -130,21 +154,23 @@ async def test_agent_multi_step_loop():
     assert "已发货" in state["messages"][2].content
     assert state["messages"][3].content.startswith("您的订单")
     assert state["agent_steps"] == 2
-    # 回灌观测:第二次调用把 ToolMessage 喂给了模型
-    assert any(isinstance(m, ToolMessage) for m in model.seen[1])
+    # 回灌观测:第二次调用把本轮 ReAct 在途(AI 申请 + 工具回执)喂给了模型,
+    # 且排在背景块位次之后(此处无块:[System, Human, AI, Tool])
+    assert [type(m).__name__ for m in model.seen[1]] == [
+        "SystemMessage", "HumanMessage", "AIMessage", "ToolMessage"]
 
 
 async def test_agent_sanitizes_orphan_tool_calls_in_prompt_copy():
-    """孤儿消毒(R1 Important/R2 更正):state 里 AI(tool_calls) 无回执(checkpointer
-    断连残留形态)时,喂模型的副本里合成回执**紧跟孤儿 AI**(就地插入,R2 前的补尾
-    会隔出本轮 Human、OpenAI 协议仍 400);只消毒副本,节点返回值零污染。"""
+    """孤儿消毒(R1 Important/R2 更正):model_history 里 AI(tool_calls) 无回执
+    (checkpointer 断连残留形态)时,喂模型的副本里合成回执**紧跟孤儿 AI**(就地插入,
+    R2 前的补尾会隔出本轮 Human、OpenAI 协议仍 400);只消毒副本,节点返回值零污染。"""
     model = ScriptedChatModel(scripted=[AIMessage(content="订单已发货,请查收~")])
     node = make_agent_node(model, _settings())
     state = {"route": "business",
-             "messages": [HumanMessage("订单 1001 到哪了"),
-                          AIMessage(content="", tool_calls=[
-                              {"name": "query_order", "args": {"order_id": "1001"}, "id": "call_x"}]),
-                          HumanMessage("再问一次,订单 1001 到哪了")]}
+             "model_history": [HumanMessage("订单 1001 到哪了"),
+                               AIMessage(content="", tool_calls=[
+                                   {"name": "query_order", "args": {"order_id": "1001"}, "id": "call_x"}]),
+                               HumanMessage("再问一次,订单 1001 到哪了")]}
     out = await node(state, _config(Toolkit([], None, None)), [].append)
 
     # 位置敏感断言:回执在孤儿 AI 之后、本轮 Human 之前([... AI(tc), Tool, Human])
@@ -160,12 +186,12 @@ async def test_agent_sanitizes_orphan_tool_calls_in_prompt_copy():
     model2 = ScriptedChatModel(scripted=[AIMessage(content="两单都已发货~")])
     node2 = make_agent_node(model2, _settings())
     state2 = {"route": "business",
-              "messages": [HumanMessage("订单 1 到哪了"),
-                           AIMessage(content="", tool_calls=[
-                               {"name": "query_order", "args": {"order_id": "1"}, "id": "c1"}]),
-                           HumanMessage("订单 2 到哪了"),
-                           AIMessage(content="", tool_calls=[
-                               {"name": "query_order", "args": {"order_id": "2"}, "id": "c2"}])]}
+              "model_history": [HumanMessage("订单 1 到哪了"),
+                                AIMessage(content="", tool_calls=[
+                                    {"name": "query_order", "args": {"order_id": "1"}, "id": "c1"}]),
+                                HumanMessage("订单 2 到哪了"),
+                                AIMessage(content="", tool_calls=[
+                                    {"name": "query_order", "args": {"order_id": "2"}, "id": "c2"}])]}
     await node2(state2, _config(Toolkit([], None, None)), [].append)
     assert [type(m).__name__ for m in model2.seen[0]] == [
         "SystemMessage", "HumanMessage", "AIMessage", "ToolMessage",
@@ -179,7 +205,7 @@ async def test_agent_stops_binding_tools_at_step_limit():
     model = ScriptedChatModel(scripted=[AIMessage(content="步数已到上限,只能如实相告")])
     node = make_agent_node(model, _settings(agent_max_steps=1))
     tk = Toolkit([fake_query_order], None, None)
-    state = {"route": "business", "messages": [HumanMessage("q")], "agent_steps": 1, "agent_tokens": 0}
+    state = {"route": "business", "model_history": [HumanMessage("q")], "agent_steps": 1, "agent_tokens": 0}
     out = await node(state, _config(tk), [].append)
 
     bound = [t.name for t in model.binds[-1]]
@@ -191,45 +217,255 @@ async def test_agent_stops_binding_tools_at_step_limit():
     # 第二停止条件(token 预算触顶)同款:同样只留 suggest_actions
     model2 = ScriptedChatModel(scripted=[AIMessage(content="预算已到,如实相告")])
     node2 = make_agent_node(model2, _settings(agent_max_tokens=100))
-    state2 = {"route": "business", "messages": [HumanMessage("q")], "agent_steps": 0, "agent_tokens": 100}
+    state2 = {"route": "business", "model_history": [HumanMessage("q")], "agent_steps": 0, "agent_tokens": 100}
     await node2(state2, _config(tk), [].append)
     assert [t.name for t in model2.binds[-1]] == [SUGGEST_ACTIONS_NAME]
 
 
-async def test_agent_knowledge_path_injects_evidence_into_system():
+# ── ch07 Task 10:D6 拼装——纯净 system / 背景块 Human / 滑窗兜底 / model_ctx / D11 截断 ──
+
+_PERSONA_BY_ROUTE = {"knowledge": AGENT_KNOWLEDGE_SYSTEM_PROMPT,
+                     "business": AGENT_BUSINESS_SYSTEM_PROMPT,
+                     "after_sales": AGENT_AFTER_SALES_SYSTEM_PROMPT}
+
+
+async def test_system_prompt_pure_persona():
+    """D6:三路 system 一律纯人设——证据 [n] Q: 行、订单数据块头、早期梗概头一概不再
+    拼进 system(每轮字面稳定,前缀缓存不废);注入内容全部挪去背景块 Human。"""
+    for route, persona in _PERSONA_BY_ROUTE.items():
+        model = ScriptedChatModel(scripted=[AIMessage(content="好的~")])
+        node = make_agent_node(model, _settings())
+        state = {"route": route,
+                 "ctx_summary": "用户早期咨询过发票开具",
+                 "evidence": [{"n": 1, "question": "退货条件", "answer": "7 天内可退", "score": 0.9}],
+                 "order_lookup_ok": True,
+                 "order_data": {"order_id": "1001", "status": "已签收", "amount": "¥599.00",
+                                "items": [{"title": "耳机", "qty": 1}], "created_at": "2026-10-08",
+                                "signed_at": "2026-10-15"},
+                 "model_history": [HumanMessage("q")]}
+        await node(state, _config(Toolkit([], None, None)), [].append)
+
+        sys_msg = model.seen[0][0]
+        assert isinstance(sys_msg, SystemMessage)
+        assert sys_msg.content == persona                     # 逐字等于纯人设,零拼接
+        assert "[1] Q:" not in sys_msg.content                # 证据标记不在 system
+        assert "## 本轮订单数据" not in sys_msg.content        # 订单块头不在 system
+        assert "## 本轮检索证据" not in sys_msg.content
+        assert "早期对话梗概" not in sys_msg.content
+
+
+async def test_context_block_attached_after_user_message():
+    """D6 拼装顺序:背景块 = 紧跟本轮 Human 之后的第二条 Human(梗概 + 证据);三路
+    注入内容全空的业务路无块——捕获输入恰为 [System, Human(本轮)],无第二条 Human。"""
+    # 知识路:ctx_summary + evidence 齐备 → 块殿后,块内含梗概文与 [1] Q:
+    model = ScriptedChatModel(scripted=[AIMessage(content="运费 7 天内免费退~ [1]")])
+    node = make_agent_node(model, _settings())
+    state = {"route": "knowledge",
+             "ctx_summary": "用户前几轮咨询过发票开具与订单查询",
+             "evidence": [{"n": 1, "question": "运费政策", "answer": "7 天内免费", "score": 0.9}],
+             "model_history": [HumanMessage("早期问:发票怎么开"),
+                               AIMessage("电子发票可在订单页开具"),
+                               HumanMessage("现在问运费谁承担")]}
+    await node(state, _config(Toolkit([], None, None)), [].append)
+
+    assert [type(m).__name__ for m in model.seen[0]] == [
+        "SystemMessage", "HumanMessage", "AIMessage", "HumanMessage", "HumanMessage"]
+    assert model.seen[0][-2].content == "现在问运费谁承担"      # 本轮 Human(model_history 尾)在块前
+    block = model.seen[0][-1]
+    assert "## 早期对话梗概(背景,供参考)" in block.content
+    assert "用户前几轮咨询过发票开具与订单查询" in block.content   # 梗概全文进块
+    assert "[1] Q: 运费政策" in block.content                    # 证据 [n] 角标行进块
+    assert "## 本轮检索证据" in block.content
+
+    # 业务路:三路注入内容全空 → 无块(裸 system 与本轮 Human,现状同形)
+    model2 = ScriptedChatModel(scripted=[AIMessage(content="查到了~")])
+    node2 = make_agent_node(model2, _settings())
+    state2 = {"route": "business", "model_history": [HumanMessage("订单 1001 到哪了")]}
+    await node2(state2, _config(Toolkit([fake_query_order], None, None)), [].append)
+    assert [type(m).__name__ for m in model2.seen[0]] == ["SystemMessage", "HumanMessage"]
+    assert model2.seen[0][-1].content == "订单 1001 到哪了"       # 无第二条 Human
+
+
+async def test_react_tail_appended_after_block():
+    """D6:本轮 ReAct 在途(turn_messages[1:],剔除首条 resolve_ctx 的本轮 Human)
+    排在背景块之后——模型先看齐上下文,再看工具申请与回执。"""
+    model = ScriptedChatModel(scripted=[AIMessage(content="查到了,已发货~")])
+    node = make_agent_node(model, _settings())
+    state = {"route": "business",
+             "evidence": [{"n": 1, "question": "发货时效", "answer": "48 小时内", "score": 0.9}],
+             "model_history": [HumanMessage("订单 1001 到哪了")],
+             "turn_messages": [HumanMessage("订单 1001 到哪了"),
+                               AIMessage(content="", tool_calls=[
+                                   {"name": "query_order", "args": {"order_id": "1001"}, "id": "c1"}]),
+                               ToolMessage(content='{"status": "已发货"}', tool_call_id="c1")]}
+    await node(state, _config(Toolkit([fake_query_order], None, None)), [].append)
+
+    # 尾部 = [Human(背景块), AI(tool_calls), Tool]——在途组整体在块后
+    assert [type(m).__name__ for m in model.seen[0]] == [
+        "SystemMessage", "HumanMessage", "HumanMessage", "AIMessage", "ToolMessage"]
+    assert "发货时效" in model.seen[0][2].content                # [2] 是背景块
+    assert model.seen[0][3].tool_calls[0]["id"] == "c1"          # 在途 AI 申请
+    assert model.seen[0][4].content == '{"status": "已发货"}'     # 在途回执殿后(原样,已应答不补)
+
+
+async def test_agent_reappends_question_when_history_lacks_it():
+    """C2 回归(终审,防御性):组装历史为空 / 尾条不是本轮原话时,agent 在背景块前补一条
+    Human(本轮问题)——上游就算给了坏历史,问题也绝不丢;正常形态(尾条恰为本轮)不重复补。"""
+    # 形态 1:history 空(上游异常退化 / 装配失手)→ 补本轮回合,问题唯一且在块前
+    model = ScriptedChatModel(scripted=[AIMessage(content="已发货~")])
+    node = make_agent_node(model, _settings())
+    state = {"route": "business", "user_message": "订单 1001 到哪了", "model_history": [],
+             "evidence": [{"n": 1, "question": "发货时效", "answer": "48 小时内", "score": 0.9}]}
+    await node(state, _config(Toolkit([], None, None)), [].append)
+    assert [type(m).__name__ for m in model.seen[0]] == [
+        "SystemMessage", "HumanMessage", "HumanMessage"]
+    assert model.seen[0][1].content == "订单 1001 到哪了"      # 问题紧跟 system,不丢
+    assert "发货时效" in model.seen[0][2].content               # 背景块仍在问题之后
+
+    # 形态 2:history 尾条是别的 AI(历史截断/错位)→ 补问题,不把 AI 当问题
+    model2 = ScriptedChatModel(scripted=[AIMessage(content="好的~")])
+    node2 = make_agent_node(model2, _settings())
+    state2 = {"route": "business", "user_message": "订单 1002 到哪了",
+              "model_history": [HumanMessage("订单 1001 到哪了"), AIMessage("已发货")]}
+    await node2(state2, _config(Toolkit([], None, None)), [].append)
+    assert [type(m).__name__ for m in model2.seen[0]] == [
+        "SystemMessage", "HumanMessage", "AIMessage", "HumanMessage"]
+    assert model2.seen[0][-1].content == "订单 1002 到哪了"     # 问题殿后
+
+    # 形态 3:history 尾条恰为本轮问题(正常契约)→ 不重复补
+    model3 = ScriptedChatModel(scripted=[AIMessage(content="好的~")])
+    node3 = make_agent_node(model3, _settings())
+    state3 = {"route": "business", "user_message": "订单 1003 到哪了",
+              "model_history": [HumanMessage("订单 1003 到哪了")]}
+    await node3(state3, _config(Toolkit([], None, None)), [].append)
+    assert [type(m).__name__ for m in model3.seen[0]] == ["SystemMessage", "HumanMessage"]
+    assert model3.seen[0][-1].content == "订单 1003 到哪了"
+
+
+async def test_model_ctx_logged(caplog):
+    """D10 model_ctx 留痕:调模型前一行 INFO——头部(thread/route/summary_chars/
+    window_msgs/window_tokens/total_est)+ summary 全文行 + 实际发出消息逐条 #k 行。"""
+    model = ScriptedChatModel(scripted=[AIMessage(content="好的~ [1]")])
+    node = make_agent_node(model, _settings())
+    state = {"route": "knowledge",
+             "ctx_summary": "用户前几轮咨询过发票开具",
+             "evidence": [{"n": 1, "question": "运费政策", "answer": "7 天内免费", "score": 0.9}],
+             "model_history": [HumanMessage("早期问:发票怎么开"), HumanMessage("现在问运费谁承担")]}
+    with caplog.at_level(logging.INFO, logger="app.graph.nodes.agent"):
+        await node(state, _config(Toolkit([], None, None)), [].append)
+
+    assert "[ctx:model_ctx]" in caplog.text
+    assert "thread=88" in caplog.text and "route=knowledge" in caplog.text
+    assert "summary_chars=" in caplog.text and "window_msgs=" in caplog.text
+    assert "window_tokens=" in caplog.text and "total_est=" in caplog.text
+    assert "summary=用户前几轮咨询过发票开具" in caplog.text        # 梗概全文行(非 - 占位)
+    assert "#0 系统:" in caplog.text                              # 逐条行自 System 起
+    assert "#1 用户: 早期问:发票怎么开" in caplog.text
+    assert "#2 用户: 现在问运费谁承担" in caplog.text
+    assert "#3 用户:" in caplog.text                              # 背景块 Human 也在逐条行里
+    assert "[node:agent]" in caplog.text                          # 既有节点摘要行保留
+
+
+async def test_tool_result_truncated():
+    """D11:真工具结果落 state 前按 tool_result_max_tokens 截断(ReAct 峰值真封顶);
+    suggest_actions 拦截回执绝不截断(哪怕阈值低于回执 token 数,拦截先于截断)。"""
+    # 超长真工具:count_tokens(结果) 远超阈值 → 尾部替换「…[截断]」,截后 ≤ 阈值
+    tools_node = make_tools_node(_settings(tool_result_max_tokens=100))
+    tk = Toolkit([fake_fat_tool], None, None)
+    state = {"messages": [AIMessage(content="", tool_calls=[
+        {"name": "fat_tool", "args": {"query": "x"}, "id": "call_1"}])]}
+    writer: list[dict] = []
+    out = await tools_node(state, _config(tk), writer.append)
+
+    content = out["messages"][0].content
+    assert content.endswith("…[截断]")
+    assert count_tokens(content) <= 100
+    assert count_tokens(content) > 0
+
+    # suggest_actions 拦截回执不截断:阈值 5 低于回执 token 数(16),回执仍逐字原样
+    tools_node_tiny = make_tools_node(_settings(tool_result_max_tokens=5))
+    state2 = {"messages": [AIMessage(content="", tool_calls=[
+        {"name": SUGGEST_ACTIONS_NAME, "args": {"options": ["human"]}, "id": "call_2"}])]}
+    out2 = await tools_node_tiny(state2, _config(Toolkit([], None, None)), [].append)
+    assert out2["messages"][0].content == _SUGGEST_RECORDED
+
+
+async def test_trim_messages_floor():
+    """D8 滑窗兜底:组装产物出现超预算巨轮(锚点降级的异常兜底)时,trim_messages
+    (strategy=last, start_on=human, max_tokens=预算 history 口径)把最老巨轮整轮裁掉,
+    保留窗从 HumanMessage 起步、首条绝不落在 ToolMessage 上。"""
+    settings = _settings(model_context_window=2000, max_output_tokens=100,
+                         max_user_input_tokens=100, agent_max_steps=0,
+                         system_reserve_tokens=0, rerank_top_k=1,  # ge=1:预留额度靠 item=0 归零
+                         evidence_item_reserve_tokens=0, summary_reserve_tokens=0,
+                         safety_margin_tokens=0)            # 滑窗 = 1800
+    assert compute_history_budget(settings).history == 1800
+
+    model = ScriptedChatModel(scripted=[AIMessage(content="好的~")])
+    node = make_agent_node(model, settings)
+    giant_human = "第一轮问题:" + "长" * 2000                 # ≈2006 token,单轮即超滑窗
+    giant_ai = "第一轮回答:" + "长" * 2000
+    state = {"route": "business",
+             "model_history": [HumanMessage(giant_human), AIMessage(giant_ai),
+                               HumanMessage("第二轮:订单 1002 到哪了"),
+                               AIMessage("第二轮回答:订单 1002 已经签收,请查收~")]}
+    await node(state, _config(Toolkit([], None, None)), [].append)
+
+    seen = model.seen[0]
+    assert [type(m).__name__ for m in seen] == ["SystemMessage", "HumanMessage", "AIMessage"]
+    assert isinstance(seen[1], HumanMessage)                   # 保留窗从 Human 起步
+    assert not isinstance(seen[1], ToolMessage)                # 首条绝不落在工具回执上
+    assert seen[1].content == "第二轮:订单 1002 到哪了"          # 最新轮整轮保住
+    assert "第一轮" not in "".join(m.text for m in seen)        # 巨轮整体被裁,无半个残留
+
+
+# ── 证据块/订单块渲染(挂载点 = 背景块 Human,渲染逻辑 ch06 原样复用)──────────
+
+_AFTER_SALES_ORDER_1001 = {
+    "order_id": "1001", "status": "已签收", "amount": "¥599.00",
+    "items": [{"title": "真无线降噪耳机", "qty": 1, "price": "¥599.00"}],
+    "created_at": "2026-10-08 10:24", "signed_at": "2026-10-15 14:30",
+}
+
+
+async def test_agent_knowledge_block_renders_evidence():
+    """知识路:证据进背景块 Human(渲染与 ch06 同一套 [n] 角标逻辑),system 纯人设。"""
     model = ScriptedChatModel(scripted=[AIMessage(content="7 天无理由退货,亲~ [1]")])
     node = make_agent_node(model, _settings())
     state = {"route": "knowledge",
              "evidence": [{"question": "退货政策是什么", "answer": "7 天无理由退货", "score": 0.87}],
-             "messages": [HumanMessage("退货政策是什么")]}
+             "model_history": [HumanMessage("退货政策是什么")]}
     await node(state, _config(Toolkit([], None, None)), [].append)
 
-    sys_msg = model.seen[0][0]
-    assert isinstance(sys_msg, SystemMessage)
-    assert sys_msg.content.startswith(AGENT_KNOWLEDGE_SYSTEM_PROMPT)   # 知识路 prompt 在前
-    assert "7 天无理由" in sys_msg.content      # 证据 answer 进了 system
-    assert "退货政策是什么" in sys_msg.content   # 证据 question 进了 system
-    assert "0.87" in sys_msg.content            # 证据 score 进了 system
-    assert "[1]" in sys_msg.content             # 显式角标从 1 起
+    assert [type(m).__name__ for m in model.seen[0]] == [
+        "SystemMessage", "HumanMessage", "HumanMessage"]
+    assert model.seen[0][0].content == AGENT_KNOWLEDGE_SYSTEM_PROMPT    # 纯人设,零拼接
+    block = model.seen[0][2]
+    assert "7 天无理由退货" in block.content      # 证据 answer 进了块
+    assert "退货政策是什么" in block.content      # 证据 question 进了块
+    assert "0.87" in block.content               # 证据 score 进了块
+    assert "[1]" in block.content                # 显式角标从 1 起
 
 
 async def test_agent_evidence_labels_follow_n_not_position():
     """F2:证据块角标取 e["n"](重排分序 = 前端 sources 事件的角标键),不取列表位置——
     列表是 interleave_first_last 重排产物(位置 i 的 n ≠ i),按位置编号会让前端点 [2]
-    弹出另一条证据;非 dict 畸形条目渲染前滤掉,不占号。"""
+    弹出另一条证据;非 dict 畸形条目渲染前滤掉,不占号。挂载点 = 背景块 Human。"""
     model = ScriptedChatModel(scripted=[AIMessage(content="共三条 [1][10][2]")])
     node = make_agent_node(model, _settings())
     evidence = [{"n": 1, "question": "q1", "answer": "a1", "score": 0.9},
                 {"n": 10, "question": "q10", "answer": "a10", "score": 0.8},   # interleave 尾→中段
                 {"n": 2, "question": "q2", "answer": "a2", "score": 0.7}]
-    state = {"route": "knowledge", "evidence": evidence, "messages": [HumanMessage("q")]}
+    state = {"route": "knowledge", "evidence": evidence,
+             "model_history": [HumanMessage("q")]}
     await node(state, _config(Toolkit([], None, None)), [].append)
 
     def _labels(content: str) -> list[str]:
         block = content.split("## 本轮检索证据")[1]   # 只数证据块里的行首编号
         return [ln.split("]")[0][1:] for ln in block.splitlines() if ln.startswith("[")]
 
-    labels = _labels(model.seen[0][0].content)
+    block = model.seen[0][2].content
+    labels = _labels(block)
     assert labels == ["1", "10", "2"]                              # 逐位取 n,不是 1/2/3 位置序
     assert set(labels) == {str(e["n"]) for e in evidence}          # 集合恒等于前端角标键集
 
@@ -240,21 +476,22 @@ async def test_agent_evidence_labels_follow_n_not_position():
               "evidence": [{"n": 1, "question": "q1", "answer": "a1", "score": 0.9},
                            "junk",                                          # 非 dict:渲染前滤掉
                            {"n": 2, "question": "q2", "answer": "a2", "score": 0.7}],
-              "messages": [HumanMessage("q")]}
+              "model_history": [HumanMessage("q")]}
     await node2(state2, _config(Toolkit([], None, None)), [].append)
-    assert _labels(model2.seen[0][0].content) == ["1", "2"]
+    assert _labels(model2.seen[0][2].content) == ["1", "2"]
 
 
 async def test_agent_business_path_no_evidence_block():
     model = ScriptedChatModel(scripted=[AIMessage(content="查到了~")])
     node = make_agent_node(model, _settings())
     tk = Toolkit([fake_query_order], None, None)
-    state = {"route": "business", "evidence": None, "messages": [HumanMessage("订单 1001 到哪了")]}
+    state = {"route": "business", "evidence": None, "model_history": [HumanMessage("订单 1001 到哪了")]}
     await node(state, _config(tk), [].append)
 
     sys_msg = model.seen[0][0]
     assert isinstance(sys_msg, SystemMessage)
-    assert sys_msg.content == AGENT_BUSINESS_SYSTEM_PROMPT   # 业务路原样,不追加证据块
+    assert sys_msg.content == AGENT_BUSINESS_SYSTEM_PROMPT   # 业务路纯人设原样
+    assert [type(m).__name__ for m in model.seen[0]] == ["SystemMessage", "HumanMessage"]
     # 绑定面 = 业务工具 + suggest_actions(不含 query_faq:证据预取架构,agent 不补检索)
     assert [t.name for t in model.binds[-1]] == ["query_order", SUGGEST_ACTIONS_NAME]
 
@@ -264,7 +501,7 @@ async def test_agent_self_check_marker_sinks():
     node = make_agent_node(model, _settings())
     sink = make_fake_sink()
     state = {"route": "knowledge", "user_message": "代写论文能做吗", "evidence": [],
-             "messages": [HumanMessage("代写论文能做吗")]}
+             "model_history": [HumanMessage("代写论文能做吗")]}
     await node(state, _config(Toolkit([], None, sink), cid="88"), [].append)
 
     assert len(sink.calls) == 1
@@ -281,7 +518,8 @@ async def test_agent_self_check_marker_sinks():
         tool_calls=[{"name": "query_order", "args": {"order_id": "1"}, "id": "c1"}])])
     node2 = make_agent_node(model2, _settings())
     sink2 = make_fake_sink()
-    await node2({"route": "business", "user_message": "q", "messages": [HumanMessage("q")]},
+    await node2({"route": "business", "user_message": "q",
+                 "model_history": [HumanMessage("q")]},
                 _config(Toolkit([fake_query_order], None, sink2)), [].append)
     assert sink2.calls == []
 
@@ -314,18 +552,9 @@ async def test_tools_node_emits_running_done_events():
     assert "已发货" in out["messages"][0].content
 
 
-# ── ch06 Task 9:售后路 system prompt / 工具面 / refund 动作事件 ──
-
-_AFTER_SALES_ORDER_1001 = {
-    "order_id": "1001", "status": "已签收", "amount": "¥599.00",
-    "items": [{"title": "真无线降噪耳机", "qty": 1, "price": "¥599.00"}],
-    "created_at": "2026-10-08 10:24", "signed_at": "2026-10-15 14:30",
-}
-
-
 async def test_agent_after_sales_prompt_injects_order_and_evidence():
-    """售后路 system:AGENT_AFTER_SALES_SYSTEM_PROMPT 打头 + 订单数据块(单号/状态/商品
-    qty×title/金额/下单时间/签收日期/今天日期)+ 证据 [n] 块(角标逻辑与知识路同一套);
+    """售后路:system = 纯售后人设;订单数据块(单号/状态/商品 qty×title/金额/下单时间/
+    签收日期/今天日期)+ 证据 [n] 块(角标逻辑与知识路同一套)全部进背景块 Human;
     工具面只绑 suggest_actions——订单已由子流程预取,业务工具即便在 Toolkit 里也不进绑定面。"""
     model = ScriptedChatModel(scripted=[AIMessage(content="在 7 天无理由窗口内,可以退 [1]")])
     node = make_agent_node(model, _settings())
@@ -334,27 +563,31 @@ async def test_agent_after_sales_prompt_injects_order_and_evidence():
              "order_data": _AFTER_SALES_ORDER_1001,
              "evidence": [{"n": 1, "question": "七天无理由适用条件", "answer": "签收后 7 天内",
                            "score": 0.9}],
-             "messages": [HumanMessage("订单 1001 的耳机能退吗")]}
+             "model_history": [HumanMessage("订单 1001 的耳机能退吗")]}
     await node(state, _config(tk), [].append)
 
+    assert [type(m).__name__ for m in model.seen[0]] == [
+        "SystemMessage", "HumanMessage", "HumanMessage"]
     sys_msg = model.seen[0][0]
     assert isinstance(sys_msg, SystemMessage)
-    assert sys_msg.content.startswith(AGENT_AFTER_SALES_SYSTEM_PROMPT)
-    assert "订单号:1001" in sys_msg.content
-    assert "状态:已签收" in sys_msg.content
-    assert "商品:1×真无线降噪耳机" in sys_msg.content
-    assert "金额:¥599.00" in sys_msg.content
-    assert "下单时间:2026-10-08 10:24" in sys_msg.content
-    assert "签收日期:2026-10-15 14:30" in sys_msg.content
-    assert date.today().isoformat() in sys_msg.content       # spec §5.4:今天日期进注入块
-    assert "[1] Q: 七天无理由适用条件" in sys_msg.content      # 证据块沿用 [n]=e["n"] 角标
-    assert "(score: 0.9)" in sys_msg.content
+    assert sys_msg.content == AGENT_AFTER_SALES_SYSTEM_PROMPT     # 纯人设,零拼接
+    block = model.seen[0][2]
+    assert "订单号:1001" in block.content
+    assert "状态:已签收" in block.content
+    assert "商品:1×真无线降噪耳机" in block.content
+    assert "金额:¥599.00" in block.content
+    assert "下单时间:2026-10-08 10:24" in block.content
+    assert "签收日期:2026-10-15 14:30" in block.content
+    assert date.today().isoformat() in block.content              # spec §5.4:今天日期进注入块
+    assert "[1] Q: 七天无理由适用条件" in block.content            # 证据块沿用 [n]=e["n"] 角标
+    assert "(score: 0.9)" in block.content
     # 绑定面恰为单控制工具(业务工具不可达)
     assert [t.name for t in model.binds[-1]] == [SUGGEST_ACTIONS_NAME]
 
 
 async def test_agent_after_sales_unsigned_and_multi_item_rendering():
-    """signed_at None → 「未签收」;多商品按 qty×title 顿号拼接;空证据不铺证据块头。"""
+    """signed_at None → 「未签收」;多商品按 qty×title 顿号拼接;空证据不铺证据块头。
+    注入点 = 背景块 Human。"""
     model = ScriptedChatModel(scripted=[AIMessage(content="运输中的订单暂无法退款")])
     node = make_agent_node(model, _settings())
     state = {"route": "after_sales", "order_id": "1002", "order_lookup_ok": True,
@@ -362,40 +595,43 @@ async def test_agent_after_sales_unsigned_and_multi_item_rendering():
                             "items": [{"title": "104键机械键盘", "qty": 2, "price": "¥329.00"},
                                       {"title": "键盘保护罩", "qty": 1, "price": "¥29.00"}],
                             "created_at": "2026-10-14 19:05", "signed_at": None},
-             "evidence": [], "messages": [HumanMessage("订单 1002 能退吗")]}
+             "evidence": [], "model_history": [HumanMessage("订单 1002 能退吗")]}
     await node(state, _config(Toolkit([], None, None)), [].append)
 
-    content = model.seen[0][0].content
-    assert "签收日期:未签收" in content
-    assert "商品:2×104键机械键盘、1×键盘保护罩" in content
-    assert "## 本轮检索证据" not in content
+    block = model.seen[0][2].content
+    assert "签收日期:未签收" in block
+    assert "商品:2×104键机械键盘、1×键盘保护罩" in block
+    assert "## 本轮检索证据" not in block
 
 
 async def test_agent_after_sales_order_not_found_line():
-    """查单失败(order_lookup_ok=False)→ system 带「订单查询:未查到该订单」,不残留任何
+    """查单失败(order_lookup_ok=False)→ 背景块带「订单查询:未查到该订单」,不残留任何
     订单数据行让模型脑补。"""
     model = ScriptedChatModel(scripted=[AIMessage(content="没有查到这个订单的信息")])
     node = make_agent_node(model, _settings())
     state = {"route": "after_sales", "order_id": "9999", "order_lookup_ok": False,
-             "order_data": None, "evidence": [], "messages": [HumanMessage("订单 9999 能退吗")]}
+             "order_data": None, "evidence": [],
+             "model_history": [HumanMessage("订单 9999 能退吗")]}
     await node(state, _config(Toolkit([], None, None)), [].append)
 
-    content = model.seen[0][0].content
-    assert "未查到" in content
-    assert "订单号:" not in content
-    assert "签收日期:" not in content
-    assert "## 本轮检索证据" not in content
+    block = model.seen[0][2].content
+    assert "未查到" in block
+    assert "订单号:" not in block
+    assert "签收日期:" not in block
+    assert "## 本轮检索证据" not in block
 
 
 async def test_agent_after_sales_no_empty_order_block_without_lookup():
-    """查单没跑过(lookup_ok/order_data 均 None,如纯政策问法直落售后)→ 不铺空订单块头,
-    system 原样;空证据同样不铺证据块。"""
+    """查单没跑过(lookup_ok/order_data 均 None,如纯政策问法直落售后)且证据空 → 背景块
+    整体不出现(无第二条 Human),system 原样纯人设。"""
     model = ScriptedChatModel(scripted=[AIMessage(content="请问想咨询什么售后问题")])
     node = make_agent_node(model, _settings())
     state = {"route": "after_sales", "order_id": None, "order_lookup_ok": None,
-             "order_data": None, "evidence": None, "messages": [HumanMessage("这个能退吗")]}
+             "order_data": None, "evidence": None,
+             "model_history": [HumanMessage("这个能退吗")]}
     await node(state, _config(Toolkit([], None, None)), [].append)
 
+    assert [type(m).__name__ for m in model.seen[0]] == ["SystemMessage", "HumanMessage"]
     assert model.seen[0][0].content == AGENT_AFTER_SALES_SYSTEM_PROMPT
 
 
@@ -458,7 +694,8 @@ async def test_agent_self_check_sinks_on_after_sales_refusal():
     node = make_agent_node(model, _settings())
     sink = make_fake_sink()
     state = {"route": "after_sales", "user_message": "这个能退吗", "order_lookup_ok": False,
-             "order_data": None, "evidence": [], "messages": [HumanMessage("这个能退吗")]}
+             "order_data": None, "evidence": [],
+             "model_history": [HumanMessage("这个能退吗")]}
     await node(state, _config(Toolkit([], None, sink)), [].append)
 
     assert len(sink.calls) == 1

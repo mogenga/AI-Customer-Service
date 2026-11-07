@@ -72,6 +72,49 @@ async def test_retrieve_emits_sources_and_evidence():
                        "items": [{"n": 1, "answer": "7 天无理由"}]}]
 
 
+async def test_evidence_capped_to_rerank_top_k():
+    """D13:faq_top_k 管召回(工具回 10 条),rerank_top_k(默认 5)管进上下文与前端
+    sources——按排名键 n 截 top K,而不是按数组位置截。
+
+    真实出参是 interleave 首尾序(app/knowledge/retriever.py::interleave_first_last):
+    [n=1,3,4,5,6,7,8,9,10,2](第 2 名在末尾,位置 i ≠ 排名 n)。按位置切 [:5] 会丢第 2 名、
+    留下第 6 名;正确结果是"排名前 5"= n∈{1..5},且保留交错相对顺序 → [1,3,4,5,2]。"""
+    node = make_retrieve_knowledge(_settings())   # rerank_top_k 默认 5
+    ranked = [1, 3, 4, 5, 6, 7, 8, 9, 10, 2]      # _format_results 的真实交错形态
+    ten = [{"n": n, "answer": f"答案{n}", "score": 1 - n / 100} for n in ranked]
+    fake = make_fake_query_faq(json.dumps({"results": ten}, ensure_ascii=False))
+    writer = []
+    out = await node({"resolved_question": "退货政策"}, _config(toolkit=Toolkit([], fake, None)), writer.append)
+    assert [e["n"] for e in out["evidence"]] == [1, 3, 4, 5, 2]   # 排名 top5,交错序保持
+    assert len(writer) == 1 and writer[0]["type"] == "sources"
+    assert writer[0]["items"] == out["evidence"]                  # sources 与证据同源
+
+    # K 可配:工具只回交错序 [1,3,4](排名 2 未召回)且 K=2 → 只留排名 1,不按位置补
+    node2 = make_retrieve_knowledge(_settings(rerank_top_k=2))
+    writer2: list = []
+    out2 = await node2({"resolved_question": "退货政策"},
+                       _config(toolkit=Toolkit([], make_fake_query_faq(
+                           json.dumps({"results": ten[:3]}, ensure_ascii=False)), None)),
+                       writer2.append)
+    assert [e["n"] for e in out2["evidence"]] == [1]
+    assert [e["n"] for e in writer2[0]["items"]] == [1]
+
+
+def test_cap_evidence_by_rank_key():
+    """cap_evidence helper 契约(知识路与售后路共用):按 n 选、保输入相对序;
+    缺 n 的条目按位置兜底(通用 fake 形态不丢证据);K 非正数 → 空(不误放行)。"""
+    from app.graph.nodes.retrieval import cap_evidence
+
+    ranked = [{"n": n} for n in (1, 3, 4, 5, 6, 7, 8, 9, 10, 2)]
+    assert [e["n"] for e in cap_evidence(ranked, 5)] == [1, 3, 4, 5, 2]
+    assert [e["n"] for e in cap_evidence(ranked, 1)] == [1]
+    assert cap_evidence(ranked, 0) == []
+    # 无 n 键(旧 fake/通用出参):位置即排名,削尾
+    no_n = [{"answer": f"a{i}"} for i in range(4)]
+    assert [e["answer"] for e in cap_evidence(no_n, 2)] == ["a0", "a1"]
+    assert cap_evidence([], 5) == []
+
+
 async def test_retrieve_bad_payload_yields_empty_evidence():
     node = make_retrieve_knowledge(_settings())
     # 无 results 键、hint 非闸文案(真工具没有这条出参形态)→ 降级且不认落池

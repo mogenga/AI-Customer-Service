@@ -20,6 +20,7 @@ from app.core.config import Settings
 from app.graph.builder import build_graph
 from app.graph.prompts import AFTER_SALES_CANCEL_REPLY, CHITCHAT_REPLY
 from app.graph.state import Toolkit
+from app.services.context_store import ContextRow, ContextSnapshot
 from app.services.graph_service import GraphChatService, NoPendingInterruptError
 from app.services.session_store import InMemorySessionStore
 from tests.fakes import ScriptedChatModel
@@ -95,10 +96,11 @@ async def test_rehydrate_seeds_history_into_llm():
 
 
 async def test_normal_turn_persists_via_log_turn_not_service():
-    """正常走完:store 历史 = 完整轮一次落库(human+中间申请单+工具回执+最终回答),
-    service finally 零重复追加。(ch06:售后意图走确定性子流程——「我要找人工」是政策
-    问法 → query_faq 检索出证据 → 售后 Agent;假检索供证据让闸放行,验证售后意图
-    不再被图丢弃、整轮照常经 log_turn 落库)"""
+    """正常走完:store 历史 = 本轮一次落库且只含 D1 持久化种类(user 原话 + 无
+    tool_calls 正文 AI;中间申请单与工具回执不落表),service finally 零重复追加。
+    (ch06:售后意图走确定性子流程——「我要找人工」是政策问法 → query_faq 检索出
+    证据 → 售后 Agent;假检索供证据让闸放行,验证售后意图不再被图丢弃、整轮照常经
+    log_turn 落库)"""
     evidence = [{"question": "人工服务", "answer": "7x24 小时人工在线", "score": 0.9}]
 
     def faq_tools(cid: str, message: str) -> Toolkit:
@@ -117,9 +119,9 @@ async def test_normal_turn_persists_via_log_turn_not_service():
     [ev async for ev in service.stream_reply("88", "我要找人工")]
 
     history = await store.get_history("88")
-    assert [type(m).__name__ for m in history] == [
-        "HumanMessage", "AIMessage", "ToolMessage", "AIMessage"]
+    assert [type(m).__name__ for m in history] == ["HumanMessage", "AIMessage"]
     assert history[0].content == "我要找人工"
+    assert not history[-1].tool_calls
     assert history[-1].content == "已为您转接人工客服,请稍候~"
 
 
@@ -144,6 +146,103 @@ async def test_aborted_stream_saves_partial_text():
     assert [type(m).__name__ for m in history] == ["HumanMessage", "AIMessage"]
     assert history[0].content == "订单 1001 到哪了"
     assert history[1].content == "您的订单 1001"
+
+
+class _MirrorSessionStore(InMemorySessionStore):
+    """InMemorySessionStore + 与 DB messages 表同形的行镜像(对齐回归用)。
+
+    append 时按落库过滤规则(user / 无 tool_calls 正文非空 AI)给消息编递增 id,
+    镜像行即真库 MysqlContextStore 读到的形态(生产侧 id 由自增列产生)。
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.rows: dict[str, list[ContextRow]] = {}
+        self._next_id = 1
+
+    async def append(self, conversation_id: str, messages) -> None:
+        await super().append(conversation_id, messages)
+        rows = self.rows.setdefault(conversation_id, [])
+        for m in messages:
+            if isinstance(m, HumanMessage):
+                rows.append(ContextRow(self._next_id, "user", m.text))
+            elif isinstance(m, AIMessage) and not m.tool_calls and m.text.strip():
+                rows.append(ContextRow(self._next_id, "assistant", m.text))
+            else:
+                continue
+            self._next_id += 1
+
+    def row_count(self, conversation_id: str) -> int:
+        return len(self.rows.get(conversation_id, []))
+
+
+class _MirrorContextStore:
+    """把 _MirrorSessionStore 的镜像行喂给 assemble_ctx 的上下文仓储(无 DB)。"""
+
+    def __init__(self, store: _MirrorSessionStore) -> None:
+        self._store = store
+
+    async def load_context(self, conversation_id: str) -> ContextSnapshot:
+        return ContextSnapshot(summary_upto=None, layer1_from=None, summary="",
+                               rows=list(self._store.rows.get(conversation_id, [])))
+
+    async def save_layer1_from(self, conversation_id: str, msg_id: int) -> None:
+        raise AssertionError("本用例预算充裕,不应触发降级落锚")
+
+    async def append_summary(self, conversation_id, from_msg_id, upto_msg_id, content) -> int:
+        raise AssertionError("本用例不应触发后台摘要")
+
+
+def _is_persisted_kind(m) -> bool:
+    """D1 持久化种类口径(与 align/_persisted 同义):user 原话与无 tool_calls 正文 AI。"""
+    return (isinstance(m, HumanMessage)
+            or (isinstance(m, AIMessage) and not m.tool_calls and bool(m.text.strip())))
+
+
+async def test_partial_save_syncs_checkpoint_across_aborts():
+    """C1 回归(终审):断连部分保存把同一段 AI 文本同步进 checkpoint——两次中途炸后,
+    DB 行与 checkpoint 持久化种类仍逐条对齐;下一轮问题殿后,旧部分回复绝不插到它之后。
+
+    修复前:部分保存只落 MySQL,checkpoint 停在 Human,下轮 align 按下标配对整体错位,
+    两次 abort 后 DB 超前的旧 partial 行被当「DB 超前尾」追加到本轮问题之后。"""
+    intent_model = ScriptedChatModel(scripted=[
+        AIMessage(content='{"intent": "物流", "confidence": 0.9}') for _ in range(5)])
+    agent_model = ScriptedChatModel(pieces=["第一段半成品", "尾巴"], fail_at=1)
+    store = _MirrorSessionStore()
+    graph = build_graph(llm=agent_model, settings=_settings(), store=store,
+                        checkpointer=InMemorySaver(), intent_llm=intent_model,
+                        ctx_store=_MirrorContextStore(store))
+    service = GraphChatService(graph, store, _settings(), _no_tools)
+    config = {"configurable": {"thread_id": "88"}}
+
+    with pytest.raises(RuntimeError, match="upstream exploded"):
+        [ev async for ev in service.stream_reply("88", "第一问")]     # abort 1(有半段文本)
+    agent_model.fail_at = None
+    agent_model.pieces = ["第二问的回答"]
+    [ev async for ev in service.stream_reply("88", "第二问")]         # 正常轮
+    agent_model.fail_at = 1
+    agent_model.pieces = ["第二段半成品", "尾巴"]
+    with pytest.raises(RuntimeError, match="upstream exploded"):
+        [ev async for ev in service.stream_reply("88", "第三问")]     # abort 2
+    agent_model.fail_at = None
+    agent_model.pieces = ["第四问的回答"]
+    [ev async for ev in service.stream_reply("88", "第四问")]         # 下一正常轮(断言窗口)
+
+    seen_texts = [m.text for m in agent_model.seen[-1]]
+    assert seen_texts[-1] == "第四问"                        # (ii) 本轮问题殿后
+    assert "第一段半成品" in seen_texts and "第二段半成品" in seen_texts  # 部分回复同步进 checkpoint
+    idx_question = seen_texts.index("第四问")
+    assert all("半成品" not in t for t in seen_texts[idx_question + 1:])  # (i) 问题后无旧 partial
+
+    state = (await graph.aget_state(config)).values
+    assert state["model_history"][-1].text == "第四问"        # (ii) 组装产物尾条 = 本轮问题
+    assert [m.text for m in state["model_history"]][:-1] == [
+        "第一问", "第一段半成品", "第二问", "第二问的回答",
+        "第三问", "第二段半成品"]                            # 两侧逐条对齐,不串位
+
+    # (iii) DB 行与 checkpoint 持久化种类同长(修复前 DB 多出 2 条 partial 行)
+    persisted_cp = [m for m in state["messages"] if _is_persisted_kind(m)]
+    assert store.row_count("88") == len(persisted_cp) == 8
 
 
 async def test_events_yielded_verbatim():
@@ -304,11 +403,11 @@ async def test_resume_completes_turn_and_persists_exactly_one_turn():
         {"type": "actions", "options": ["refund"], "reason": "agent", "order_id": "1001"},
         {"type": "delta", "content": "订单 1001 签收未满 7 天,支持无理由退货 [1]"},
     ]
-    # log_turn 恰落本轮一轮(Human + 申请单 + 工具回执 + 收敛),无重复追加
+    # log_turn 恰落本轮一轮、无重复追加;D1:申请单 + 工具回执不落表,只剩原话 + 收敛
     history = await store.get_history("88")
-    assert [type(m).__name__ for m in history] == [
-        "HumanMessage", "AIMessage", "ToolMessage", "AIMessage"]
+    assert [type(m).__name__ for m in history] == ["HumanMessage", "AIMessage"]
     assert history[0].content == "这个能退吗"
+    assert not history[-1].tool_calls
     assert "无理由退货" in history[-1].content
     snapshot = await service.graph.aget_state({"configurable": {"thread_id": "88"}})
     assert not snapshot.interrupts                 # resume 后中断清空

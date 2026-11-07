@@ -6,6 +6,7 @@
 lifespan 不经 httpx/ASGITransport 触发(它默认不跑 lifespan 事件),直接驱动
 `app.router.lifespan_context(app)`(Starlette 存 lifespan 的入口,等价真实启动/收尾)。
 """
+import logging
 import socket
 
 import pytest
@@ -16,8 +17,10 @@ import app.main
 import app.tools
 from app.core.config import Settings
 from app.main import create_app
+from app.services.context_store_mysql import MysqlContextStore
 from app.services.session_store import InMemorySessionStore
 from app.services.session_store_mysql import MysqlSessionStore
+from app.services.summarizer import Summarizer
 from tests.fakes import ScriptedChatModel
 
 
@@ -146,6 +149,97 @@ async def test_build_graph_receives_ch06_model_params(monkeypatch):
     inmem = seen[-1]
     assert (inmem["resolve_llm"], inmem["intent_small_llm"],
             inmem["expand_llm"]) == (None, None, None)
+
+
+def test_assembly_wires_context_nodes(caplog, monkeypatch):
+    """ch07 生产装配:引擎形态建 ctx_store(MysqlContextStore)+ 单例 Summarizer(逐轮
+    共享,单飞守卫才按会话生效),两者经 app.state 暴露并原样进 build_graph;
+    InMemory 形态(注入 store)两者 None,build_graph 吃缺省退化;并打启动自检
+    [ctx:budget] 行。"""
+    seen: list[dict] = []
+    graphs: list = []
+    built: list[Summarizer] = []
+    real_build_graph = app.main.build_graph
+    real_summarizer = app.main.Summarizer
+
+    def spy_build_graph(**kwargs):
+        seen.append(kwargs)
+        graph = real_build_graph(**kwargs)
+        graphs.append(graph)
+        return graph
+
+    def spy_summarizer(llm, store, settings):
+        inst = real_summarizer(llm, store, settings)
+        built.append(inst)
+        return inst
+
+    monkeypatch.setattr(app.main, "build_graph", spy_build_graph)
+    monkeypatch.setattr(app.main, "Summarizer", spy_summarizer)
+    with caplog.at_level(logging.INFO, logger="app.main"):
+        prod = create_app(_settings())   # 引擎形态(不注入 store;不触 DB 即建引擎对象)
+    assert isinstance(prod.state.ctx_store, MysqlContextStore)
+    assert isinstance(prod.state.summarizer, Summarizer)
+    assert len(built) == 1                                 # 单飞守卫按实例:全轮只一份
+    assert prod.state.summarizer is built[0]
+    assert "assemble_ctx" in graphs[-1].get_graph().nodes         # 拓扑首站在场
+    assert seen[-1]["ctx_store"] is prod.state.ctx_store          # 原样透传,不另包
+    assert seen[-1]["summarizer"] is prod.state.summarizer
+    assert "[ctx:budget]" in caplog.text and "层1=" in caplog.text  # D7 启动自检 INFO
+
+    inmem = create_app(_settings(), chat_model=_chitchat_model(), store=InMemorySessionStore())
+    assert inmem.state.ctx_store is None and inmem.state.summarizer is None
+    assert seen[-1]["ctx_store"] is None and seen[-1]["summarizer"] is None
+
+
+def test_assembly_logs_budget_insufficiency(caplog):
+    """D7/D17 启动自检:窗口压到 6000(滑窗为负)则 ERROR 报警文案逐字可见;
+    [ctx:budget] INFO 行同场出现(校准信息)。"""
+    with caplog.at_level(logging.INFO, logger="app.main"):
+        create_app(_settings(model_context_window=6000), chat_model=_chitchat_model(),
+                   store=InMemorySessionStore())
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any("上下文预算不足" in r.getMessage() for r in errors)
+    assert any("MODEL_CONTEXT_WINDOW" in r.getMessage() for r in errors)
+    # 不注入 store 的生产形态同样打自检(设置解析后、装配早期)
+    assert sum("[ctx:budget]" in r.getMessage() for r in caplog.records) >= 1
+
+
+def test_assembly_logs_prompt_calibration(caplog):
+    """D9 启动自检(终审 I4):打印三条人设 prompt 的实测 token vs system_reserve_tokens,
+    实超预留的按路由 WARN——改 prompt/改口径必须连预算一起复核。"""
+    from app.core.tokens import count_tokens
+    from app.graph.prompts import (
+        AGENT_AFTER_SALES_SYSTEM_PROMPT,
+        AGENT_BUSINESS_SYSTEM_PROMPT,
+        AGENT_KNOWLEDGE_SYSTEM_PROMPT,
+    )
+
+    measured = {"business": count_tokens(AGENT_BUSINESS_SYSTEM_PROMPT),
+                "knowledge": count_tokens(AGENT_KNOWLEDGE_SYSTEM_PROMPT),
+                "after_sales": count_tokens(AGENT_AFTER_SALES_SYSTEM_PROMPT)}
+
+    # 默认预留 900:三条人设都装得下 → 只有 INFO 校准行,无 WARN
+    with caplog.at_level(logging.INFO, logger="app.main"):
+        create_app(_settings(), chat_model=_chitchat_model(), store=InMemorySessionStore())
+    calib = [r for r in caplog.records if "[ctx:prompt_calib]" in r.getMessage()]
+    assert len(calib) == 1
+    line = calib[0].getMessage()
+    assert all(f"{route}={n}" in line for route, n in measured.items())   # 实测值逐路在场
+    assert "reserve=900" in line
+    assert calib[0].levelno == logging.INFO
+    assert not [r for r in caplog.records
+                if r.levelno >= logging.WARNING and "[ctx:prompt_calib]" in r.getMessage()]
+
+    # 预留压到 10:三条人设全超 → 每路一条 WARN(带路由名与实测/预留数字)
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="app.main"):
+        create_app(_settings(system_reserve_tokens=10), chat_model=_chitchat_model(),
+                   store=InMemorySessionStore())
+    warns = [r.getMessage() for r in caplog.records
+             if r.levelno == logging.WARNING and "[ctx:prompt_calib]" in r.getMessage()]
+    assert len(warns) == 3
+    for route in measured:
+        assert any(route in msg and "reserve=10" in msg for msg in warns)
 
 
 async def test_intent_small_llm_built_with_configured_small_model_name(monkeypatch):

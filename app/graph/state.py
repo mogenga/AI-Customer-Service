@@ -8,7 +8,9 @@
 
 ch06 起状态扩到二十键:新增七键 = 意图置信度 intent_confidence + 售后子流程六键
 (after_sales_scope/order_id/order_data/order_lookup_ok/expanded_queries/
-after_sales_cancelled);服务层每轮 input 必须显式给全二十键。
+after_sales_cancelled);ch07 起再扩到二十三键:assemble_ctx 产 ctx 三键
+(ctx_summary/model_history/ctx_meta,整键覆盖、无 reducer)——服务层每轮 input
+必须显式给全二十三键。
 
 LowConfSink 原与 ch02 ChatService 的同名 Protocol 逐字一致;旧文件已退役删除,
 本 Protocol 是唯一定义。
@@ -55,6 +57,11 @@ class ChatGraphState(TypedDict):
     order_lookup_ok: bool | None     # 订单是否查到(False = 不存在/查询失败)
     expanded_queries: list[str]      # Query 扩写结果(观测/评估)
     after_sales_cancelled: bool | None  # 用户在订单卡片上取消选择(True → 走取消出口)
+    # ── ch07:三层上下文组装产物(assemble_ctx 产,预处理/agent 消费)──
+    ctx_summary: str                  # 层 3 梗概投影全文(空串 = 无梗概)
+    model_history: list[BaseMessage]  # 层 2 半压渲染 + 层 1 原文 + 本轮在途(agent 滑窗源)
+    ctx_meta: dict                    # 观测:summary_upto/layer1_from/layer1_tokens/
+                                      # layer2_tokens/demoted/summary_fired
 
 
 # 意图八类与路由表:意图 → 路由标签,路由标签 → 节点名(组装任务按这张表连条件边)。
