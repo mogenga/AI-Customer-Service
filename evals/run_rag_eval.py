@@ -18,6 +18,7 @@ generation=null 落半份,不把一片 0.00 当结果。并发 GEN/RETR=5,给上
 产物:data/rag_eval.json(原子写);页面只读本产物,不重算。
 跑:NO_PROXY='*' no_proxy='*' PYTHONUNBUFFERED=1 uv run python -u evals/run_rag_eval.py
     --skip-gen 只跑确定性两段(不碰生成/裁判),生成段按「本次未完成」落半份,退出码 0。
+    前置防漂移守卫:Milvus 与 MySQL 条数漂移时 exit 1 且不写产物(垃圾索引跑不出可信数字)。
 """
 import argparse
 import asyncio
@@ -464,6 +465,16 @@ async def _count_chunks(session_factory) -> int:
         return len(await KnowledgeChunkRepo(s).list_all())
 
 
+def drift_error(milvus_count: int, mysql_chunks: int) -> str | None:
+    """两库漂移判定:Milvus 多于 MySQL(孤儿向量)或 Milvus 为空而 MySQL 有行
+    (一条都没向量化)时,评估不可信;MySQL 少量多于 Milvus(pending)是正常态。"""
+    if milvus_count > mysql_chunks:
+        return f"Milvus {milvus_count} 条 > MySQL {mysql_chunks} 条"
+    if milvus_count == 0 and mysql_chunks > 0:
+        return f"Milvus 0 条 < MySQL {mysql_chunks} 条(未向量化)"
+    return None
+
+
 def _parse_args(argv=None) -> argparse.Namespace:
     """命令行参数:--skip-gen 只跑确定性两段(裁判上游挂了/只想快看检索侧时用)。"""
     ap = argparse.ArgumentParser(
@@ -504,6 +515,12 @@ async def main(session_factory=None, *, skip_gen: bool = False) -> int:
                   "先跑: uv run python -m app.jobs.build_knowledge --rebuild", flush=True)
             raise
         chunk_count = await _count_chunks(session_factory)
+        milvus_count = await store.count()
+        drift = drift_error(milvus_count, chunk_count)
+        if drift:
+            print(f"[fatal] 索引漂移({drift}),评估会产出垃圾数字;"
+                  "先跑 uv run python -m app.jobs.build_knowledge --rebuild", flush=True)
+            return 1   # 不写产物
 
         retrieval, evidence_coverage, hits_by = await _deterministic(
             cases, store=store, reranker=reranker, embedder=embedder,
@@ -522,7 +539,7 @@ async def main(session_factory=None, *, skip_gen: bool = False) -> int:
                 print(f"[warn] 生成段整体异常,generation=null 落半份: {type(e).__name__}: {e}", flush=True)
 
         meta = {
-            "n_samples": len(cases), "kb_chunks": chunk_count,
+            "n_samples": len(cases), "kb_chunks": chunk_count, "milvus_count": milvus_count,
             "embed_model": settings.embed_model, "rerank_model": settings.rerank_model,
             "llm_model": settings.llm_model, "judge_model": judge_model_name,
             "recall_k": RECALL_K, "retrieve_k": K, "concurrency": GEN_CONCURRENCY,

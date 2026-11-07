@@ -7,8 +7,10 @@
 候选需先取一次:retrieve_with_rerank 只收 texts_by_id 不回吐候选,id 得自己查;两次
 hybrid 调用同参(Strong 一致下同结果),代价是检索翻倍,换检索逻辑单点收口在 T6。
 
-闸(spec §6 检索闸):重排空(候选空/回查全缺行)→ 零召回落池;top1 分数 <
-rerank_refusal_threshold → 低分落池——两者都返回拒答 hint。RerankInvalidError(上游坏
+闸(spec §6 检索闸):重排空(候选空)→ 零召回落池;top1 分数 <
+rerank_refusal_threshold → 低分落池——两者都返回拒答 hint。Milvus 有候选而 MySQL
+回查全缺行是两库漂移(索引故障,不是知识缺口):返回独立 drift hint、ERROR 留痕,
+不落池——落池会把它伪装成知识缺口。RerankInvalidError(上游坏
 包体)不由工具吞,直接抛给 ToolRegistry 兜底:工具内看到空结果即「真没检到」。
 出参按重排分数序 n=1..k,数组按 interleave_first_last 首尾放置(lost-in-the-middle)。
 
@@ -17,6 +19,7 @@ EMBED_API_KEY/Milvus/LLM 在线——缺 key 的失败发生在调用时,走 Too
 工具装配炸(ch03 评审修复沿用)。
 """
 import json
+import logging
 
 from langchain_core.tools import tool
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -31,15 +34,18 @@ from app.knowledge.retriever import interleave_first_last, retrieve_with_rerank
 from app.knowledge.texts import build_vector_text
 from app.repositories.knowledge_chunks import KnowledgeChunkRepo
 
-# 两条 hint 都不得含「一般规则」(ch04 全串禁令,ch03 兜底文案已废)
+# 三条 hint 都不得含「一般规则」(ch04 全串禁令,ch03 兜底文案已废)
 _HINT_MISS = "未检索到相关知识,请告知用户暂无法回答该问题,不要编造"   # 空 keyword(没得检索)
 _HINT_GATE = "检索证据不足,请告知用户暂无法回答"                       # 零召回/低分(检索了但不可答)
+_HINT_DRIFT = "知识库索引异常,请告知用户暂时无法回答并建议稍后重试或转人工,不要编造"
+
+logger = logging.getLogger(__name__)
 
 
 def _gate_reason(ranked: list[tuple[int, float]], threshold: float) -> str | None:
     """检索闸裁决(两工具共用):None = 放行;str = 落池 reason(调用方回 _HINT_GATE)。
 
-    零召回(候选空/回查全缺行/重排无匹配)与 top1 低分同闸不同 reason——ch04 §6 语义,
+    零召回(候选空/重排无匹配)与 top1 低分同闸不同 reason——ch04 §6 语义,
     after_sales_retrieve 逐字复用,落池口径不因工具分叉。
     """
     if not ranked:
@@ -137,6 +143,10 @@ def make_query_faq(
         async with session_factory() as session:
             rows = await KnowledgeChunkRepo(session).get_by_ids(
                 [cid for cid, _ in cand])   # 按候选序回查;缺行滤掉
+        if cand and not rows:   # Milvus 有候选、MySQL 全缺行 = 两库漂移,不是知识缺口
+            logger.error("[query_faq] 索引漂移:Milvus 候选 %d 条,MySQL 回查 0 行;"
+                         "请跑 build_knowledge --rebuild", len(cand))
+            return json.dumps({"results": [], "hint": _HINT_DRIFT}, ensure_ascii=False)
         texts_by_id = {r.id: build_vector_text(r.category, r.questions, r.answer) for r in rows}
 
         ranked = await retrieve_with_rerank(

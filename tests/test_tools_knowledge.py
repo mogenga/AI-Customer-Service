@@ -11,6 +11,7 @@ fake 五件套全注入不出网(plain class,沿用 ch03 fake embedder/store 风
 """
 import asyncio
 import json
+import logging
 import time
 from dataclasses import dataclass, field
 
@@ -24,6 +25,7 @@ from app.tools.knowledge import make_query_faq
 # 文案在测试里逐字钉死(防「一般规则」回潮,文案改动必须自觉过测试)
 HINT_MISS = "未检索到相关知识,请告知用户暂无法回答该问题,不要编造"
 HINT_GATE = "检索证据不足,请告知用户暂无法回答"
+HINT_DRIFT = "知识库索引异常,请告知用户暂时无法回答并建议稍后重试或转人工,不要编造"
 
 
 def _stub_settings(**over):
@@ -285,13 +287,26 @@ async def test_zero_recall_also_pools(fake_stack, monkeypatch):
     assert fake_stack.reranker.calls == []
 
 
-async def test_candidates_all_missing_in_mysql_pools_as_zero_recall(fake_stack, monkeypatch):
-    """Milvus 有候选但 MySQL 全缺行 → texts_by_id 空重排自然返空 → 按零召回落池(不假命中不炸)。"""
+async def test_drift_does_not_pool(fake_stack, monkeypatch, caplog):
+    """Milvus 有候选但 MySQL 全缺行 = 两库漂移,不是知识缺口:
+    drift hint、不落池、不白跑重排,并留 ERROR 日志点名重建。"""
     _patch_repo(monkeypatch, {})                                  # 回查必空
     fake_stack.store = FakeStore(hybrid=[(11, 0.05)])
-    out = json.loads(await fake_stack.tool().ainvoke({"keyword": "邮费多少钱"}))
-    assert out == {"results": [], "hint": HINT_GATE}
-    assert fake_stack.sink.calls[0]["reason"] == "检索零召回"
+    with caplog.at_level(logging.ERROR, logger="app.tools.knowledge"):
+        out = json.loads(await fake_stack.tool().ainvoke({"keyword": "邮费多少钱"}))
+    assert out == {"results": [], "hint": HINT_DRIFT}
+    assert fake_stack.sink.calls == []                            # 漂移不落池
+    assert fake_stack.reranker.calls == []                        # 缺行,不白跑重排
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert any("索引漂移" in r.getMessage() for r in errors)
+
+
+async def test_drift_hint_is_distinct():
+    """三条 hint 各司其职(空词 / 闸拦 / 漂移);漂移文案不夹带闸或兜底禁令措辞。"""
+    hints = [knowledge_mod._HINT_MISS, knowledge_mod._HINT_GATE, knowledge_mod._HINT_DRIFT]
+    assert len(set(hints)) == 3
+    assert "一般规则" not in knowledge_mod._HINT_DRIFT
+    assert "【无法回答】" not in knowledge_mod._HINT_DRIFT
 
 
 async def test_category_filter_forwarded(fake_stack, monkeypatch):

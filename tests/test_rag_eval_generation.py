@@ -191,6 +191,20 @@ def test_build_kpis_from_retrieval_and_generation():
     assert k2["answer_coverage"] is None and k2["oob_correct_rate"] is None
 
 
+# ── 评估前置防漂移守卫:drift_error ──
+
+@pytest.mark.parametrize("milvus, mysql, expected", [
+    (43, 43, None),        # 两库一致
+    (43, 5, "Milvus 43 条 > MySQL 5 条"),                  # 孤儿向量:评估必出垃圾数字
+    (0, 43, "Milvus 0 条 < MySQL 43 条(未向量化)"),        # 一条都没向量化
+    (10, 43, None),        # MySQL 少量多于 Milvus(pending)是正常态
+    (5, 5, None),
+    (0, 0, None),
+])
+def test_drift_error_cases(milvus, mysql, expected):
+    assert rag_eval.drift_error(milvus, mysql) == expected
+
+
 # ── 生成段进度行:_generation ──
 
 async def test_generation_prints_progress_every_10(monkeypatch, capsys):

@@ -9,6 +9,7 @@ fake 全注入不出网(沿用 test_tools_knowledge 风格):
 - FakeRepo 记录 get_by_ids 入参(候选并集回查的观测点)
 """
 import json
+import logging
 from dataclasses import dataclass, field
 
 import pytest
@@ -20,6 +21,7 @@ from app.tools.after_sales import make_after_sales_retrieve
 # 文案与 app.tools.knowledge 同源(逐字钉死)
 HINT_MISS = "未检索到相关知识,请告知用户暂无法回答该问题,不要编造"
 HINT_GATE = "检索证据不足,请告知用户暂无法回答"
+HINT_DRIFT = "知识库索引异常,请告知用户暂时无法回答并建议稍后重试或转人工,不要编造"
 
 
 def _stub_settings(**over):
@@ -220,14 +222,18 @@ async def test_zero_recall_pools_and_returns_gate_hint(fake_stack, monkeypatch):
     assert fake_stack.reranker.calls == []
 
 
-async def test_candidates_all_missing_in_mysql_pools_as_zero_recall(fake_stack, monkeypatch):
-    """Milvus 有候选但 MySQL 全缺行 → 重排自然返空 → 按零召回落池(不假命中不炸)。"""
+async def test_drift_does_not_pool(fake_stack, monkeypatch, caplog):
+    """Milvus 有候选但 MySQL 全缺行 = 两库漂移,不是知识缺口:
+    drift hint、不落池、不白跑重排,并留 ERROR 日志点名重建。"""
     _patch_repo(monkeypatch, {})
     fake_stack.store = QueryStore({"退货条件": [(11, 0.05)], "运费承担方": [(12, 0.04)]})
-    out = json.loads(await fake_stack.tool().ainvoke({"queries": ["退货条件", "运费承担方"]}))
-    assert out == {"results": [], "hint": HINT_GATE}
-    assert fake_stack.sink.calls[0]["reason"] == "检索零召回"
+    with caplog.at_level(logging.ERROR, logger="app.tools.after_sales"):
+        out = json.loads(await fake_stack.tool().ainvoke({"queries": ["退货条件", "运费承担方"]}))
+    assert out == {"results": [], "hint": HINT_DRIFT}
+    assert fake_stack.sink.calls == []                   # 漂移不落池
     assert fake_stack.reranker.calls == []               # 全缺行,不白跑重排
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert any("索引漂移" in r.getMessage() for r in errors)
 
 
 async def test_low_top1_score_pools_with_gate_hint(fake_stack, monkeypatch):

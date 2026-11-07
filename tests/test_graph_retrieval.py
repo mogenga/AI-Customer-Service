@@ -18,7 +18,7 @@ from langchain_core.tools import tool
 from app.core.config import Settings
 from app.graph.nodes.retrieval import confidence_gate, gate_route, make_retrieve_knowledge
 from app.graph.state import Toolkit
-from app.tools.knowledge import _HINT_GATE, _HINT_MISS
+from app.tools.knowledge import _HINT_DRIFT, _HINT_GATE, _HINT_MISS
 
 
 def _settings(**over) -> Settings:
@@ -158,6 +158,17 @@ async def test_evidence_pooled_flags_three_empty_sources():
 
     assert await node({"resolved_question": "x"}, _config(Toolkit([], make_boom_query_faq(), None)), []) == \
         {"evidence": [], "evidence_pooled": False}
+
+
+async def test_drift_hint_does_not_mark_pooled():
+    """索引漂移是独立 hint(非闸文案)→ 不认落池、不发 sources;照常走兜底话术。"""
+    node = make_retrieve_knowledge(_settings())
+    drift = make_fake_query_faq(json.dumps({"results": [], "hint": _HINT_DRIFT}, ensure_ascii=False))
+    writer: list = []
+    out = await node({"resolved_question": "邮费多少钱"}, _config(Toolkit([], drift, None)),
+                     writer.append)
+    assert out == {"evidence": [], "evidence_pooled": False}
+    assert writer == []
 
 
 async def test_gate_and_route():

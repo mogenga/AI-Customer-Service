@@ -5,17 +5,19 @@
 与 query_faq 的分工:query_faq 走「改写归一 + 单查询」,本工具走「已扩写的多查询」
 (扩写由调用侧 after_sales_retrieve 节点用 expand_query 完成,工具不碰 LLM 改写)。
 检索/重排/缺行跳过/降序截断全在 retriever.rerank_candidates(与 query_faq 同一实现),
-闸与出参复用 app.tools.knowledge 的 _gate_reason/_format_results 与两条 hint 常量——
+闸与出参复用 app.tools.knowledge 的 _gate_reason/_format_results 与三条 hint 常量——
 两工具的出参形状、落池口径逐字一致,前端 sources 角标与低置信池不需要第二套契约。
 
 候选回查:每个查询的 hybrid 候选各自先取一次(与 rerank_candidates 内部同参,Strong
 一致下同结果),全部查询的候选并集按首次出现序一次回查 MySQL 建 texts_by_id——N 条查询
-只多一次 DB 往返,不随查询数线性放大。
+只多一次 DB 往返,不随查询数线性放大。Milvus 有候选而 MySQL 回查全缺行是两库漂移
+(索引故障,不是知识缺口):返回独立 drift hint、ERROR 留痕,不落池。
 
 依赖全懒构造(首调才建,闭包缓存),沿用 make_query_faq:装配期不依赖
 EMBED_API_KEY/Milvus 在线,缺 key 的失败发生在调用时交给 ToolRegistry 兜底。
 """
 import json
+import logging
 
 from langchain_core.tools import tool
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -27,9 +29,11 @@ from app.knowledge.reranker import get_reranker
 from app.knowledge.retriever import rerank_candidates
 from app.knowledge.texts import build_vector_text
 from app.repositories.knowledge_chunks import KnowledgeChunkRepo
-from app.tools.knowledge import _HINT_GATE, _HINT_MISS, _format_results, _gate_reason
+from app.tools.knowledge import _HINT_DRIFT, _HINT_GATE, _HINT_MISS, _format_results, _gate_reason
 
 __all__ = ["make_after_sales_retrieve"]
+
+logger = logging.getLogger(__name__)
 
 
 def make_after_sales_retrieve(
@@ -94,6 +98,10 @@ def make_after_sales_retrieve(
                     candidate_ids.append(cid)
         async with session_factory() as session:
             rows = await KnowledgeChunkRepo(session).get_by_ids(candidate_ids)
+        if candidate_ids and not rows:   # Milvus 有候选、MySQL 全缺行 = 两库漂移,不是知识缺口
+            logger.error("[after_sales_retrieve] 索引漂移:Milvus 候选 %d 条,MySQL 回查 0 行;"
+                         "请跑 build_knowledge --rebuild", len(candidate_ids))
+            return json.dumps({"results": [], "hint": _HINT_DRIFT}, ensure_ascii=False)
         texts_by_id = {r.id: build_vector_text(r.category, r.questions, r.answer) for r in rows}
 
         ranked = await rerank_candidates(
