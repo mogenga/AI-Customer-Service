@@ -10,3 +10,5 @@ example/
 /data/rag_eval.json
 # ch07 运行期文件日志(LOG_FILE 缺省 log/app.log,setup_logging 自动建目录)
 /log/
+
+面试/
