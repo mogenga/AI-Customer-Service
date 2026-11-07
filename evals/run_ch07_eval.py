@@ -92,7 +92,9 @@ def _validate_cases(cases: list[dict]) -> None:
                 raise DataError(f"{case_id}: 每轮必须含 role/text: {turn!r}")
             if turn.keys() - {"role", "text"}:
                 raise DataError(f"{case_id}: 未知轮次字段 {sorted(turn.keys() - {'role', 'text'})}")
-            if turn["role"] not in VALID_ROLES:
+            # 先卡 str:非字符串(数字/列表等)不可哈希,直接查 set 会抛 TypeError
+            # 而不是落入 DataError 的「退出码 2」契约。
+            if not isinstance(turn["role"], str) or turn["role"] not in VALID_ROLES:
                 raise DataError(f"{case_id}: role 非法 {turn['role']!r}")
             if not isinstance(turn["text"], str) or not turn["text"].strip():
                 raise DataError(f"{case_id}: text 必须是非空字符串")

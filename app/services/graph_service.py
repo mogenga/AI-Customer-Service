@@ -205,3 +205,15 @@ class GraphChatService:
                 if text:
                     turn.append(AIMessage(content=text))
                 await self.store.append(conversation_id, turn)
+                if text:
+                    # 终审修复(C1,D2 两侧锁步):部分保存把同一段 AI 文本同步进 checkpoint。
+                    # 只补 AI——Human 早由 resolve_ctx 追加进 checkpoint,再补会重复;不同步则
+                    # DB 比 checkpoint 多一条持久化种类,下轮 align 按下标配对整体错位(旧
+                    # partial 会被当 DB 超前尾追加到本轮问题之后)。best-effort:checkpoint 写
+                    # 失败不能把断连路径再炸一次,只 warn(下次部分保存仍会尝试对齐)。
+                    try:
+                        await self.graph.aupdate_state(
+                            config, {"messages": [AIMessage(content=text)]})
+                    except Exception as exc:  # noqa: BLE001 — best-effort,见上
+                        logger.warning("[service] 部分保存 checkpoint 同步失败 thread=%s: %s",
+                                       conversation_id, exc, exc_info=True)

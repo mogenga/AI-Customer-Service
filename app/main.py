@@ -77,8 +77,14 @@ from app.core.config import Settings, get_settings
 from app.core.jobs import JobRunner, build_default_registry
 from app.core.llm import get_chat_model
 from app.core.logsetup import setup_logging
+from app.core.tokens import count_tokens
 from app.db.engine import create_db_engine, create_session_factory
 from app.graph.builder import build_graph
+from app.graph.prompts import (
+    AGENT_AFTER_SALES_SYSTEM_PROMPT,
+    AGENT_BUSINESS_SYSTEM_PROMPT,
+    AGENT_KNOWLEDGE_SYSTEM_PROMPT,
+)
 from app.graph.state import Toolkit
 from app.services.context_budget import budget_report, insufficiency_message, is_insufficient
 from app.services.context_store_mysql import MysqlContextStore
@@ -209,7 +215,23 @@ def create_app(
     # 不足时 ERROR——滑窗连一轮用户原话都装不下,「只压窗口不压旋钮」验收即看这行
     logger.info("[ctx:budget] %s", budget_report(settings))
     if is_insufficient(settings):
-        logger.error(insufficiency_message(settings))
+        logger.error("%s", insufficiency_message(settings))
+    # ch07 D9 启动自检(终审 I4):三条人设 prompt 的实测 token vs system_reserve_tokens
+    # 一行打齐作口径校准;任一路超预留 WARN——改 prompt 或改口径必须连预算一起复核,
+    # 只改一边净效果反向。实测与预算同源(count_tokens 唯一口径)。
+    prompt_tokens = {
+        "business": count_tokens(AGENT_BUSINESS_SYSTEM_PROMPT),
+        "knowledge": count_tokens(AGENT_KNOWLEDGE_SYSTEM_PROMPT),
+        "after_sales": count_tokens(AGENT_AFTER_SALES_SYSTEM_PROMPT),
+    }
+    logger.info("[ctx:prompt_calib] business=%d knowledge=%d after_sales=%d reserve=%d",
+                prompt_tokens["business"], prompt_tokens["knowledge"],
+                prompt_tokens["after_sales"], settings.system_reserve_tokens)
+    for route, n in prompt_tokens.items():
+        if n > settings.system_reserve_tokens:
+            logger.warning("[ctx:prompt_calib] %s 人设实测 %d token 超 system 预留 reserve=%d,"
+                           "请调大 SYSTEM_RESERVE_TOKENS 或精简 prompt", route, n,
+                           settings.system_reserve_tokens)
     app.include_router(create_chat_router(chat_service, settings))
     app.include_router(create_extract_router(extraction_service, settings))
     # 知识库录入页(/kb):DB 支撑的管理页,仅在自建引擎的生产形态挂载(InMemory 单测形态无 DB 依赖)

@@ -204,6 +204,44 @@ def test_assembly_logs_budget_insufficiency(caplog):
     assert sum("[ctx:budget]" in r.getMessage() for r in caplog.records) >= 1
 
 
+def test_assembly_logs_prompt_calibration(caplog):
+    """D9 启动自检(终审 I4):打印三条人设 prompt 的实测 token vs system_reserve_tokens,
+    实超预留的按路由 WARN——改 prompt/改口径必须连预算一起复核。"""
+    from app.core.tokens import count_tokens
+    from app.graph.prompts import (
+        AGENT_AFTER_SALES_SYSTEM_PROMPT,
+        AGENT_BUSINESS_SYSTEM_PROMPT,
+        AGENT_KNOWLEDGE_SYSTEM_PROMPT,
+    )
+
+    measured = {"business": count_tokens(AGENT_BUSINESS_SYSTEM_PROMPT),
+                "knowledge": count_tokens(AGENT_KNOWLEDGE_SYSTEM_PROMPT),
+                "after_sales": count_tokens(AGENT_AFTER_SALES_SYSTEM_PROMPT)}
+
+    # 默认预留 900:三条人设都装得下 → 只有 INFO 校准行,无 WARN
+    with caplog.at_level(logging.INFO, logger="app.main"):
+        create_app(_settings(), chat_model=_chitchat_model(), store=InMemorySessionStore())
+    calib = [r for r in caplog.records if "[ctx:prompt_calib]" in r.getMessage()]
+    assert len(calib) == 1
+    line = calib[0].getMessage()
+    assert all(f"{route}={n}" in line for route, n in measured.items())   # 实测值逐路在场
+    assert "reserve=900" in line
+    assert calib[0].levelno == logging.INFO
+    assert not [r for r in caplog.records
+                if r.levelno >= logging.WARNING and "[ctx:prompt_calib]" in r.getMessage()]
+
+    # 预留压到 10:三条人设全超 → 每路一条 WARN(带路由名与实测/预留数字)
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="app.main"):
+        create_app(_settings(system_reserve_tokens=10), chat_model=_chitchat_model(),
+                   store=InMemorySessionStore())
+    warns = [r.getMessage() for r in caplog.records
+             if r.levelno == logging.WARNING and "[ctx:prompt_calib]" in r.getMessage()]
+    assert len(warns) == 3
+    for route in measured:
+        assert any(route in msg and "reserve=10" in msg for msg in warns)
+
+
 async def test_intent_small_llm_built_with_configured_small_model_name(monkeypatch):
     """F1:生产形态配了 intent_small_model 时,构造 intent_small_llm 的 get_chat_model
     调用必须带上该模型名——否则建出第二个大模型客户端,每轮白烧一次大模型调用。

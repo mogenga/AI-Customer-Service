@@ -21,8 +21,12 @@ def _to_cid(conversation_id: str) -> int | None:
     """会话 id 只认十进制数字串;其余按「不存在」处理。
 
     isdecimal 而非 isdigit:上标数字("²")过 isdigit 却过不了 int(),会 500。
+    长度上限 20 位同 routes_conversations:再长的纯数字串会撞 CPython 3.11+ 的
+    int() 4300 位限制抛 ValueError(4000 位以内 int() 成功但查无此行,同样按缺失)。
     """
-    return int(conversation_id) if conversation_id.isdecimal() else None
+    if not conversation_id.isdecimal() or len(conversation_id) > 20:
+        return None
+    return int(conversation_id)
 
 
 def _missing(conversation_id: str) -> ValueError:
@@ -45,13 +49,17 @@ class MysqlContextStore:
                 select(MessageORM.id, MessageORM.role, MessageORM.content)
                 .where(
                     MessageORM.conversation_id == cid,
-                    # spec D2:只留 user 原话与带正文的 assistant 终稿(与 _keep_row 同一条规则)
+                    # spec D2:只留 user 原话与带正文的 assistant 终稿(与 _keep_row 同一条规则)。
+                    # tool_calls IS NULL 是持久化谓词的反面镜像(终审 I1):_is_persisted 不认带
+                    # tool_calls 的 AI,读取侧若留着「tool_calls + 正文」的 ch02–06 老行,重启
+                    # 重灌会把它重建为 AI(tool_calls, 正文),两侧持久化条数错位、后续行串位。
                     or_(
                         MessageORM.role == "user",
                         and_(
                             MessageORM.role == "assistant",
                             MessageORM.content.is_not(None),
                             MessageORM.content != "",
+                            MessageORM.tool_calls.is_(None),
                         ),
                     ),
                 )

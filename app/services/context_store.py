@@ -8,8 +8,11 @@
   conversations.summary 是「全部段落按 seq 拼 \\n\\n」的投影缓存,读时直接当全文用,
   每次追加段落时在事务里重建。
 - load_context 行过滤(spec D2 老会话脏数据):role=='user' 或 (role=='assistant' 且
-  正文非空)才保留——ch02–06 落过库的 tool 行与空正文 assistant 行在读取侧剔除,
-  不参与对齐与分层;结果按消息 id 升序。
+  正文非空且不带 tool_calls)才保留——ch02–06 落过库的 tool 行、空正文 assistant 行
+  与「tool_calls + 正文」assistant 行在读取侧剔除,不参与对齐与分层;结果按消息 id
+  升序。最后一项(终审 I1 修复)是持久化谓词的反面镜像:_is_persisted/_persistable
+  不认带 tool_calls 的 AI,读取侧若还留着它,重灌历史会把该行重建为 AI(tool_calls,
+  正文)进 checkpoint,两侧持久化条数错位、后续行整体串位。
 - 不存在的会话:load_context 返回全空 snapshot(锚点 None、summary ""、rows 空),
   save_layer1_from / append_summary 抛 ValueError。
 """
@@ -19,11 +22,17 @@ from typing import Protocol
 
 @dataclass(frozen=True)
 class ContextRow:
-    """messages 表一行经读取侧过滤后的形态(不含 tool 行与空正文 assistant 行)。"""
+    """messages 表一行经读取侧过滤后的形态(不含 tool 行、空正文 assistant 行与
+    「tool_calls + 正文」assistant 行)。
+
+    tool_calls 只作过滤输入:播种内存假件的老数据形态时用(真库 MySQL 端在 SQL 里
+    过滤,读取产物恒为 None);行进了 snapshot 就已是纯文本消息,对齐/分层不再看它。
+    """
 
     msg_id: int
     role: str  # ∈ {"user", "assistant"}
     content: str
+    tool_calls: list | None = None
 
 
 @dataclass(frozen=True)
@@ -49,9 +58,12 @@ class ContextStore(Protocol):
         ...
 
 
-def _keep_row(role: str, content: str) -> bool:
-    """读取侧行过滤:只留 user 原话与带正文的 assistant 终稿(两实现同一条规则)。"""
-    return role == "user" or (role == "assistant" and content != "")
+def _keep_row(role: str, content: str, tool_calls: object = None) -> bool:
+    """读取侧行过滤:只留 user 原话与「正文非空且无 tool_calls」的 assistant 终稿
+    (两实现同一条规则,与 context_assembler._is_persisted 互为镜像)。"""
+    if role == "user":
+        return True
+    return role == "assistant" and content != "" and not tool_calls
 
 
 class InMemoryContextStore:
@@ -77,7 +89,8 @@ class InMemoryContextStore:
 
     async def load_context(self, conversation_id: str) -> ContextSnapshot:
         rows = sorted(
-            (r for r in self._rows.get(conversation_id, []) if _keep_row(r.role, r.content)),
+            (r for r in self._rows.get(conversation_id, [])
+             if _keep_row(r.role, r.content, r.tool_calls)),
             key=lambda r: r.msg_id,
         )
         segments = self._segments.get(conversation_id, [])

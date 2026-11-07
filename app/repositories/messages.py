@@ -4,10 +4,10 @@ import json
 from collections.abc import Iterable, Sequence
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import MessageORM
+from app.db.models import ConversationORM, MessageORM
 
 __all__ = ["MessageRepo", "messages_to_rows", "rows_to_messages"]
 
@@ -62,6 +62,15 @@ class MessageRepo:
 
     async def append(self, conversation_id: int, messages: Sequence[BaseMessage]) -> None:
         self.session.add_all(messages_to_rows(conversation_id, messages))
+        if messages:
+            # 侧栏排序 = 最近活动(I2):列表按 conversations.updated_at 倒序,append 不碰它
+            # 就退化成创建序。显式 NOW() 而非靠 ORM onupdate——本事务没改会话对象,那钩子
+            # 不会触发;与消息同事务提交,不额外开事务。
+            await self.session.execute(
+                update(ConversationORM)
+                .where(ConversationORM.id == conversation_id)
+                .values(updated_at=func.now())
+            )
         await self.session.commit()
 
     async def get_history(self, conversation_id: int) -> list[BaseMessage]:

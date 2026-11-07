@@ -12,13 +12,14 @@ from datetime import datetime
 import httpx
 import pytest
 from fastapi import FastAPI
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from sqlalchemy import delete
 
 from app.api.routes_conversations import create_conversations_router
 from app.core.config import Settings
 from app.db.models import ConversationORM, MessageORM
 from app.main import create_app
+from app.repositories.messages import MessageRepo
 from app.services.session_store import InMemorySessionStore
 from tests.fakes import ScriptedChatModel
 
@@ -115,6 +116,36 @@ async def test_list_conversations_ordered_and_filtered(session_factory):
         async with _client(session_factory) as http:
             default_items = (await http.get("/api/conversations")).json()["items"]
         assert {new, old, other}.isdisjoint({it["id"] for it in default_items})  # 缺省 guest,不串用户
+    finally:
+        await _cleanup(session_factory, cids)
+
+
+@pytest.mark.integration
+async def test_list_reflects_activity_order_after_append(session_factory):
+    """I2 回归(终审):侧栏排序必须反映「最近有没有说话」。往更老的会话追加一条消息后,
+    它排到该用户列表首位——修复前 append 从不碰 conversations.updated_at,列表实际是
+    创建序(新会话永远压着刚聊过的老会话)。"""
+    user = f"u-order-{uuid.uuid4().hex[:8]}"
+    cids: list[int] = []
+    try:
+        old = await _seed(session_factory, user, [("user", "老会话第一个问题")],
+                          updated_at=datetime(2026, 1, 1, 9, 0, 0))
+        cids.append(old)
+        new = await _seed(session_factory, user, [("user", "新会话第一个问题")],
+                          updated_at=datetime(2026, 1, 2, 9, 0, 0))
+        cids.append(new)
+
+        async with _client(session_factory) as http:
+            before = (await http.get("/api/conversations", params={"user_id": user})).json()["items"]
+        assert [it["id"] for it in before] == [new, old]        # 初始:创建序
+
+        async with session_factory() as s:
+            await MessageRepo(s).append(old, [HumanMessage(content="老会话刚追问了一句")])
+
+        async with _client(session_factory) as http:
+            after = (await http.get("/api/conversations", params={"user_id": user})).json()["items"]
+        assert [it["id"] for it in after] == [old, new]         # 追加后:老会话浮到首位
+        assert after[0]["preview"] == "老会话第一个问题"          # 预览仍取最早一条 user 消息
     finally:
         await _cleanup(session_factory, cids)
 

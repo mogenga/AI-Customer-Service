@@ -38,6 +38,11 @@ DB 行(带 id):          H1 A1 │ H2 A2 │ H3 A3 ─────────�
 - checkpoint 超前尾(本轮 Human + 在途 ReAct 消息):in-flight,不参与分层、永远原文。
 老会话(ch02–06 数据)里的 role='tool' 行与 content 为 NULL 的 assistant 行在读取侧过滤,不参与对齐与分层。
 
+> **勘误(2026-11-07,终审修复波)**:
+> 1. **部分保存同步 checkpoint**:disconnect 路径落 MySQL 的 `[Human, AI(已流出文本)]` 现在同时经 `aupdate_state` 把同一条 AI(仅 AI,Human 已由 resolve_ctx 入 checkpoint)补进 checkpoint——两侧保持锁步。此前只写 DB 的形态会让 DB 抢先一步,下轮按下标配对整体错位,旧 partial 被当 DB 超前尾追加到本轮问题之后。
+> 2. **持久化谓词与读取器同一条**:带 `tool_calls` 的 assistant 行(即便正文非空)**不再是持久化种类**,读取器(MySQL 的 `tool_calls IS NULL` / InMemory 同款条件)也剔除——ch02–06 落过的「tool_calls + 正文」老行两侧都不在场。此前读取器留着它而 `_is_persisted` 不认,重启重灌会重建为 `AI(tool_calls, 正文)`,条数错位、后续行串位。
+> 3. 上文「按下标一一对应,唯一对齐」的成立前提是**两侧保持锁步**(D1 落库过滤与读取侧过滤互为镜像 + 部分保存两侧同写);脱离锁步时下标配对不具判别力(本就不比对内容),由前两条保证锁步,而非靠对齐算法自愈。
+
 **D3 组装走图内新节点 `assemble_ctx`,START 后第一站**(START → assemble_ctx → resolve_ctx → …)。
 产出三个整键覆盖的 state 键(无 reducer):`ctx_summary`(梗概投影全文)、`model_history`(层 2 半压 + 层 1 原文的消息列表)、`ctx_meta`(边界 id / 各层 tokens 估算 / 是否降级 / 是否触发摘要,观测用)。选图内节点而非服务层预算:两条流(stream_reply/resume)统一覆盖、「随 State 一路贯穿」字面成立、节点可独立单测(log_turn 注入 store 同款闭包模式);DB 访问经注入的 context store,InMemory 单测形态无 DB 也能跑(无锚点 = 全量层 1,行为退化但正确)。
 

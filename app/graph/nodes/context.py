@@ -99,8 +99,12 @@ def make_assemble_ctx(ctx_store: ContextStore | None, settings: Settings,
                     "model_history": result.model_history,
                     "ctx_meta": result.ctx_meta}
         except Exception as exc:  # noqa: BLE001 — 绝不向图抛异常(预处理同款纪律)
-            logger.warning("[ctx:assemble] 上下文组装失败,退化三键空值 thread=%s: %s",
+            # 退化值不是 []:model_history 喂 agent 与本轮问题同源(agent 不再单独重建
+            # 本轮 Human),给空列表等于让模型裸 [System] 答非所问。checkpoint 全量历史
+            # 的尾条就是本轮 Human,原样兜底即可;ctx_summary/ctx_meta 保持空值。
+            logger.warning("[ctx:assemble] 上下文组装失败,退化为 checkpoint 全量历史 thread=%s: %s",
                            thread_id, exc, exc_info=True)
-            return {"ctx_summary": "", "model_history": [], "ctx_meta": {}}
+            return {"ctx_summary": "", "model_history": list(state.get("messages") or []),
+                    "ctx_meta": {}}
 
     return assemble_ctx

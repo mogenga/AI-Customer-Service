@@ -50,7 +50,7 @@ def _squeezed_settings(**over) -> Settings:
         max_user_input_tokens=50,
         agent_max_steps=0,           # ×tool_result_max_tokens = 0(本测不走 agent)
         system_reserve_tokens=0,
-        rerank_top_k=0,
+        rerank_top_k=1,              # ge=1:证据预留归零靠 item=0,不靠 K=0
         evidence_item_reserve_tokens=0,
         summary_reserve_tokens=0,
         safety_margin_tokens=0,
@@ -347,8 +347,8 @@ async def test_new_conversation_normalization_is_not_persisted():
 # ── 绑定测试 3:绝不向图抛异常 ────────────────────────────────────────
 
 async def test_assemble_node_never_raises(caplog):
-    """store 读炸:图照常走完,三键空值退化(ctx_summary=""/model_history=[]/ctx_meta={}),
-    回复不受影响(预处理同款纪律)。"""
+    """store 读炸:图照常走完,ctx_summary="" / ctx_meta={} 空值退化;model_history 退化为
+    checkpoint 全量历史(C2:agent 与本轮问题同源,给 [] 等于丢问题;该轮 Human 即尾条)。"""
     graph, _ = _chitchat_graph(_settings(), ctx_store=ExplodingStore())
     config = _config(Toolkit([], None, None), cid="66")
 
@@ -357,9 +357,38 @@ async def test_assemble_node_never_raises(caplog):
 
     assert result["reply_text"] == CHITCHAT_REPLY          # 本轮回复无恙
     assert result["ctx_summary"] == ""
-    assert result["model_history"] == []
+    assert [m.content for m in result["model_history"]] == ["在吗,随便聊聊"]
     assert result["ctx_meta"] == {}
     assert caplog.records                                  # 退化有留痕
+
+
+async def test_assemble_node_never_raises_business_route_keeps_question(caplog):
+    """C2 回归(终审):业务路 store 读炸 → 退化值仍是 checkpoint 全量历史(Human 尾条
+    殿后),不是 [] —— agent 拼 prompt 时问题不丢。
+
+    修复前异常路径返回 model_history=[],agent 拿不到本轮 Human(不再单独重建),
+    真发给模型的只有 [System]——业务路「用户问了什么」整个丢失。"""
+    intent_model = ScriptedChatModel(scripted=[
+        AIMessage(content='{"intent": "物流", "confidence": 0.9}')])
+    agent_model = ScriptedChatModel(scripted=[AIMessage(content="已发货,请查收~")])
+    store = InMemorySessionStore()
+    graph = build_graph(llm=agent_model, settings=_settings(), store=store,
+                        checkpointer=InMemorySaver(), intent_llm=intent_model,
+                        ctx_store=ExplodingStore())
+    config = _config(Toolkit([], None, None), cid="67")
+
+    with caplog.at_level(logging.WARNING, logger="app.graph.nodes.context"):
+        result = await graph.ainvoke(_input("订单 1001 到哪了"), config)
+
+    # 本轮照常走完:agent 收敛落库(log_turn 落 user + assistant 终稿)
+    assert [m.content for m in await store.get_history("67")] == [
+        "订单 1001 到哪了", "已发货,请查收~"]
+    assert [m.content for m in result["model_history"]] == ["订单 1001 到哪了"]
+    # 真发给模型的输入仍含用户问题(不是裸 [System])
+    seen = agent_model.seen[0]
+    assert [type(m).__name__ for m in seen] == ["SystemMessage", "HumanMessage"]
+    assert seen[-1].content == "订单 1001 到哪了"
+    assert caplog.records
 
 
 # ── 绑定测试 4:服务层重灌不截断 ──────────────────────────────────────

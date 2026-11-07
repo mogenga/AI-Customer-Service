@@ -285,6 +285,13 @@ def make_agent_node(llm: BaseChatModel, settings: Settings):
             start_on="human",
             token_counter=_list_tokens,
         )
+        # 防御性兜底(C2):本轮问题若不在组装历史尾部(空历史/上游退化/历史错位),
+        # 在这里补一条 Human——问题绝不丢;尾条恰为本轮原话(正常契约)则零动作,
+        # 不让同一句话以两个对象入列。
+        user_message = state.get("user_message") or ""
+        if user_message and not (history and isinstance(history[-1], HumanMessage)
+                                 and history[-1].text == user_message):
+            history = [*history, HumanMessage(content=user_message)]
         block = _context_block(state)
         messages: list[BaseMessage] = [SystemMessage(content=_system_prompt(state))]
         messages += history

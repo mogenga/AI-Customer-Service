@@ -308,6 +308,40 @@ async def test_react_tail_appended_after_block():
     assert model.seen[0][4].content == '{"status": "已发货"}'     # 在途回执殿后(原样,已应答不补)
 
 
+async def test_agent_reappends_question_when_history_lacks_it():
+    """C2 回归(终审,防御性):组装历史为空 / 尾条不是本轮原话时,agent 在背景块前补一条
+    Human(本轮问题)——上游就算给了坏历史,问题也绝不丢;正常形态(尾条恰为本轮)不重复补。"""
+    # 形态 1:history 空(上游异常退化 / 装配失手)→ 补本轮回合,问题唯一且在块前
+    model = ScriptedChatModel(scripted=[AIMessage(content="已发货~")])
+    node = make_agent_node(model, _settings())
+    state = {"route": "business", "user_message": "订单 1001 到哪了", "model_history": [],
+             "evidence": [{"n": 1, "question": "发货时效", "answer": "48 小时内", "score": 0.9}]}
+    await node(state, _config(Toolkit([], None, None)), [].append)
+    assert [type(m).__name__ for m in model.seen[0]] == [
+        "SystemMessage", "HumanMessage", "HumanMessage"]
+    assert model.seen[0][1].content == "订单 1001 到哪了"      # 问题紧跟 system,不丢
+    assert "发货时效" in model.seen[0][2].content               # 背景块仍在问题之后
+
+    # 形态 2:history 尾条是别的 AI(历史截断/错位)→ 补问题,不把 AI 当问题
+    model2 = ScriptedChatModel(scripted=[AIMessage(content="好的~")])
+    node2 = make_agent_node(model2, _settings())
+    state2 = {"route": "business", "user_message": "订单 1002 到哪了",
+              "model_history": [HumanMessage("订单 1001 到哪了"), AIMessage("已发货")]}
+    await node2(state2, _config(Toolkit([], None, None)), [].append)
+    assert [type(m).__name__ for m in model2.seen[0]] == [
+        "SystemMessage", "HumanMessage", "AIMessage", "HumanMessage"]
+    assert model2.seen[0][-1].content == "订单 1002 到哪了"     # 问题殿后
+
+    # 形态 3:history 尾条恰为本轮问题(正常契约)→ 不重复补
+    model3 = ScriptedChatModel(scripted=[AIMessage(content="好的~")])
+    node3 = make_agent_node(model3, _settings())
+    state3 = {"route": "business", "user_message": "订单 1003 到哪了",
+              "model_history": [HumanMessage("订单 1003 到哪了")]}
+    await node3(state3, _config(Toolkit([], None, None)), [].append)
+    assert [type(m).__name__ for m in model3.seen[0]] == ["SystemMessage", "HumanMessage"]
+    assert model3.seen[0][-1].content == "订单 1003 到哪了"
+
+
 async def test_model_ctx_logged(caplog):
     """D10 model_ctx 留痕:调模型前一行 INFO——头部(thread/route/summary_chars/
     window_msgs/window_tokens/total_est)+ summary 全文行 + 实际发出消息逐条 #k 行。"""
@@ -362,7 +396,7 @@ async def test_trim_messages_floor():
     保留窗从 HumanMessage 起步、首条绝不落在 ToolMessage 上。"""
     settings = _settings(model_context_window=2000, max_output_tokens=100,
                          max_user_input_tokens=100, agent_max_steps=0,
-                         system_reserve_tokens=0, rerank_top_k=0,
+                         system_reserve_tokens=0, rerank_top_k=1,  # ge=1:预留额度靠 item=0 归零
                          evidence_item_reserve_tokens=0, summary_reserve_tokens=0,
                          safety_margin_tokens=0)            # 滑窗 = 1800
     assert compute_history_budget(settings).history == 1800

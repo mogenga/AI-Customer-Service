@@ -55,8 +55,16 @@ class Summarizer:
             return False
         logger.info(f"summary trigger 层2 约 {est_tokens} token > 预算 {layer2_budget}")
         self._inflight.add(conversation_id)  # 守卫先占位再起任务,同步段内即生效
-        task = asyncio.create_task(
-            self._run(conversation_id, batch_text, from_msg_id, upto_msg_id, old_summary))
+        try:
+            task = asyncio.create_task(
+                self._run(conversation_id, batch_text, from_msg_id, upto_msg_id, old_summary))
+        except Exception as exc:  # noqa: BLE001 — 起任务失败不能拖累调用方本轮
+            # 无运行中的事件循环才可能走到这里(assembler 在图内 async 上下文,理论不可达);
+            # 守卫必须回滚:占着不放会让该会话层 2 永久超预算且每轮 skip(自愈前提是
+            # 锚点未动 + 守卫空闲)。返回 False = 本轮没起任务,调用方照常走。
+            self._inflight.discard(conversation_id)
+            logger.warning(f"summary fail: 后台任务创建失败 {exc}")
+            return False
         self._tasks.add(task)  # 持引用防 GC;结束由回调自动清位
         task.add_done_callback(self._tasks.discard)
         return True

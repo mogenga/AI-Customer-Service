@@ -172,6 +172,24 @@ async def test_skip_when_inflight(caplog):
     assert snap.summary == fake.reply and snap.summary_upto == 2
 
 
+def test_create_task_failure_releases_guard(monkeypatch, caplog):
+    """终审 Minor:asyncio.create_task 起不来(无运行中的事件循环)时,守卫必须回滚并
+    返回 False——占着不放会让该会话层 2 永久超预算且每轮 skip,调用方本轮也不该被拖累。"""
+    import app.services.summarizer as summarizer_mod
+
+    def boom(coro):
+        coro.close()      # 关掉未消费的协程,别留 never-awaited 警告
+        raise RuntimeError("no running event loop")
+
+    monkeypatch.setattr(summarizer_mod.asyncio, "create_task", boom)
+    store = _store_with("c1")
+    s = Summarizer(SummaryFakeLLM(), store, _settings())
+    with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
+        assert _kick(s, "c1") is False
+        assert s._inflight == set()                    # 守卫已回滚,后续轮可重触发
+        assert any(r.getMessage().startswith("summary fail:") for r in caplog.records)
+
+
 # ── 失败路径:留痕 + 守卫释放(自愈)────────────────────────────────
 
 async def test_fail_logs_and_releases(caplog):

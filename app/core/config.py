@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     max_output_tokens: int = 2000            # 输出预留:给本轮回复留的 token
     max_user_input_tokens: int = 2000        # 当前句预留;超过入口 400 拒绝(D12),层 1 原话一字不压的前提
     tool_result_max_tokens: int = 1200       # 工具结果入 state 前截断阈值(D11),×agent_max_steps 封 ReAct 峰值
-    rerank_top_k: int = 5                    # 证据截到 top K(D13);faq_top_k 仍管召回条数,两键分工
+    rerank_top_k: int = Field(5, ge=1)       # 证据截到 top K(D13);faq_top_k 仍管召回条数,两键分工
     layer1_ratio: float = 0.7                # 层 1 占 history_budget 的比例,余数归层 2
     system_reserve_tokens: int = 900         # system prompt 预留;启动自检打印实测值校准口径(D9)
     evidence_item_reserve_tokens: int = 230  # 单条证据预留,×rerank_top_k 计入

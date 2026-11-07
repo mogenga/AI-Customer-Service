@@ -128,6 +128,31 @@ def test_agent_max_steps_accepts_both_env_names(monkeypatch):
     assert Settings(**_base_kwargs()).agent_max_steps == 4
 
 
+def test_rerank_top_k_rejects_non_positive():
+    """rerank_top_k 至少 1(终审 Minor):0 会让证据截取静默丢掉全部检索结果,
+    K=0 是配置错误不是「不截」开关。"""
+    assert Settings(**_base_kwargs()).rerank_top_k == 5
+    assert Settings(**_base_kwargs(rerank_top_k=1)).rerank_top_k == 1
+    with pytest.raises(ValidationError):
+        Settings(**_base_kwargs(rerank_top_k=0))
+
+
+def test_env_example_documents_ch07_knobs():
+    """I3 回归(终审):.env.example 与 Settings 同步——ch07 有实际取值/意义的字段都要在
+    样例里出现(可注释形式),退役的 HISTORY_TOKEN_BUDGET 不得残留。
+
+    这是轻量守卫(只查键名在场),不做 .env.example ↔ .env 的逐行镜像——样例文件允许
+    注释掉的可调旋钮,只保证「运维照样例敲名字敲得对」。"""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[1] / ".env.example").read_text(encoding="utf-8")
+    for key in ("LOG_FILE", "MODEL_CONTEXT_WINDOW", "MAX_OUTPUT_TOKENS",
+                "MAX_USER_INPUT_TOKENS", "MAX_AGENT_STEPS", "TOOL_RESULT_MAX_TOKENS",
+                "RERANK_TOP_K", "SUMMARY_TIMEOUT_SECONDS"):
+        assert key in text, f".env.example 缺 ch07 键 {key}"
+    assert "HISTORY_TOKEN_BUDGET" not in text, "退役键 HISTORY_TOKEN_BUDGET 不应留在样例里"
+
+
 def test_ch07_budget_defaults():
     """ch07 上下文预算十二键:全部带默认值,后续任务(预算公式/分层/摘要/日志)按名消费。
 
