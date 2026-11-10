@@ -34,8 +34,12 @@ __all__ = ["make_toolkit_builder"]
 
 def make_toolkit_builder(session_factory: async_sessionmaker[AsyncSession],
                          settings: Settings, low_conf_sink=None, *,
-                         mcp_source=None) -> Callable[[str, str], Awaitable[Toolkit]]:
-    runtime = AppPluginRuntime(settings, session_factory)
+                         mcp_source=None, plugin_runtime: AppPluginRuntime | None = None,
+                         ) -> Callable[[str, str], Awaitable[Toolkit]]:
+    # plugin_runtime 可注入:main 装配建一份实例(挂 app.state 诊断)并传进来,避免这里
+    # 再建第二份启动快照;缺省自建,既有调用方/单测行为不变
+    runtime = (plugin_runtime if plugin_runtime is not None
+               else AppPluginRuntime(settings, session_factory))
 
     # user_message 必须稳定在 conversation_id 之后的位置参:GraphChatService 以
     # (conversation_id, 用户原话) 两个位置参调用,错位会静默丢用户原话(ch04 G4)

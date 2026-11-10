@@ -12,11 +12,17 @@
   DB 连不上启动即拒,而不是让第一个请求吃 503
 - session_factory 注入而 store 缺省 → 用注入工厂建 MysqlSessionStore(引擎仍由本函数建,仍 ping)
 - toolkit_builder 注入 → 覆盖默认工具包(单测假工具);缺省时生产形态
-  make_toolkit_builder(session_factory, settings, low_conf_sink)(内置插件清单 + 每轮
-  query_faq),InMemory 形态空 Toolkit 退回纯文本行为。GraphChatService 以
-  (conversation_id, 用户原话) 两个位置参调用 toolkit_builder——ch08 起 builder 是
-  协程(工具清单含 MCP 每轮现拉),注入实现也必须是 async。low_conf_sink 同款规则:
-  仅生产形态构造(检索闸 + 自评闸共用落池通道,经 Toolkit 流进图)
+  make_toolkit_builder(session_factory, settings, low_conf_sink, mcp_source=...,
+  plugin_runtime=...)(内置插件清单 + 每轮 query_faq),InMemory 形态空 Toolkit 退回纯文本
+  行为。GraphChatService 以 (conversation_id, 用户原话) 两个位置参调用 toolkit_builder
+  ——ch08 起 builder 是协程(工具清单含 MCP 每轮现拉),注入实现也必须是 async。
+  low_conf_sink 同款规则:仅生产形态构造(检索闸 + 自评闸共用落池通道,经 Toolkit 流进图)
+- ch08 生产形态构造一份 AppPluginRuntime(settings, session_factory) 与
+  MCPToolSource(settings)(物流/售后两 Server 的清单源),原样喂给 make_toolkit_builder
+  ——运行时只此一份(builder 内不再自建启动快照),同时挂 app.state.plugin_runtime /
+  app.state.mcp_source 供诊断;MCPToolSource 构造零外呼(客户端对象,首次 specs() 才连)。
+  mcp_source 可显式注入(测试 fake);InMemory 单测形态(或注入 toolkit_builder)两者
+  None——不建运行时/清单源,显式注入的 mcp_source 也不接(要真工具请显式注入 builder)
 - 意图模型(ch05 图内意图识别与主力 Agent 分模型):缺省链 intent_model → chat_model →
   get_chat_model(settings, temperature=0)——生产不注入取低温独立实例(与提取链 §5.3
   同款思路);测试只注入 chat_model 时两角色共用同一 fake(scripted 按拓扑次序消费:
@@ -97,6 +103,8 @@ from app.services.session_store_mysql import MysqlSessionStore
 from app.services.summarizer import Summarizer
 from app.tools import make_toolkit_builder
 from app.tools.audit import ToolAuditRepo
+from app.tools.mcp_client import MCPToolSource
+from app.tools.runtime import AppPluginRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +126,8 @@ def create_app(
     resolve_model: BaseChatModel | None = None,
     intent_small_model: BaseChatModel | None = None,
     expand_model: BaseChatModel | None = None,
+    # ch08 MCP 清单源(物流/售后两 Server);缺省生产形态自建,测试注入 fake
+    mcp_source: MCPToolSource | None = None,
 ):
     settings = settings or get_settings()
     # ch07 D10 首行:文件日志就位(空串 no-op,单测不落盘);须在一切 logger 调用前
@@ -168,10 +178,19 @@ def create_app(
     # (query_faq 工具内)与自评闸(agent 节点);InMemory 单测形态 None(不落池,ch01 行为)
     low_conf_sink = make_low_conf_sink(session_factory) if engine is not None else None
 
+    # ch08 生产形态只建一份插件运行时与 MCP 清单源:bundle 原样喂给 builder(闭包内不再
+    # 自建启动快照),同时挂 app.state 供诊断。MCPToolSource 构造零外呼(客户端对象,
+    # 首次 specs() 才连 Server)。InMemory 单测形态两者 None(空 Toolkit,无 DB/Server 通道)
+    plugin_runtime = None
+    wired_mcp_source = None
     if toolkit_builder is None:
         if engine is not None:
-            # 默认工具包:生产形态 make_toolkit_builder 插件清单 + 每轮 query_faq
-            toolkit_builder = make_toolkit_builder(session_factory, settings, low_conf_sink)
+            # 默认工具包:生产形态 make_toolkit_builder 插件清单 + 每轮 query_faq + MCP 清单
+            plugin_runtime = AppPluginRuntime(settings, session_factory)
+            wired_mcp_source = mcp_source if mcp_source is not None else MCPToolSource(settings)
+            toolkit_builder = make_toolkit_builder(session_factory, settings, low_conf_sink,
+                                                   mcp_source=wired_mcp_source,
+                                                   plugin_runtime=plugin_runtime)
         else:
             # 注入 store(可能是 InMemory 的 c- 前缀 id)时一律空 Toolkit,退回纯文本
             # 行为——要真工具请显式注入 toolkit_builder
@@ -220,6 +239,9 @@ def create_app(
 
     app = FastAPI(title="AI 客服", lifespan=lifespan)
     app.state.store = store
+    # ch08 诊断:只反映真正接进默认 builder 的实例;InMemory/注入 toolkit_builder 形态为 None
+    app.state.plugin_runtime = plugin_runtime
+    app.state.mcp_source = wired_mcp_source
     # ch07 探针/诊断:生产形态为实例,InMemory 单测形态 None(装配形态可观测)
     app.state.ctx_store = ctx_store
     app.state.summarizer = summarizer
