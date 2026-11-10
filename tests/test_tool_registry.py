@@ -1,10 +1,11 @@
 # tests/test_tool_registry.py
-"""ToolRegistry:校验/超时/重试/未知工具;核心不变式——execute 永不抛出,总产 ToolMessage。"""
+"""ToolRegistry:校验/权限/超时/重试/审计/未知工具;核心不变式——execute 永不抛出,总产 ToolMessage。"""
 import asyncio
 import json
 
 from langchain_core.tools import tool
 
+from app.tools.catalog import ToolSpec
 from app.tools.registry import ToolRegistry
 
 CALL = {"id": "call_x", "name": "ok_tool", "args": {"q": "hi"}}
@@ -31,7 +32,7 @@ async def flaky_tool(q: str) -> str:
     """第一次炸第二次成。Args: q: 任意词"""
     if flaky_state["calls"] == 0:
         flaky_state["calls"] += 1
-        raise RuntimeError("抖动")
+        raise ConnectionError("抖动")     # ch08 D5:只有暂时性故障重试
     return "恢复"
 
 
@@ -67,16 +68,16 @@ async def test_failure_retries_then_gives_up():
     async def always(q: str) -> str:
         """必炸计数。Args: q: 任意词"""
         attempts["n"] += 1
-        raise RuntimeError("boom")
+        raise ConnectionError("boom")
 
     msg, ok = await _reg([always], max_retries=2).execute({"id": "c", "name": "always", "args": {"q": "x"}})
-    assert ok is False and attempts["n"] == 3          # 首次 + 2 重试
+    assert ok is False and attempts["n"] == 3          # 暂时性故障:首次 + 2 重试
     assert json.loads(msg.content)["error"] == "tool_failed"
 
 
 async def test_timeout_treated_as_failure():
     msg, ok = await _reg([slow_tool], max_retries=1).execute({"id": "c", "name": "slow_tool", "args": {"q": "x"}})
-    assert ok is False and json.loads(msg.content)["error"] == "tool_failed"
+    assert ok is False and json.loads(msg.content)["error"] == "timeout"
 
 
 async def test_flaky_recovers_on_retry():
@@ -116,8 +117,200 @@ async def test_tool_timeout_override_hit():
 
 
 async def test_tool_timeout_fallback_default():
-    # timeouts 里只有别的工具的名字 → 回退默认 timeout_seconds:0.3s 工具被 0.2s 兜成 tool_failed
+    # timeouts 里只有别的工具的名字 → 回退默认 timeout_seconds:0.3s 工具被 0.2s 兜成 timeout
     reg = ToolRegistry([medium_tool], timeout_seconds=0.2, max_retries=0,
                        retry_delay_seconds=0.0, timeouts={"other_tool": 1.0})
     msg, ok = await reg.execute({"id": "c", "name": "medium_tool", "args": {"q": "x"}})
-    assert ok is False and json.loads(msg.content)["error"] == "tool_failed"
+    assert ok is False and json.loads(msg.content)["error"] == "timeout"
+
+
+# ── ch08 T5:统一执行引擎——Schema 校验 / 权限门 / 重试分诊 / 审计 ──
+
+
+async def test_schema_violation_returns_invalid_args_without_calling():
+    attempts = {"n": 0}
+
+    @tool
+    async def strict(q: str) -> str:
+        """严格。Args: q: 词"""
+        attempts["n"] += 1
+        return "x"
+
+    spec = ToolSpec.make(strict)
+    spec.parameters["properties"]["q"]["enum"] = ["a"]   # 加一个 enum 约束
+    audits = []
+    reg = ToolRegistry([strict], timeout_seconds=0.2, max_retries=2,
+                       retry_delay_seconds=0.0, specs={"strict": spec},
+                       audit=lambda **kw: audits.append(kw))
+    msg, ok = await reg.execute({"id": "c", "name": "strict", "args": {"q": "b"}})
+    assert ok is False and attempts["n"] == 0
+    payload = json.loads(msg.content)
+    assert payload["error"] == "invalid_args" and "enum" in payload["detail"]
+    assert "q" in payload["detail"]                     # 字段路径必须出现在中文说明里
+    assert audits[0]["status"] == "校验拦下" and audits[0]["retry_count"] == 0
+
+
+async def test_write_requires_confirmation():
+    calls = {"n": 0}
+
+    @tool
+    async def create_thing(v: str) -> str:
+        """写。Args: v: 值"""
+        calls["n"] += 1
+        return json.dumps({"ok": True})
+
+    spec = ToolSpec.make(create_thing, kind="write")
+    reg = ToolRegistry([create_thing], timeout_seconds=0.2, specs={"create_thing": spec})
+    msg, ok = await reg.execute({"id": "c", "name": "create_thing", "args": {"v": "1"}})
+    assert ok is False and calls["n"] == 0
+    assert json.loads(msg.content)["error"] == "permission_denied"
+    msg2, ok2 = await reg.execute({"id": "c", "name": "create_thing", "args": {"v": "1"}},
+                                  confirmed=True)
+    assert ok2 is True and calls["n"] == 1
+
+
+async def test_write_never_retries_on_timeout():
+    calls = {"n": 0}
+
+    @tool
+    async def slow_write(v: str) -> str:
+        """写且慢。Args: v: 值"""
+        calls["n"] += 1
+        await asyncio.sleep(5)
+        return "x"
+
+    spec = ToolSpec.make(slow_write, kind="write")
+    reg = ToolRegistry([slow_write], timeout_seconds=0.1, max_retries=2,
+                       retry_delay_seconds=0.0, specs={"slow_write": spec})
+    msg, ok = await reg.execute({"id": "c", "name": "slow_write", "args": {"v": "1"}},
+                                confirmed=True)
+    assert ok is False and calls["n"] == 1
+    assert json.loads(msg.content)["error"] == "timeout"
+
+
+async def test_timeout_retries_and_reports_count():
+    calls = {"n": 0}
+    audits = []
+
+    @tool
+    async def slow(v: str) -> str:
+        """慢。Args: v: 值"""
+        calls["n"] += 1
+        await asyncio.sleep(5)
+        return "x"
+
+    reg = ToolRegistry([slow], timeout_seconds=0.1, max_retries=2,
+                       retry_delay_seconds=0.0, audit=lambda **kw: audits.append(kw))
+    msg, ok = await reg.execute({"id": "c", "name": "slow", "args": {"v": "1"}},
+                                conversation_id="7")
+    assert ok is False and calls["n"] == 3
+    assert audits[0]["status"] == "超时" and audits[0]["retry_count"] == 2
+    assert audits[0]["conversation_id"] == "7" and audits[0]["duration_ms"] is not None
+
+
+async def test_non_transient_error_not_retried():
+    calls = {"n": 0}
+
+    @tool
+    async def boom(v: str) -> str:
+        """炸。Args: v: 值"""
+        calls["n"] += 1
+        raise ValueError("业务错")
+
+    reg = ToolRegistry([boom], timeout_seconds=0.2, max_retries=2, retry_delay_seconds=0.0)
+    msg, ok = await reg.execute({"id": "c", "name": "boom", "args": {"v": "1"}})
+    assert ok is False and calls["n"] == 1
+
+
+async def test_business_empty_result_counts_as_success():
+    @tool
+    async def empty(v: str) -> str:
+        """空。Args: v: 值"""
+        return json.dumps({"error": "order_not_found", "order_id": v})
+
+    reg = ToolRegistry([empty], timeout_seconds=0.2)
+    msg, ok = await reg.execute({"id": "c", "name": "empty", "args": {"v": "9"}})
+    assert ok is True and "order_not_found" in msg.content
+
+
+async def test_audit_failure_does_not_block():
+    @tool
+    async def fine(v: str) -> str:
+        """好。Args: v: 值"""
+        return "y"
+
+    async def broken_audit(**kw):
+        raise RuntimeError("db down")
+
+    reg = ToolRegistry([fine], timeout_seconds=0.2, audit=broken_audit)
+    msg, ok = await reg.execute({"id": "c", "name": "fine", "args": {"v": "1"}})
+    assert ok is True and msg.content == "y"
+
+
+async def test_specs_absent_defaults_builtin_read_only():
+    """Review Focus 5:裸工具(无 specs)按只读执行,旧行为不变。"""
+    msg, ok = await _reg([ok_tool]).execute(CALL)   # 既有用例 helper
+    assert ok is True
+
+
+async def test_audit_fields_complete_on_success():
+    """审计一条终态:成功也记,字段与 ToolAuditRepo.log 的关键字一一对上。"""
+    audits = []
+
+    @tool
+    async def fine(v: str) -> str:
+        """好。Args: v: 值"""
+        return "y"
+
+    spec = ToolSpec.make(fine, source="mcp", mcp_server="logistics")
+    reg = ToolRegistry([fine], timeout_seconds=0.2,
+                       specs={"fine": spec}, audit=lambda **kw: audits.append(kw))
+    msg, ok = await reg.execute({"id": "c1", "name": "fine", "args": {"v": "1"}},
+                                conversation_id="42")
+    assert ok is True and len(audits) == 1
+    a = audits[0]
+    assert a["tool_call_id"] == "c1" and a["tool_name"] == "fine"
+    assert a["tool_source"] == "mcp" and a["mcp_server"] == "logistics"
+    assert a["arguments"] == {"v": "1"} and a["status"] == "成功"
+    assert a["error_message"] is None and a["retry_count"] == 0
+    assert isinstance(a["duration_ms"], int) and a["result_summary"] == "y"
+
+
+async def test_validate_args_helper_names_field_and_constraint():
+    """Task 7 复用面:合法入参空表,非法逐字段中文说明。"""
+    from app.tools.registry import validate_args
+
+    @tool
+    async def helper(q: str) -> str:
+        """校验。Args: q: 词"""
+        return "x"
+
+    spec = ToolSpec.make(helper)
+    assert validate_args(spec, {"q": "ok"}) == []
+    errors = validate_args(spec, {})
+    assert errors and "q" in errors[0]
+
+
+async def test_unknown_tool_audits_one_failure_row():
+    """未知工具也是一次 execute:审计仍记一条终态(D6 只排除根本没轮到执行的调用)。"""
+    audits = []
+    reg = ToolRegistry([ok_tool], timeout_seconds=0.2, audit=lambda **kw: audits.append(kw))
+    msg, ok = await reg.execute({"id": "c", "name": "nope", "args": {}})
+    assert ok is False and json.loads(msg.content)["error"] == "unknown_tool"
+    assert len(audits) == 1
+    assert audits[0]["status"] == "失败" and audits[0]["tool_name"] == "nope"
+    assert audits[0]["retry_count"] == 0
+
+
+async def test_broken_schema_is_invalid_args_not_raise():
+    """MCP 是外部 Schema 来源:坏引用不能让异常穿出 execute(永不抛出契约)。"""
+    @tool
+    async def weird(q: str) -> str:
+        """怪。Args: q: 词"""
+        return "x"
+
+    spec = ToolSpec.make(weird)
+    spec.parameters["properties"]["q"] = {"$ref": "#/$defs/Missing"}
+    reg = ToolRegistry([weird], timeout_seconds=0.2, specs={"weird": spec})
+    msg, ok = await reg.execute({"id": "c", "name": "weird", "args": {"q": "1"}})
+    assert ok is False and json.loads(msg.content)["error"] == "invalid_args"
