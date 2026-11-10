@@ -1,5 +1,5 @@
 # app/db/models.py
-"""九个 ORM,严格对齐 sql/ch02.sql、sql/ch03.sql、sql/ch04.sql、sql/ch07-ddl.sql、sql/ch07-layers.sql 的 DDL;改表先改 DDL 再改这里。"""
+"""十个 ORM,严格对齐 sql/ch02.sql、sql/ch03.sql、sql/ch04.sql、sql/ch07-ddl.sql、sql/ch07-layers.sql、sql/ch08.sql 的 DDL;改表先改 DDL 再改这里。"""
 from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, Index, String, Text, UniqueConstraint, func
@@ -152,3 +152,23 @@ class FaithCaseORM(Base):
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
     resolution: Mapped[str | None] = mapped_column(String(300), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ToolAuditLogORM(Base):
+    """工具调用审计,统一执行引擎每次调用落一条(ch08.sql:不挂外键,审计写入不能被引用约束拦住)。"""
+
+    __tablename__ = "tool_audit_logs"
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    conversation_id: Mapped[int | None] = mapped_column(BIGINT(unsigned=True), nullable=True, index=True)
+    tool_call_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    tool_name: Mapped[str] = mapped_column(String(128), index=True)
+    tool_source: Mapped[str] = mapped_column(ENUM("builtin", "mcp"))
+    mcp_server: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    arguments: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    result_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(ENUM("成功", "失败", "超时", "校验拦下", "权限拒绝"), index=True)
+    error_message: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    retry_count: Mapped[int] = mapped_column(TINYINT(unsigned=True), default=0)  # 写操作默认不重试恒为 0
+    duration_ms: Mapped[int | None] = mapped_column(INTEGER(unsigned=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

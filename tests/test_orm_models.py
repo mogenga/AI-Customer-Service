@@ -76,3 +76,11 @@ def test_conversation_summary_orm_columns():
     # idx_conv_upto(conversation_id, upto_msg_id):按会话拉全部段落拼投影的路径
     idx = {i.name: tuple(c.name for c in i.columns) for i in ConversationSummaryORM.__table__.indexes}
     assert idx == {"idx_conv_upto": ("conversation_id", "upto_msg_id")}
+
+
+def test_tool_audit_log_orm_columns():
+    from app.db.models import ToolAuditLogORM
+    cols = set(ToolAuditLogORM.__table__.columns.keys())
+    assert cols == {"id", "conversation_id", "tool_call_id", "tool_name", "tool_source",
+                    "mcp_server", "arguments", "result_summary", "status", "error_message",
+                    "retry_count", "duration_ms", "created_at"}

@@ -77,6 +77,12 @@ class Settings(BaseSettings):
     summary_timeout_seconds: float = 60.0    # 摘要单次外呼超时(asyncio.wait_for),与 llm.py 客户端层 60s 双保险
     log_file: str = ""                       # 日志落盘路径;空 = 仅 stdout(单测不写文件)
 
+    # ── ch08:工具系统与 MCP ──
+    mcp_logistics_url: str = "http://127.0.0.1:8765/mcp"       # 物流 MCP Server(Streamable HTTP)
+    mcp_after_sales_url: str = "http://127.0.0.1:8766/mcp"     # 售后 MCP Server(Streamable HTTP)
+    mcp_tool_list_timeout_seconds: float = 5.0                 # 清单刷新预算:超时按刷新失败处理
+    mcp_call_timeout_seconds: float = 10.0                     # MCP 工具调用超时;内置沿用 tool_timeout_seconds
+
     @property
     def db_url(self) -> URL:
         # URL.create 而非字符串拼接:密码含 @ / : 等特殊字符时不会被截断错位
