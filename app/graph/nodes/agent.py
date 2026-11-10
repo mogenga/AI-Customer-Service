@@ -1,15 +1,17 @@
 # app/graph/nodes/agent.py
 """ReAct 主力 Agent 的两节点:agent(图内手绘 ReAct 环的「想」半步)与 tools(「做」半步),
-外加条件边路由 route_after_agent 与控制工具 suggest_actions。
+外加写工具确认节点 ticket_confirm(ch08)、条件边路由 route_after_agent/route_after_tools
+与控制工具 suggest_actions。
 
 环的走法(组装任务连线):agent →(有 tool_calls)→ tools →(回灌)→ agent → … →
 (无 tool_calls)→ log_turn。停不下来就烧钱,双停止条件兜底:步数 agent_max_steps /
 token agent_max_tokens,判定用累加前的 state 值(即本步已耗);任一触顶只绑
 suggest_actions 单工具强制收敛——业务工具全屏蔽,spec §5 的转人工建议仍可达。
 
-工具面(协调裁定):agent 绑 business_tools + suggest_actions,不含 query_faq——知识路
-证据由检索节点预取(证据预取架构),agent 不补检索。售后路(ch06,spec §5.4)订单与政策
-证据均由子流程预取,业务工具一律不绑,只留 suggest_actions;超限强制收敛同款。
+工具面(协调裁定;ch08 D16 修订):所有路(含售后)绑 business_tools + suggest_actions,
+不含 query_faq——知识路证据由检索节点预取(证据预取架构),agent 不补检索;售后路的
+订单与政策证据虽由子流程预取,只读工具(内置 + MCP)仍可达。超限强制收敛只留
+suggest_actions。
 suggest_actions 是控制工具:本体零副作用只回执文本,tools 节点拦截合成 ToolMessage 不真
 执行,动作全集 VALID_ACTIONS=(human/ticket/refund) 过滤;无 order_id 时 refund 从
 legal 中剔除(退款表单必须带单,不发不可提交的按钮);actions 事件 options 含 refund
@@ -52,6 +54,16 @@ tools 节点(D11):真工具结果在合成 ToolMessage **入 state 之前**按
 tool_result_max_tokens 截断(尾部替换「…[截断]」)——D7 预算公式的 ReAct 峰值项
 (×agent_max_steps)才真正封顶,checkpoint 里也不留巨型结果;suggest_actions 拦截回执
 是合成短文本,不经截断。
+
+ch08 写工具确认流(D7):tools 节点遇 kind="write" 的 spec 先按引擎同一口径校验参数
+(validate_args);不合法 → 调 registry.execute 拿 invalid_args 回执(引擎先校验、不会
+执行,并落「校验拦下」审计);合法 → 暂存 pending_write_tool_call、给其后本轮未执行的
+调用各合成 cancelled 回执(协议合规:带 tool_calls 的 AIMessage 必须有对应 ToolMessage)
+并 break。route_after_tools 据此去 ticket_confirm(interrupt 预览卡,无 writer——resume
+重跑纪律同 ch06 订单卡片)或回 agent。ticket_confirm 的审计单一来源 = 引擎:确认路径
+execute(confirmed=True) 落终态;取消路径 execute(confirmed=False) 触发引擎「权限拒绝」
+审计,节点只覆写回执文案。模型发起的调用一律带 conversation_id(thread_id)与 toolkit
+的 specs/timeouts 覆盖表(MCP 工具用 mcp_call_timeout_seconds)。
 """
 import json
 import logging
@@ -69,7 +81,7 @@ from langchain_core.messages import (
 from langchain_core.messages.utils import trim_messages
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
-from langgraph.types import StreamWriter
+from langgraph.types import StreamWriter, interrupt
 
 from app.core.config import Settings
 from app.core.tokens import count_tokens
@@ -81,11 +93,25 @@ from app.graph.prompts import (
 )
 from app.graph.state import ChatGraphState, Toolkit
 from app.services.context_budget import compute_history_budget
-from app.tools.registry import ToolRegistry
+from app.tools.catalog import ToolSpec
+from app.tools.registry import ToolAuditHook, ToolRegistry, validate_args
 
 logger = logging.getLogger(__name__)
 
 SUGGEST_ACTIONS_NAME = "suggest_actions"
+
+# 工单确认节点的图内节点名(route_after_tools 返回值 / builder 注册名逐字)
+TICKET_CONFIRM_NODE = "ticket_confirm"
+
+# 写工具暂存后,其后未执行调用的合成回执(D7:协议合规,未发生调用不落审计)
+_WRITE_DEFERRED_RESULT = json.dumps({"error": "cancelled", "detail": "已转建单确认,本次未执行"},
+                                    ensure_ascii=False)
+
+# 用户在预览卡上取消建单的回执文案(ticket_confirm 覆写引擎的 permission_denied 正文)
+_TICKET_CANCELLED_REPLY = "用户取消了本次建单,未创建工单"
+
+# interrupt 的模块级间接引用:测试 monkeypatch 本模块符号(先例:after_sales)
+_interrupt = interrupt
 
 # 自评闸拒答标记(System Prompt 逐字约定;沿 ch04 自评闸契约)
 _REFUSAL_MARKER = "【无法回答】"
@@ -134,6 +160,17 @@ def _sanitize_orphan_tool_calls(messages: list[BaseMessage]) -> list[BaseMessage
 _SUGGEST_EMPTY_HINT = ("未包含合法建议动作(可用:human=转人工客服、ticket=建工单跟进、"
                        "refund=申请退款表单),已忽略。")
 _SUGGEST_RECORDED = "已记录建议动作,会在回复中告知用户。"
+
+
+def _normalize_call_id(raw: object) -> str:
+    """tool_call id 归一(同 Task 5 引擎口径):str 原样、int/float 强转,其余(None/dict/
+    list 等非标量)兜空串——ToolMessage 的 pydantic 只认 str/UUID/int/float,非标量会抛穿
+    「永不抛出」契约。合成回执全部经此归一。"""
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, (int, float)):
+        return str(raw)
+    return ""
 
 
 def _legal_actions(options: object) -> list[str]:
@@ -304,12 +341,11 @@ def make_agent_node(llm: BaseChatModel, settings: Settings):
         # 照样 400;重建新列表,零回写 state、不经 log_turn 落库
         messages = _sanitize_orphan_tool_calls(messages)
 
-        # 工具面(协调裁定):售后路(spec §5.4)订单与政策证据均由子流程预取,业务工具
-        # 一律不绑,只留 suggest_actions;超限强制收敛同款——spec §5「不能答则明说并
-        # 建议转人工」在超限时仍须可达(模型调它 → tools 节点记建议发 actions 帧)。
-        # 仍收敛:业务工具不可达,至多一次建议往返,烧钱环停得住。
-        only_suggest = over_limit or state.get("route") == "after_sales"
-        caller = (llm.bind_tools([suggest_actions]) if only_suggest
+        # 工具面(ch08 D16 修订):所有路(含售后)绑全清单 + suggest_actions——售后路的
+        # 证据虽已预取,只读工具(含 MCP)仍可达;仅超限强制收敛时只留 suggest_actions——
+        # spec §5「不能答则明说并建议转人工」在超限时仍须可达(模型调它 → tools 节点记
+        # 建议发 actions 帧)。仍收敛:业务工具不可达,至多一次建议往返,烧钱环停得住。
+        caller = (llm.bind_tools([suggest_actions]) if over_limit
                   else llm.bind_tools(list(toolkit.business_tools) + [suggest_actions]))
 
         # model_ctx 留痕(D10,调模型前打实际发出的):一行头(会话/路由/梗概字数/滑窗
@@ -357,19 +393,36 @@ def make_agent_node(llm: BaseChatModel, settings: Settings):
     return agent
 
 
-def make_tools_node(settings: Settings):
-    """tools 节点(闭包注入 Settings):逐个消化最后一条 AIMessage 的 tool_calls。
-    suggest_actions 拦截合成 ToolMessage 不真执行;其余交 ToolRegistry(永不抛契约),
-    给前端发 running/done 状态帧;真工具结果入 state 前按 tool_result_max_tokens 截断(D11)。"""
+def _registry_for(toolkit: Toolkit, settings: Settings, audit: ToolAuditHook | None) -> ToolRegistry:
+    """模型发起调用的统一执行引擎:specs/tool_specs 判读写与校验;超时按名字覆盖——
+    MCP 工具用 mcp_call_timeout_seconds,内置回落 tool_timeout_seconds。审计走注入的回调
+    (None = 不审计,单测形态)。query_faq 类长工具不在模型工具面,此处不加覆盖。"""
+    timeouts = {name: settings.mcp_call_timeout_seconds
+                for name, spec in (toolkit.tool_specs or {}).items() if spec.source == "mcp"}
+    return ToolRegistry(list(toolkit.business_tools), settings.tool_timeout_seconds,
+                        settings.tool_max_retries, settings.tool_retry_delay_seconds,
+                        timeouts=timeouts, specs=toolkit.tool_specs, audit=audit)
+
+
+def make_tools_node(settings: Settings, audit: ToolAuditHook | None = None):
+    """tools 节点(闭包注入 Settings 与可选审计回调):逐个消化最后一条 AIMessage 的
+    tool_calls。suggest_actions 拦截合成 ToolMessage 不真执行;写工具(ch08 D7)先校验,
+    不合法回 invalid_args(引擎路径),合法则暂存 pending 并给后续调用合成 cancelled 回执;
+    其余交 ToolRegistry(永不抛契约),给前端发 running/done 状态帧;真工具结果入 state
+    前按 tool_result_max_tokens 截断(D11)。"""
 
     async def tools(state: ChatGraphState, config: RunnableConfig, writer: StreamWriter) -> dict:
-        toolkit: Toolkit = config["configurable"]["toolkit"]
+        configurable = config["configurable"]
+        toolkit: Toolkit = configurable["toolkit"]
+        thread_id = configurable.get("thread_id")
         last = state["messages"][-1]
-        registry = ToolRegistry(toolkit.business_tools, settings.tool_timeout_seconds,
-                                settings.tool_max_retries, settings.tool_retry_delay_seconds)
+        registry = _registry_for(toolkit, settings, audit)
+        specs = toolkit.tool_specs or {}
+        calls = list(last.tool_calls or [])
         tmsgs: list[ToolMessage] = []
         actions: list[str] = []
-        for tc in last.tool_calls or []:
+        pending: dict | None = None
+        for index, tc in enumerate(calls):
             if tc.get("name") == SUGGEST_ACTIONS_NAME:
                 args = tc.get("args")
                 legal = _legal_actions(args.get("options") if isinstance(args, dict) else None)
@@ -385,24 +438,90 @@ def make_tools_node(settings: Settings):
                     event["order_id"] = state.get("order_id")
                 writer(event)
                 tmsgs.append(ToolMessage(content=_SUGGEST_RECORDED if legal else _SUGGEST_EMPTY_HINT,
-                                         tool_call_id=tc.get("id") or ""))
-            else:
-                writer({"type": "tool", "name": tc.get("name", ""), "status": "running"})
-                tmsg, ok = await registry.execute(tc)
-                writer({"type": "tool", "name": tc.get("name", ""), "status": "done", "ok": ok})
-                # D11:截断在入 state 前发生(ReAct 峰值真封顶;拦截回执是合成短文本,不经此)
-                tmsgs.append(_truncate_tool_result(tmsg, settings.tool_result_max_tokens))
+                                         tool_call_id=_normalize_call_id(tc.get("id"))))
+                continue
 
-        out: dict = {"messages": tmsgs, "turn_messages": tmsgs}
+            name = tc.get("name")
+            spec: ToolSpec | None = specs.get(name) if isinstance(name, str) else None
+            if spec is not None and spec.kind == "write":
+                args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                if validate_args(spec, args):
+                    # 不合法:走引擎拿 invalid_args 回执(引擎先校验、不执行,并落「校验拦下」
+                    # 审计)——与只读调用的错误 envelope 同一口径,不弹卡片、不发状态帧
+                    # (工具零调用,前端不该看到「调用了」)
+                    tmsg, _ok = await registry.execute(tc, conversation_id=thread_id)
+                    tmsgs.append(tmsg)
+                    continue
+                # 合法:暂存待确认(不发状态帧、不出回执——回执归确认节点),其后本轮未执行
+                # 的调用各合成 cancelled 回执(协议合规;未发生调用不落审计),本批到此为止
+                pending = {"name": tc.get("name"), "args": args, "id": tc.get("id")}
+                tmsgs += [ToolMessage(content=_WRITE_DEFERRED_RESULT,
+                                      tool_call_id=_normalize_call_id(tail.get("id")))
+                          for tail in calls[index + 1:]]
+                break
+
+            writer({"type": "tool", "name": tc.get("name", ""), "status": "running"})
+            tmsg, ok = await registry.execute(tc, conversation_id=thread_id)
+            writer({"type": "tool", "name": tc.get("name", ""), "status": "done", "ok": ok})
+            # D11:截断在入 state 前发生(ReAct 峰值真封顶;拦截回执是合成短文本,不经此)
+            tmsgs.append(_truncate_tool_result(tmsg, settings.tool_result_max_tokens))
+
+        out: dict = {"messages": tmsgs, "turn_messages": tmsgs,
+                     "pending_write_tool_call": pending}
         if actions:
             # 与既有 suggested_actions 合并(键无 reducer,整键覆盖会丢早前轮次动作)
             prior = [a for a in (state.get("suggested_actions") or []) if a in VALID_ACTIONS]
             out["suggested_actions"] = prior + [a for a in actions if a not in prior]
-        logger.info("[node:tools] tools=%s actions=%s",
-                    [tc.get("name") for tc in last.tool_calls or []], out.get("suggested_actions"))
+        logger.info("[node:tools] tools=%s actions=%s pending=%s",
+                    [tc.get("name") for tc in last.tool_calls or []],
+                    out.get("suggested_actions"),
+                    pending.get("name") if pending else None)
         return out
 
     return tools
+
+
+def make_ticket_confirm_node(settings: Settings, audit: ToolAuditHook | None = None):
+    """工单确认节点(D7):interrupt 预览卡等用户确认,resume 后经引擎执行或取消。
+
+    硬约束(同 ch06 订单卡片,spec §3 探针):interrupt 前零 writer、零消息——resume 时
+    节点从头重跑,提前发出的事件会重放;预览卡由服务层从 __interrupt__ 翻译成 SSE。故本
+    节点只接 state/config(无 writer)。
+
+    resume 归一:仅 {"confirmed": True}(恰好 True)放行 → execute(tc, confirmed=True) 执行
+    写工具,ToolMessage 回灌;其余(False/垃圾值/None)按取消:execute(confirmed=False)
+    触发引擎「权限拒绝」审计并拿回执,再覆写为取消话术(同一 tool_call_id)——单一审计
+    路径,节点不手写审计。两条路径都清空 pending_write_tool_call。
+    """
+
+    async def ticket_confirm(state: ChatGraphState, config: RunnableConfig) -> dict:
+        pending = state.get("pending_write_tool_call")
+        if not pending:
+            logger.warning("[node:ticket_confirm] 无待确认写调用,直接放行")
+            return {"pending_write_tool_call": None}
+
+        configurable = config["configurable"]
+        toolkit: Toolkit = configurable["toolkit"]
+        thread_id = configurable.get("thread_id")
+        args = pending.get("args") if isinstance(pending.get("args"), dict) else {}
+        resume = _interrupt({"type": "ticket_preview",
+                             "ticket_type": args.get("ticket_type"),
+                             "description": args.get("description")})
+        confirmed = isinstance(resume, dict) and resume.get("confirmed") is True
+        logger.info("[node:ticket_confirm] tool=%s confirmed=%s",
+                    pending.get("name"), confirmed)
+
+        registry = _registry_for(toolkit, settings, audit)
+        tool_call = {"name": pending.get("name"), "args": args, "id": pending.get("id")}
+        tmsg, ok = await registry.execute(tool_call, conversation_id=thread_id,
+                                          confirmed=confirmed)
+        if not confirmed:
+            # 引擎已落「权限拒绝」审计;回执换成用户可见的取消话术(同一调用 id)
+            tmsg = ToolMessage(content=_TICKET_CANCELLED_REPLY, tool_call_id=tmsg.tool_call_id)
+        logger.info("[node:ticket_confirm] tool=%s executed=%s", pending.get("name"), ok)
+        return {"messages": [tmsg], "turn_messages": [tmsg], "pending_write_tool_call": None}
+
+    return ticket_confirm
 
 
 def route_after_agent(state: ChatGraphState) -> str:
@@ -410,3 +529,9 @@ def route_after_agent(state: ChatGraphState) -> str:
     (收敛,落库出图)。"""
     messages = state.get("messages") or []
     return "tools" if messages and getattr(messages[-1], "tool_calls", None) else "log_turn"
+
+
+def route_after_tools(state: ChatGraphState) -> str:
+    """条件边路由(ch08 D7):本批暂存了待确认写调用 → ticket_confirm(预览卡);
+    否则回 agent 继续 ReAct。"""
+    return TICKET_CONFIRM_NODE if state.get("pending_write_tool_call") else "agent"

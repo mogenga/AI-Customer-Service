@@ -20,12 +20,14 @@ interrupt 断言用 `stream_mode=["custom","updates"]`,updates 流的 __interrup
 服务层翻译成 order_options 帧(节点不发卡片)。
 """
 import json
+from typing import Literal
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from langgraph.types import Command
 
+import app.graph.nodes.agent as agent_mod
 from app.core.config import Settings
 from app.graph.builder import build_graph
 from app.graph.prompts import (
@@ -37,6 +39,7 @@ from app.graph.prompts import (
 )
 from app.graph.state import Toolkit
 from app.services.session_store import InMemorySessionStore
+from app.tools.catalog import ToolSpec
 from tests.fakes import ScriptedChatModel
 
 
@@ -52,7 +55,7 @@ def _settings(**over) -> Settings:
 
 
 def _input(message: str) -> dict:
-    """input 显式给全十二键(ChatGraphState 逐键类型初值;Task 8 服务层同款)。"""
+    """input 显式给全 ChatGraphState 键(ChatGraphState 逐键类型初值;Task 8 服务层同款)。"""
     return {
         "messages": [HumanMessage(message)],
         "user_message": message,
@@ -66,6 +69,8 @@ def _input(message: str) -> dict:
         "agent_tokens": 0,
         "suggested_actions": [],
         "turn_messages": [],
+        # ch08 写工具确认流的暂存位(服务层 chat_input 同款;无 reducer,确认/取消后清空)
+        "pending_write_tool_call": None,
     }
 
 
@@ -280,7 +285,7 @@ async def test_after_sales_policy_scope_takes_knowledge_path():
 async def test_after_sales_order_with_id_fetch_retrieves_and_binds_suggest_only():
     """②订单相关有单号:「订单 1001 能退吗」→ 取单(query_order 出参进 order_data)
     → after_sales_retrieve 多查询检索(expand_llm 缺省 = 单查询原话)→ 售后 Agent
-    只绑 suggest_actions;refund 动作事件附 order_id(spec §6.1)。"""
+    绑全清单 + suggest_actions(ch08 D16 修订);refund 动作事件附 order_id(spec §6.1)。"""
     evidence = [{"question": "七天无理由退货条件", "answer": "签收后 7 天内可退", "score": 0.91, "n": 1}]
     asr_tool, asr_calls = make_fake_after_sales_retrieve(
         json.dumps({"results": evidence}, ensure_ascii=False))
@@ -305,8 +310,8 @@ async def test_after_sales_order_with_id_fetch_retrieves_and_binds_suggest_only(
     assert asr_calls == [["订单 1001 能退吗"]]
     assert state["expanded_queries"] == ["订单 1001 能退吗"]
     assert events[0] == {"type": "sources", "conversation_id": "88", "items": evidence}
-    # suggest_actions 绑面:售后路业务工具一律不绑(spec §5.4)
-    assert [t.name for t in agent_model.binds[0]] == ["suggest_actions"]
+    # 绑定面(ch08 D16):售后路同样绑全清单 + suggest_actions,只读工具可达
+    assert [t.name for t in agent_model.binds[0]] == ["query_order", "suggest_actions"]
     actions = [e for e in events if e["type"] == "actions"]
     assert actions == [{"type": "actions", "options": ["refund"], "reason": "agent",
                         "order_id": "1001"}]
@@ -443,3 +448,115 @@ def test_assemble_ctx_is_start_station():
     edges = {(e.source, e.target) for e in drawable.edges}
     assert ("__start__", "assemble_ctx") in edges
     assert ("assemble_ctx", "resolve_ctx") in edges
+
+
+# ── ch08 Task 7:写工具确认流(tools → ticket_confirm → agent)────────────────
+
+@tool("create_ticket")
+async def fake_create_ticket(description: str,
+                             ticket_type: Literal["售后", "投诉", "咨询"]) -> str:
+    """创建人工工单(单测假件;kind=write 由 ToolSpec 标)。"""
+    return json.dumps({"ticket_no": "TK-1001", "status": "待处理"}, ensure_ascii=False)
+
+
+def _write_toolkit() -> Toolkit:
+    """业务工具面:只读 query_order + 写 create_ticket,spec 标清 kind(引擎权限门靠它)。"""
+    specs = {s.name: s for s in (ToolSpec.make(fake_query_order),
+                                 ToolSpec.make(fake_create_ticket, kind="write"))}
+    return Toolkit(business_tools=[fake_query_order, fake_create_ticket], tool_specs=specs)
+
+
+def _patch_interrupt(monkeypatch, resume):
+    """ticket_confirm 的 interrupt 注入口(先例:tests/test_graph_after_sales.py)。"""
+    calls: list = []
+
+    def fake_interrupt(value):
+        calls.append(value)
+        return resume
+
+    monkeypatch.setattr(agent_mod, "_interrupt", fake_interrupt)
+    return calls
+
+
+async def test_write_tool_interrupts_ticket_preview_then_resumes_to_agent(monkeypatch):
+    """写调用 → tools 暂存 → ticket_confirm interrupt 预览卡(agent 不跑)→ resume
+    {"confirmed": True} 经引擎执行建单 → agent 拿回执收敛,log_turn 落整轮一轮。"""
+    agent_scripted = [
+        AIMessage(content="", tool_calls=[
+            {"name": "create_ticket", "args": {"description": "耳机坏了,要换新",
+                                              "ticket_type": "售后"}, "id": "call_2"}]),
+        AIMessage(content="已为您提交工单 TK-1001,人工客服会尽快联系您~"),
+    ]
+    graph, _, agent_model, store = _make_graph('{"intent": "订单", "confidence": 0.9}',
+                                              agent_scripted)
+    config = _config(_write_toolkit())
+
+    interrupt_values: list[dict] = []
+    async for mode, chunk in graph.astream(_input("帮我建个工单,耳机坏了"), config,
+                                           stream_mode=["custom", "updates"]):
+        if mode == "updates" and "__interrupt__" in chunk:
+            (intr,) = chunk["__interrupt__"]
+            interrupt_values.append(intr.value)
+
+    # 首跑停在预览卡:payload 由 pending 写调用的参数拼,agent 零落库、只跑过第一步
+    assert interrupt_values == [{"type": "ticket_preview", "ticket_type": "售后",
+                                 "description": "耳机坏了,要换新"}]
+    snapshot = await graph.aget_state(config)
+    assert snapshot.next == ("ticket_confirm",)
+    assert snapshot.values["pending_write_tool_call"]["name"] == "create_ticket"
+    assert await store.get_history("88") == []
+    assert len(agent_model.seen) == 1
+
+    result = await graph.ainvoke(Command(resume={"confirmed": True}), config)
+
+    assert result["pending_write_tool_call"] is None
+    tool_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert len(tool_msgs) == 1
+    assert tool_msgs[0].tool_call_id == "call_2"
+    assert "TK-1001" in tool_msgs[0].content            # 引擎真执行了建单
+    final = result["messages"][-1]
+    assert isinstance(final, AIMessage) and not final.tool_calls
+    assert final.content.startswith("已为您提交工单")
+    history = await store.get_history("88")
+    assert [type(m).__name__ for m in history] == ["HumanMessage", "AIMessage"]
+    assert history[-1].content.startswith("已为您提交工单")
+
+
+async def test_write_tool_cancel_resume_fills_cancel_receipt(monkeypatch):
+    """resume {"confirmed": False}(前端取消)→ 引擎权限拒绝回执被覆写成取消话术,
+    agent 拿回执继续,写工具本体零调用(不建单)。"""
+    agent_scripted = [
+        AIMessage(content="", tool_calls=[
+            {"name": "create_ticket", "args": {"description": "耳机坏了,要换新",
+                                              "ticket_type": "售后"}, "id": "call_2"}]),
+        AIMessage(content="好的,已取消建单,有其他问题随时说~"),
+    ]
+    graph, _, _, _ = _make_graph('{"intent": "订单", "confidence": 0.9}',
+                                 agent_scripted)
+    config = _config(_write_toolkit())
+    async for _ in graph.astream(_input("帮我建个工单,耳机坏了"), config,
+                                 stream_mode="updates"):
+        pass                                            # 首跑到预览卡即停
+
+    result = await graph.ainvoke(Command(resume={"confirmed": False}), config)
+
+    tool_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert [m.content for m in tool_msgs] == ["用户取消了本次建单,未创建工单"]
+    assert result["pending_write_tool_call"] is None
+    assert result["messages"][-1].content.startswith("好的,已取消建单")
+
+
+async def test_read_tool_round_trip_skips_ticket_confirm(monkeypatch):
+    """只读调用不触发确认节点:tools →(route_after_tools)→ agent 直线回灌。"""
+    calls = _patch_interrupt(monkeypatch, {"confirmed": True})
+    agent_scripted = [
+        AIMessage(content="", tool_calls=[
+            {"name": "query_order", "args": {"order_id": "1001"}, "id": "call_1"}]),
+        AIMessage(content="您的订单 1001 已发货~"),
+    ]
+    graph, _, _, _ = _make_graph('{"intent": "物流", "confidence": 0.9}', agent_scripted)
+    result = await graph.ainvoke(_input("订单 1001 到哪了"), _config(_write_toolkit()))
+
+    assert calls == []                                  # 确认节点没跑过
+    assert result["pending_write_tool_call"] is None
+    assert result["messages"][-1].content.startswith("您的订单 1001 已发货")

@@ -10,7 +10,8 @@ ch06 起状态扩到二十键:新增七键 = 意图置信度 intent_confidence +
 (after_sales_scope/order_id/order_data/order_lookup_ok/expanded_queries/
 after_sales_cancelled);ch07 起再扩到二十三键:assemble_ctx 产 ctx 三键
 (ctx_summary/model_history/ctx_meta,整键覆盖、无 reducer)——服务层每轮 input
-必须显式给全二十三键。
+必须显式给全二十三键。ch08 再扩到二十四键:pending_write_tool_call(tools 节点暂存的
+待确认写调用,无 reducer,整键覆盖;确认/取消后置 None)。
 
 LowConfSink 原与 ch02 ChatService 的同名 Protocol 逐字一致;旧文件已退役删除,
 本 Protocol 是唯一定义。
@@ -62,6 +63,8 @@ class ChatGraphState(TypedDict):
     model_history: list[BaseMessage]  # 层 2 半压渲染 + 层 1 原文 + 本轮在途(agent 滑窗源)
     ctx_meta: dict                    # 观测:summary_upto/layer1_from/layer1_tokens/
                                       # layer2_tokens/demoted/summary_fired
+    # ── ch08:写工具确认流 ──
+    pending_write_tool_call: dict | None  # tools 节点暂存的待确认写调用(整键覆盖,无 reducer)
 
 
 # 意图八类与路由表:意图 → 路由标签,路由标签 → 节点名(组装任务按这张表连条件边)。

@@ -133,6 +133,9 @@ class GraphChatService:
             "ctx_summary": "",
             "model_history": [],
             "ctx_meta": {},
+            # ch08 写工具确认流(state 扩到 24 键):暂存位每轮清零,待确认写调用只活在
+            # 挂起那一轮的 checkpoint 里(确认/取消后节点置 None)
+            "pending_write_tool_call": None,
             # turn_messages 是 operator.add 通道:裸 [] 清不掉跨轮残留(checkpointer 逐轮
             # 累加,第二轮起 log_turn 会把上一轮消息再落一遍库,store 历史 O(n²) 膨胀、
             # 违反零重复落库)。Overwrite 在 input 超步整键替换为 [](langgraph 1.2.11
