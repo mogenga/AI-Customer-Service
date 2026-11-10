@@ -516,8 +516,12 @@ def make_ticket_confirm_node(settings: Settings, audit: ToolAuditHook | None = N
         tmsg, ok = await registry.execute(tool_call, conversation_id=thread_id,
                                           confirmed=confirmed)
         if not confirmed:
-            # 引擎已落「权限拒绝」审计;回执换成用户可见的取消话术(同一调用 id)
+            # 引擎已落「权限拒绝」审计;回执换成用户可见的取消话术(同一调用 id)。
+            # 合成短文本,不经截断(D11 只管真工具结果)
             tmsg = ToolMessage(content=_TICKET_CANCELLED_REPLY, tool_call_id=tmsg.tool_call_id)
+        else:
+            # D11 同口径:真写工具结果同样是「真工具结果」,入 state 前截断
+            tmsg = _truncate_tool_result(tmsg, settings.tool_result_max_tokens)
         logger.info("[node:ticket_confirm] tool=%s executed=%s", pending.get("name"), ok)
         return {"messages": [tmsg], "turn_messages": [tmsg], "pending_write_tool_call": None}
 

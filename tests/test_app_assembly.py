@@ -161,10 +161,20 @@ async def test_build_graph_receives_ch06_model_params(monkeypatch):
             inmem["expand_llm"]) == (None, None, None)
 
 
-def test_assembly_wires_tool_audit(monkeypatch):
-    """ch08 Task 7 审计接线:生产形态 build_graph 收到 ToolAuditRepo(引擎经它落审计行);
+async def test_assembly_wires_tool_audit(monkeypatch):
+    """ch08 Task 7 审计接线:生产形态 build_graph 收到的审计回调必须**可调用**
+    (引擎以 self.audit(**kwargs) 调它,传裸 repo 实例会 TypeError 且被引擎 WARN 吞掉);
+    用 repo 的 kwargs 调一次 → 恰一条 session.add + 一次 commit(行为级,isinstance 验不出)。
     InMemory 单测形态(注入 store)无 DB 通道 → audit 保持 None(不审计)。"""
-    from app.tools.audit import ToolAuditRepo
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.db.models import ToolAuditLogORM
+
+    session = MagicMock()
+    session.commit = AsyncMock()
+    factory = MagicMock()
+    factory.return_value.__aenter__ = AsyncMock(return_value=session)
+    factory.return_value.__aexit__ = AsyncMock(return_value=False)
 
     seen: list[dict] = []
     real_build_graph = app.main.build_graph
@@ -174,8 +184,17 @@ def test_assembly_wires_tool_audit(monkeypatch):
         return real_build_graph(**kwargs)
 
     monkeypatch.setattr(app.main, "build_graph", spy_build_graph)
-    create_app(_settings())   # 引擎形态(不注入 store;不触 DB 即建引擎对象)
-    assert isinstance(seen[-1]["audit"], ToolAuditRepo)
+    create_app(_settings(), session_factory=factory)   # 引擎形态,审计走注入的假工厂
+    audit = seen[-1]["audit"]
+    assert callable(audit)
+    await audit(conversation_id="7", tool_call_id="c1", tool_name="query_order",
+                tool_source="builtin", mcp_server=None, arguments={"order_id": "1001"},
+                result_summary='{"status": "已发货"}', status="成功", error_message=None,
+                retry_count=0, duration_ms=3)
+    row = session.add.call_args.args[0]
+    assert isinstance(row, ToolAuditLogORM)
+    assert row.tool_name == "query_order" and row.status == "成功"
+    session.commit.assert_awaited_once()
 
     create_app(_settings(), chat_model=_chitchat_model(), store=InMemorySessionStore())
     assert seen[-1]["audit"] is None

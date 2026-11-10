@@ -190,6 +190,10 @@ def create_app(
     # ch05 编排:LangGraph 整机图成为 /api/chat 唯一编排(旧 ChatService 手写编排退役)。
     # 图组装零外呼,InMemory 形态也 compile;checkpointer 缺省 InMemorySaver——同进程
     # 续聊以图内状态为事实源,进程重启后由服务层从 store 重灌历史
+    # ch08 工具审计:生产形态模型发起的调用落 tool_audit_logs;InMemory 无 DB 通道 → None。
+    # 单一实例:引擎以 self.audit(**kwargs) 调用,故传 repo 的绑定方法 log(Task 8 服务层
+    # 直调同一 repo 的 log——不给 repo 加 __call__,只留一条路)
+    audit_repo = ToolAuditRepo(session_factory) if engine is not None else None
     graph = build_graph(
         llm=llm,
         intent_llm=intent_model or chat_model or get_chat_model(settings, temperature=0),
@@ -200,8 +204,7 @@ def create_app(
         store=store,
         ctx_store=ctx_store,
         summarizer=summarizer,
-        # ch08 工具审计:生产形态模型发起的调用落 tool_audit_logs;InMemory 无 DB 通道 → None
-        audit=ToolAuditRepo(session_factory) if engine is not None else None,
+        audit=audit_repo.log if audit_repo is not None else None,
     )
     chat_service = GraphChatService(graph, store, settings, toolkit_builder)
 

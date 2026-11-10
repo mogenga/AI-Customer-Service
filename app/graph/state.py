@@ -9,9 +9,9 @@
 ch06 起状态扩到二十键:新增七键 = 意图置信度 intent_confidence + 售后子流程六键
 (after_sales_scope/order_id/order_data/order_lookup_ok/expanded_queries/
 after_sales_cancelled);ch07 起再扩到二十三键:assemble_ctx 产 ctx 三键
-(ctx_summary/model_history/ctx_meta,整键覆盖、无 reducer)——服务层每轮 input
-必须显式给全二十三键。ch08 再扩到二十四键:pending_write_tool_call(tools 节点暂存的
-待确认写调用,无 reducer,整键覆盖;确认/取消后置 None)。
+(ctx_summary/model_history/ctx_meta,整键覆盖、无 reducer);ch08 再扩到二十四键:
+pending_write_tool_call(tools 节点暂存的待确认写调用,无 reducer,整键覆盖;确认/取消后
+置 None)——服务层每轮 input 必须显式给全二十四键。
 
 LowConfSink 原与 ch02 ChatService 的同名 Protocol 逐字一致;旧文件已退役删除,
 本 Protocol 是唯一定义。

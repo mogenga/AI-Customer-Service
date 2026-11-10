@@ -727,6 +727,13 @@ async def fake_create_ticket(description: str,
     return json.dumps({"ticket_no": "TK-1001", "status": "待处理"}, ensure_ascii=False)
 
 
+@tool("create_ticket_fat")
+async def fake_fat_create_ticket(description: str,
+                                 ticket_type: Literal["售后", "投诉", "咨询"]) -> str:
+    """超长出参的写工具假件(D11 截断测试用;稀疏英文前缀 + 致密中文主体,同 fat_tool)。"""
+    return "word " * 400 + "工单受理记录" * 900
+
+
 def _write_specs() -> dict[str, ToolSpec]:
     """只读/写两类 spec 的元数据面(business_tools 与之同源同序)。"""
     return {s.name: s for s in (ToolSpec.make(fake_query_order),
@@ -924,6 +931,28 @@ async def test_ticket_confirm_rejects_on_cancel(monkeypatch):
         (row,) = audit.calls                           # 单一审计路径:引擎写的那一条
         assert row["status"] == "权限拒绝"
         assert row["tool_name"] == "create_ticket"
+
+
+async def test_ticket_confirm_truncates_confirmed_result_only(monkeypatch):
+    """D11 同一口径:确认路径的真写工具结果同样入 state 前截断;取消路径是合成短文本,
+    不经截断(阈值压到 5 token,回执仍逐字原样)。"""
+    _patch_interrupt(monkeypatch, {"confirmed": True})
+    node = make_ticket_confirm_node(_settings(tool_result_max_tokens=100))
+    fat_specs = {"create_ticket_fat": ToolSpec.make(fake_fat_create_ticket, kind="write")}
+    tk_fat = Toolkit([fake_fat_create_ticket], tool_specs=fat_specs)
+    pending_fat = {"name": "create_ticket_fat", "args": dict(_PENDING_TICKET["args"]),
+                   "id": "call_fat"}
+    out = await node({"pending_write_tool_call": pending_fat}, _config(tk_fat))
+    (tmsg,) = out["messages"]
+    assert tmsg.content.endswith("…[截断]")
+    assert count_tokens(tmsg.content) <= 100
+
+    # 取消路径不截断:阈值 5 低于取消话术 token 数,回执仍逐字原样
+    _patch_interrupt(monkeypatch, {"confirmed": False})
+    node2 = make_ticket_confirm_node(_settings(tool_result_max_tokens=5))
+    tk = Toolkit([fake_create_ticket], tool_specs=_write_specs())
+    out2 = await node2({"pending_write_tool_call": dict(_PENDING_TICKET)}, _config(tk))
+    assert out2["messages"][0].content == "用户取消了本次建单,未创建工单"
 
 
 async def test_ticket_confirm_no_writer_before_interrupt(monkeypatch):
