@@ -200,6 +200,38 @@ async def test_assembly_wires_tool_audit(monkeypatch):
     assert seen[-1]["audit"] is None
 
 
+def test_assembly_service_shares_audit_repo_instance(monkeypatch):
+    """ch08 Task 8:生产形态 GraphChatService 的 audit_repo 与图共用同一 ToolAuditRepo
+    实例(不新建第二个);InMemory 形态两者皆 None(无 DB 通道 → 不审计)。"""
+    from app.tools.audit import ToolAuditRepo
+
+    seen: list[dict] = []
+    services: list = []
+    real_build_graph = app.main.build_graph
+    real_service = app.main.GraphChatService
+
+    def spy_build_graph(**kwargs):
+        seen.append(kwargs)
+        return real_build_graph(**kwargs)
+
+    def spy_service(*args, **kwargs):
+        instance = real_service(*args, **kwargs)
+        services.append(instance)
+        return instance
+
+    monkeypatch.setattr(app.main, "build_graph", spy_build_graph)
+    monkeypatch.setattr(app.main, "GraphChatService", spy_service)
+
+    create_app(_settings())                           # 生产形态(引擎分支,不触 DB 即建引擎对象)
+    repo = services[-1].audit_repo
+    assert isinstance(repo, ToolAuditRepo)
+    assert seen[-1]["audit"] == repo.log              # 图拿的审计回调也绑在同一实例
+
+    create_app(_settings(), chat_model=_chitchat_model(), store=InMemorySessionStore())
+    assert services[-1].audit_repo is None             # 无 DB 通道 → 服务层不审计
+    assert seen[-1]["audit"] is None
+
+
 def test_assembly_wires_context_nodes(caplog, monkeypatch):
     """ch07 生产装配:引擎形态建 ctx_store(MysqlContextStore)+ 单例 Summarizer(逐轮
     共享,单飞守卫才按会话生效),两者经 app.state 暴露并原样进 build_graph;

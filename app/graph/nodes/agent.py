@@ -103,6 +103,10 @@ SUGGEST_ACTIONS_NAME = "suggest_actions"
 # 工单确认节点的图内节点名(route_after_tools 返回值 / builder 注册名逐字)
 TICKET_CONFIRM_NODE = "ticket_confirm"
 
+# ticket_confirm interrupt value 的 type 键值(服务层按它分派成 ticket_preview 帧;
+# 导出常量防两处字符串漂移)
+TICKET_PREVIEW_TYPE = "ticket_preview"
+
 # 写工具暂存后,其后未执行调用的合成回执(D7:协议合规,未发生调用不落审计)
 _WRITE_DEFERRED_RESULT = json.dumps({"error": "cancelled", "detail": "已转建单确认,本次未执行"},
                                     ensure_ascii=False)
@@ -504,7 +508,7 @@ def make_ticket_confirm_node(settings: Settings, audit: ToolAuditHook | None = N
         toolkit: Toolkit = configurable["toolkit"]
         thread_id = configurable.get("thread_id")
         args = pending.get("args") if isinstance(pending.get("args"), dict) else {}
-        resume = _interrupt({"type": "ticket_preview",
+        resume = _interrupt({"type": TICKET_PREVIEW_TYPE,
                              "ticket_type": args.get("ticket_type"),
                              "description": args.get("description")})
         confirmed = isinstance(resume, dict) and resume.get("confirmed") is True

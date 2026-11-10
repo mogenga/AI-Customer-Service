@@ -206,7 +206,9 @@ def create_app(
         summarizer=summarizer,
         audit=audit_repo.log if audit_repo is not None else None,
     )
-    chat_service = GraphChatService(graph, store, settings, toolkit_builder)
+    # ch08 Task 8:服务层放弃确认补「权限拒绝」审计——与图共用同一个 repo 实例
+    chat_service = GraphChatService(graph, store, settings, toolkit_builder,
+                                    audit_repo=audit_repo)
 
     # 提取链按 spec §5.3 用 temperature=0:生产路径单独建低温实例(与对话模型互不影响);
     # 注入 chat_model(测试)时直接复用注入对象;注入 extraction_runnable(路由测试)时无需模型

@@ -6,15 +6,21 @@ LLM)、正常轮由 log_turn 落库(service finally 零重复追加)、中途炸
 契约)、事件桥逐字透传。ch06 起事件桥换双流(stream_mode=["custom","updates"],
 列表形态 chunk 是 (mode, payload) 元组,Task 10 builder 测试实测钉死),新增 HITL
 四职责:订单卡片 __interrupt__ 翻译成 order_options 帧、stream_resume 续跑落库、
-无中断 resume 报 NoPendingInterruptError、暂停中发新消息丢弃待定 thread。每用例
-显式新 InMemorySaver,互不污染(重灌/丢弃语义依赖「checkpointer 空」前提)。
+无中断 resume 报 NoPendingInterruptError、暂停中发新消息丢弃待定 thread。ch08 Task 8
+追加:中断帧按 type 分派(order_options / ticket_preview / 未知类型只 WARN 不发帧但
+仍标暂停),以及放弃工单预览时补一条「权限拒绝」审计(审计失败只 WARN,thread 照删)。
+每用例显式新 InMemorySaver,互不污染(重灌/丢弃语义依赖「checkpointer 空」前提)。
 """
 import json
+import logging
+from types import SimpleNamespace
+from typing import Literal
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Interrupt
 
 from app.core.config import Settings
 from app.graph.builder import build_graph
@@ -23,6 +29,7 @@ from app.graph.state import Toolkit
 from app.services.context_store import ContextRow, ContextSnapshot
 from app.services.graph_service import GraphChatService, NoPendingInterruptError
 from app.services.session_store import InMemorySessionStore
+from app.tools.catalog import ToolSpec
 from tests.fakes import ScriptedChatModel
 
 
@@ -44,7 +51,7 @@ async def _no_tools(cid: str, message: str) -> Toolkit:
 
 
 def _make_service(intent_json: str, agent_scripted: list[AIMessage] | None = None,
-                  toolkit_builder=None):
+                  toolkit_builder=None, audit_repo=None):
     """service + 真 build_graph:意图与 agent 分喂两个 ScriptedChatModel(intent_llm 参,
     scripted 无跨段次序耦合,先例:tests/test_graph_builder.py)。toolkit_builder 可按
     用例替换(售后路要检索出证据才能进 Agent)。"""
@@ -53,7 +60,8 @@ def _make_service(intent_json: str, agent_scripted: list[AIMessage] | None = Non
     store = InMemorySessionStore()
     graph = build_graph(llm=agent_model, settings=_settings(), store=store,
                         checkpointer=InMemorySaver(), intent_llm=intent_model)
-    service = GraphChatService(graph, store, _settings(), toolkit_builder or _no_tools)
+    service = GraphChatService(graph, store, _settings(), toolkit_builder or _no_tools,
+                               audit_repo=audit_repo)
     return service, store, intent_model, agent_model
 
 
@@ -470,3 +478,218 @@ async def test_cancel_resume_persists_fixed_reply():
     history = await store.get_history("88")
     assert [type(m).__name__ for m in history] == ["HumanMessage", "AIMessage"]
     assert history[-1].content == AFTER_SALES_CANCEL_REPLY
+
+
+# ── ch08 Task 8:中断翻译分派 / 放弃预览补审计 ──────────────────────────────
+
+class _FakeGraph:
+    """鸭子型假图:只实现服务层用到的面(aget_state / astream / checkpointer),
+    便于直接喂任意 __interrupt__ 载荷(真图只会从节点里产出两种确定 value)。
+    error 非 None → 吐完 updates 后抛(钉中断后的异常路径)。"""
+
+    def __init__(self, updates: list[dict], *, state=None, error=None) -> None:
+        self._updates = updates
+        self._error = error
+        self._state = state if state is not None else SimpleNamespace(
+            interrupts=[], values={}, next=())
+        self.checkpointer = self
+        self.deleted: list[str] = []
+
+    async def aget_state(self, config):
+        return self._state
+
+    async def astream(self, graph_input, config, stream_mode):
+        for chunk in self._updates:
+            yield "updates", chunk
+        if self._error is not None:
+            raise self._error
+
+    async def adelete_thread(self, thread_id):
+        self.deleted.append(thread_id)
+
+
+def _fake_service(updates: list[dict], *, state=None, audit_repo=None, error=None):
+    """GraphChatService + 假图(无需 build_graph:本组用例只钉服务层翻译/审计)。"""
+    graph = _FakeGraph(updates, state=state, error=error)
+    service = GraphChatService(graph, InMemorySessionStore(), _settings(), _no_tools,
+                               audit_repo=audit_repo)
+    return service, graph
+
+
+def _interrupt_chunk(value: dict) -> dict:
+    return {"__interrupt__": (Interrupt(value=value),)}
+
+
+async def test_ticket_preview_translated_from_interrupt():
+    """updates 流 __interrupt__ value type=ticket_preview → 事件帧字段齐全
+    (conversation_id 服务层补,type/ticket_type/description 原样)。"""
+    service, _ = _fake_service([_interrupt_chunk(
+        {"type": "ticket_preview", "ticket_type": "售后", "description": "耳机坏了,要换新"})])
+
+    events = [ev async for ev in service.stream_reply("88", "帮我建个工单")]
+
+    assert events == [{"type": "ticket_preview", "conversation_id": "88",
+                       "ticket_type": "售后", "description": "耳机坏了,要换新"}]
+
+
+async def test_order_options_translation_unchanged():
+    """配送分派不改 order_options 既有语义(回归钉):items 原样、conversation_id 补上。"""
+    options = [{"order_id": "1001", "title": "真无线降噪耳机"}]
+    service, _ = _fake_service([_interrupt_chunk({"type": "order_options", "items": options})])
+
+    events = [ev async for ev in service.stream_reply("88", "这个能退吗")]
+
+    assert events == [{"type": "order_options", "conversation_id": "88", "items": options}]
+
+
+async def test_unknown_interrupt_type_dropped(caplog):
+    """value type=foo(或缺失)→ WARN、不发任何事件;但 paused 仍置 True——线程确实
+    挂起,不标记暂停就会被误当异常路径做部分保存。用「中断后流再抛异常」钉行为:
+    paused=True → finally 零落库;paused 丢失则会落 [Human](红)。"""
+    service, _ = _fake_service([_interrupt_chunk({"type": "foo", "items": [1]})],
+                               error=RuntimeError("stream broke after interrupt"))
+
+    with caplog.at_level(logging.WARNING, logger="app.services.graph_service"):
+        with pytest.raises(RuntimeError, match="stream broke"):
+            [ev async for ev in service.stream_reply("88", "随便问问")]
+
+    warns = [r for r in caplog.records
+             if r.levelno >= logging.WARNING and "foo" in r.getMessage()]
+    assert warns                                          # 未知类型有 WARN
+    assert await service.store.get_history("88") == []    # paused=True → 零部分保存
+
+
+async def test_missing_interrupt_type_dropped():
+    """value 无 type 键 → 同未知类型:不发事件,但 paused 仍标记(中断后流再炸 →
+    零部分保存,证明未被当作异常结束路径)。"""
+    service, _ = _fake_service([_interrupt_chunk({"items": [1]})],
+                               error=RuntimeError("stream broke after interrupt"))
+
+    with pytest.raises(RuntimeError, match="stream broke"):
+        [ev async for ev in service.stream_reply("88", "随便问问")]
+
+    assert await service.store.get_history("88") == []
+
+
+class _RecordingAuditRepo:
+    """audit_repo 假件:记下 log 的 kwargs;可令其抛错(审计失败路径)。"""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.calls: list[dict] = []
+        self.fail = fail
+
+    async def log(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.fail:
+            raise RuntimeError("audit db down")
+
+
+_PENDING_TICKET = {"name": "create_ticket",
+                   "args": {"description": "耳机坏了,要换新", "ticket_type": "售后"},
+                   "id": "call_2"}
+
+
+async def test_abandoned_preview_audited_as_permission_denied():
+    """Review Focus 1:checkpoint 有 pending_write_tool_call → 发新消息(放弃确认)→
+    审计恰一条 status=「权限拒绝」,error_message 含「放弃」,工具名/id/参数取自
+    pending;thread 照常删除。(新轮正常走完全景见下方真图端到端用例。)"""
+    paused_state = SimpleNamespace(
+        interrupts=[Interrupt(value={"type": "ticket_preview"})],
+        values={"pending_write_tool_call": dict(_PENDING_TICKET)}, next=("ticket_confirm",))
+    audit = _RecordingAuditRepo()
+    service, graph = _fake_service([], state=paused_state, audit_repo=audit)
+
+    [ev async for ev in service.stream_reply("88", "算了,不建了")]
+
+    (row,) = audit.calls
+    assert row["status"] == "权限拒绝"
+    assert "放弃" in row["error_message"]
+    assert row["tool_name"] == "create_ticket"
+    assert row["tool_call_id"] == "call_2"
+    assert row["arguments"] == _PENDING_TICKET["args"]
+    assert row["conversation_id"] == "88"
+    assert row["tool_source"] == "builtin" and row["mcp_server"] is None
+    assert graph.deleted == ["88"]                    # thread 照常删除
+
+
+async def test_abandon_without_pending_write_skips_audit():
+    """订单卡片中断(无 pending 写调用)被放弃 → 不补审计(只读卡片无「权限拒绝」
+    可言),thread 照常删除。"""
+    paused_state = SimpleNamespace(
+        interrupts=[Interrupt(value={"type": "order_options", "items": []})],
+        values={"pending_write_tool_call": None}, next=("after_sales_pick_order",))
+    audit = _RecordingAuditRepo()
+    service, graph = _fake_service([], state=paused_state, audit_repo=audit)
+
+    [ev async for ev in service.stream_reply("88", "算了,换个问题")]
+
+    assert audit.calls == []
+    assert graph.deleted == ["88"]
+
+
+async def test_abandon_audit_failure_still_deletes_thread(caplog):
+    """审计写失败只 WARN,绝不反向拦住 thread 删除(审计是旁路,spec:不得拦执行)。"""
+    paused_state = SimpleNamespace(
+        interrupts=[Interrupt(value={"type": "ticket_preview"})],
+        values={"pending_write_tool_call": dict(_PENDING_TICKET)}, next=("ticket_confirm",))
+    audit = _RecordingAuditRepo(fail=True)
+    service, graph = _fake_service([], state=paused_state, audit_repo=audit)
+
+    with caplog.at_level(logging.WARNING, logger="app.services.graph_service"):
+        [ev async for ev in service.stream_reply("88", "算了,不建了")]
+
+    assert graph.deleted == ["88"]                    # 删除照常
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+# ── ch08 Task 8:真图端到端(写确认中断 → 新消息放弃 → 补审计)──────────────
+
+@tool("create_ticket")
+async def _fake_create_ticket(description: str,
+                              ticket_type: Literal["售后", "投诉", "咨询"]) -> str:
+    """创建人工工单(单测假件;kind=write 由 ToolSpec 标)。"""
+    return json.dumps({"ticket_no": "TK-1001", "status": "待处理"}, ensure_ascii=False)
+
+
+def _write_ticket_toolkit() -> Toolkit:
+    specs = {s.name: s for s in (ToolSpec.make(_fake_create_ticket, kind="write"),)}
+    return Toolkit(business_tools=[_fake_create_ticket], tool_specs=specs)
+
+
+async def test_real_graph_ticket_preview_then_abandon_audits():
+    """端到端:业务路模型发起 create_ticket → tools 暂存 → ticket_confirm 真 interrupt →
+    服务层翻译出 ticket_preview 帧(不再误译成 order_options);挂起中发新消息(放弃)→
+    恰一条「权限拒绝」审计(工具名/id/参数来自 checkpoint)+ thread 删除 + 新轮走完。"""
+    audit = _RecordingAuditRepo()
+
+    async def builder(cid: str, message: str) -> Toolkit:
+        return _write_ticket_toolkit()
+
+    service, store, intent_model, agent_model = _make_service(
+        '{"intent": "订单", "confidence": 0.9}',
+        [AIMessage(content="", tool_calls=[
+            {"name": "create_ticket", "args": {"description": "耳机坏了,要换新",
+                                              "ticket_type": "售后"}, "id": "call_2"}])],
+        toolkit_builder=builder, audit_repo=audit)
+
+    first = [ev async for ev in service.stream_reply("88", "帮我建个工单,耳机坏了")]
+
+    assert first == [{"type": "ticket_preview", "conversation_id": "88",
+                      "ticket_type": "售后", "description": "耳机坏了,要换新"}]
+    snapshot = await service.graph.aget_state({"configurable": {"thread_id": "88"}})
+    assert snapshot.next == ("ticket_confirm",)
+    assert snapshot.values["pending_write_tool_call"]["name"] == "create_ticket"
+    assert audit.calls == []                          # 挂起不动审计
+
+    # 放弃:发新消息(闲聊意图脚本已消费完,补一条意图脚本给第二轮)
+    intent_model.scripted.append(AIMessage(content='{"intent": "闲聊", "confidence": 0.9}'))
+    [ev async for ev in service.stream_reply("88", "算了,不建了")]
+
+    (row,) = audit.calls
+    assert row["status"] == "权限拒绝" and row["error_message"] == "用户放弃确认"
+    assert row["tool_name"] == "create_ticket" and row["tool_call_id"] == "call_2"
+    assert row["arguments"] == {"description": "耳机坏了,要换新", "ticket_type": "售后"}
+    snapshot = await service.graph.aget_state({"configurable": {"thread_id": "88"}})
+    assert not snapshot.interrupts                    # 旧中断随 thread 删除消失
+    assert [m.content for m in await store.get_history("88")] == [
+        "算了,不建了", CHITCHAT_REPLY]
