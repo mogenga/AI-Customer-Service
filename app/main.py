@@ -12,9 +12,10 @@
   DB 连不上启动即拒,而不是让第一个请求吃 503
 - session_factory 注入而 store 缺省 → 用注入工厂建 MysqlSessionStore(引擎仍由本函数建,仍 ping)
 - toolkit_builder 注入 → 覆盖默认工具包(单测假工具);缺省时生产形态
-  make_toolkit_builder(session_factory, settings, low_conf_sink)(业务三件套 + 每轮
+  make_toolkit_builder(session_factory, settings, low_conf_sink)(内置插件清单 + 每轮
   query_faq),InMemory 形态空 Toolkit 退回纯文本行为。GraphChatService 以
-  (conversation_id, 用户原话) 两个位置参调用 toolkit_builder。low_conf_sink 同款规则:
+  (conversation_id, 用户原话) 两个位置参调用 toolkit_builder——ch08 起 builder 是
+  协程(工具清单含 MCP 每轮现拉),注入实现也必须是 async。low_conf_sink 同款规则:
   仅生产形态构造(检索闸 + 自评闸共用落池通道,经 Toolkit 流进图)
 - 意图模型(ch05 图内意图识别与主力 Agent 分模型):缺省链 intent_model → chat_model →
   get_chat_model(settings, temperature=0)——生产不注入取低温独立实例(与提取链 §5.3
@@ -31,7 +32,7 @@
 
 组合语义:store 注入时以 store 为准(不建引擎、不 ping),且默认工具包为空——
 make_toolkit_builder 的检索闸落池要 DB 通道;注入 store 又要真工具,请同时显式注入
-toolkit_builder。仅注入 session_factory 时 store 缺省,会另建引擎——lifespan 探的
+toolkit_builder(async)。仅注入 session_factory 时 store 缺省,会另建引擎——lifespan 探的
 是这个新引擎,而非注入 factory 所绑的那个(该路径当前无调用方,仅留作扩展)。
 job_runner 的组合语义(设计决定):显式注入 → 无论引擎形态都挂 /api/jobs(单测可在
 InMemory 形态打 API);缺省时仅生产形态(自建引擎)构造
@@ -54,7 +55,7 @@ ch07 上下文管理装配:
   且 Summarizer 只在引擎分支构造,测试形态永不建它
 """
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -105,8 +106,9 @@ def create_app(
     extraction_runnable: Runnable | None = None,
     store: SessionStore | None = None,       # 注入则跳过 DB(单测 hermetic)
     session_factory: async_sessionmaker[AsyncSession] | None = None,  # 注入则用之;与 store 同缺省才建引擎
-    # 注入则覆盖默认工具包(单测假工具);签名同 GraphChatService 调用形态 (conversation_id, 用户原话)
-    toolkit_builder: Callable[[str, str], Toolkit] | None = None,
+    # 注入则覆盖默认工具包(单测假工具);签名同 GraphChatService 调用形态 (conversation_id, 用户原话),
+    # ch08 起为协程
+    toolkit_builder: Callable[[str, str], Awaitable[Toolkit]] | None = None,
     job_runner: JobRunner | None = None,  # 注入则无论引擎形态都挂 /api/jobs(测试 fake registry)
     *,
     # 意图识别模型,缺省链见模块 docstring:生产缺省取 temperature=0 独立实例
@@ -166,13 +168,15 @@ def create_app(
     low_conf_sink = make_low_conf_sink(session_factory) if engine is not None else None
 
     if toolkit_builder is None:
-        # 默认工具包:生产形态 make_toolkit_builder 三件套 + 每轮 query_faq;注入 store
-        # (可能是 InMemory 的 c- 前缀 id)时一律空 Toolkit,退回纯文本行为——要真工具
-        # 请显式注入 toolkit_builder
-        toolkit_builder = (
-            make_toolkit_builder(session_factory, settings, low_conf_sink)
-            if engine is not None else lambda cid, msg: Toolkit([], None, None)
-        )
+        if engine is not None:
+            # 默认工具包:生产形态 make_toolkit_builder 插件清单 + 每轮 query_faq
+            toolkit_builder = make_toolkit_builder(session_factory, settings, low_conf_sink)
+        else:
+            # 注入 store(可能是 InMemory 的 c- 前缀 id)时一律空 Toolkit,退回纯文本
+            # 行为——要真工具请显式注入 toolkit_builder
+            async def _empty_toolkit(cid: str, msg: str) -> Toolkit:
+                return Toolkit([], None, None)
+            toolkit_builder = _empty_toolkit
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):

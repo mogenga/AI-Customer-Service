@@ -147,6 +147,7 @@ def test_toolkit_defaults():
     assert kit.low_conf_sink is None
     assert kit.after_sales_retrieve is None     # ch06 尾部追加,缺省 None
     assert kit.order_options is None
+    assert kit.tool_specs is None               # ch08 尾部追加,缺省 None
 
 
 def test_toolkit_positional_call_stays_compatible():

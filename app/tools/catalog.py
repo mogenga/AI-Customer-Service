@@ -60,15 +60,19 @@ class ToolSpec:
              source: Literal["builtin", "mcp"] = "builtin",
              mcp_server: str | None = None) -> "ToolSpec":
         """从 BaseTool 取元数据拼 spec:description 用 tool.description,
-        parameters 用 tool.args_schema.model_json_schema();无 args_schema / 非 pydantic → ValueError。"""
+        parameters 用 tool.args_schema.model_json_schema();无 args_schema / 非 pydantic → ValueError。
+        MCP adapter 转出的工具 args_schema 直接就是 JSON Schema 字典,原样采用。"""
         args_schema = getattr(tool, "args_schema", None)
         if args_schema is None:
             raise ValueError(f"工具 {getattr(tool, 'name', '<无名>')} 缺 args_schema,无法生成参数 Schema")
-        try:
-            parameters = args_schema.model_json_schema()
-        except Exception as exc:      # 非 pydantic 的 args_schema(如裸 dict/类)也落这
-            raise ValueError(f"工具 {getattr(tool, 'name', '<无名>')} 的 args_schema 无法生成 JSON Schema: "
-                             f"{type(exc).__name__}: {exc}") from exc
+        if isinstance(args_schema, dict):     # MCP 工具:adapters 已给 JSON Schema 字典
+            parameters = args_schema
+        else:
+            try:
+                parameters = args_schema.model_json_schema()
+            except Exception as exc:      # 非 pydantic 的 args_schema(如裸类)落这
+                raise ValueError(f"工具 {getattr(tool, 'name', '<无名>')} 的 args_schema 无法生成 JSON Schema: "
+                                 f"{type(exc).__name__}: {exc}") from exc
         return cls(
             name=getattr(tool, "name", ""),
             description=getattr(tool, "description", "") or "",

@@ -3,7 +3,8 @@
 路由层调用面(ensure_conversation + stream_reply 产出事件 dict)之间的适配层。
 
 职责五件:
-  1. 每轮组装 toolkit(toolkit_builder(cid, message))与 config(thread_id + toolkit,
+  1. 每轮组装 toolkit(await toolkit_builder(cid, message);builder 是协程——ch08 起
+     工具清单含 MCP 每轮现拉)与 config(thread_id + toolkit,
      另带 recursion_limit=50——T5 评审裁定:极端 ReAct 环逃逸时 LangGraph 抛
      GraphRecursionError,自然落入本类 finally 部分保存 + 路由层 error 事件,不专项处理);
   2. 重灌:进程重启后(checkpointer 对该 thread 空)从 store 取完整历史作 messages
@@ -33,7 +34,7 @@ writer 载荷本身(bare dict,无 {"type":"custom","data":…} 包装);列表形
 逐字段全等断言当场拦下。
 """
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
@@ -56,7 +57,7 @@ class NoPendingInterruptError(Exception):
 
 class GraphChatService:
     def __init__(self, graph: CompiledStateGraph, store: SessionStore, settings: Settings,
-                 toolkit_builder: Callable[[str, str], Toolkit]) -> None:
+                 toolkit_builder: Callable[[str, str], Awaitable[Toolkit]]) -> None:
         self.graph = graph
         self.store = store
         self.settings = settings
@@ -85,7 +86,7 @@ class GraphChatService:
         logger.info("[service] pending interrupt discarded thread=%s", conversation_id)
 
     async def stream_reply(self, conversation_id: str, message: str) -> AsyncIterator[dict]:
-        toolkit = self.toolkit_builder(conversation_id, message)
+        toolkit = await self.toolkit_builder(conversation_id, message)
         config = self._config(conversation_id, toolkit)
 
         # 待定中断丢弃(ch06):上一轮还挂在订单卡片上,用户发了新消息 = 放弃选单。
@@ -152,7 +153,7 @@ class GraphChatService:
         (spec:resume 请求的 message 仅前端展示);续跑完成由 log_turn 落整轮,
         异常路径零部分保存(消息已在 checkpoint,不重复兜底)。
         """
-        toolkit = self.toolkit_builder(conversation_id, "")
+        toolkit = await self.toolkit_builder(conversation_id, "")
         config = self._config(conversation_id, toolkit)
 
         snapshot = await self.graph.aget_state(config)

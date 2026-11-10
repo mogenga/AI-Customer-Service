@@ -93,14 +93,17 @@ ROUTE_NODES: dict[str, str] = {
 
 @dataclass
 class Toolkit:
-    """主力 Agent 的工具包(Task 5 装配):业务三件套必带;query_faq 只在知识路
+    """主力 Agent 的工具包(Task 5 装配):business_tools 来自工具清单(ch08 起 =
+    内置插件 + MCP,装配见 app/tools/__init__.py);query_faq 只在知识路
     动态挂上;low_conf_sink 沿用 ch04 落池通道,None = 不落池(单测形态)。
 
     ch06 尾部追加两个可选字段(位置参 Toolkit([], None, None) 保持兼容):
     after_sales_retrieve 是多查询政策检索工具,order_options 是订单卡片候选
-    (服务层/装配层每轮注入)。"""
+    (服务层/装配层每轮注入)。ch08 再尾部追加 tool_specs(name → ToolSpec):
+    执行引擎判读写/参数校验/审计来源靠它,business_tools 与它同源同序。"""
     business_tools: list = field(default_factory=list)
     query_faq: BaseTool | None = None
     low_conf_sink: LowConfSink | None = None
     after_sales_retrieve: BaseTool | None = None
     order_options: list[dict] | None = None
+    tool_specs: dict | None = None

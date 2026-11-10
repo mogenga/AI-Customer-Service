@@ -37,8 +37,9 @@ def _settings(**over) -> Settings:
     return Settings(**kw)
 
 
-def _no_tools(cid: str, message: str) -> Toolkit:
-    """最简 toolkit_builder:零业务工具零检索(先例:test_graph_builder 的 Toolkit([], None, None))。"""
+async def _no_tools(cid: str, message: str) -> Toolkit:
+    """最简 toolkit_builder:零业务工具零检索(先例:test_graph_builder 的 Toolkit([], None, None))。
+    ch08 起 builder 是协程(GraphChatService await 它),测试 fake 同形。"""
     return Toolkit([], None, None)
 
 
@@ -103,7 +104,7 @@ async def test_normal_turn_persists_via_log_turn_not_service():
     log_turn 落库)"""
     evidence = [{"question": "人工服务", "answer": "7x24 小时人工在线", "score": 0.9}]
 
-    def faq_tools(cid: str, message: str) -> Toolkit:
+    async def faq_tools(cid: str, message: str) -> Toolkit:
         payload = json.dumps({"results": evidence}, ensure_ascii=False)
         return Toolkit([], make_fake_query_faq(payload), None)
 
@@ -272,7 +273,10 @@ async def test_checkpointer_orphan_sanitized_next_turn():
             {"name": "query_order", "args": {"order_id": "1001"}, "id": "call_x"}]),
     ]})
 
-    service = GraphChatService(graph, store, _settings(), lambda cid, msg: toolkit)
+    async def _fixed(cid, msg):
+        return toolkit
+
+    service = GraphChatService(graph, store, _settings(), _fixed)
     [ev async for ev in service.stream_reply("88", "再问一次,订单 1001 到哪了")]
 
     # 位置敏感(R2):回执紧跟孤儿 AI,本轮 Human 在其后(OpenAI 协议合规序)
@@ -342,7 +346,7 @@ async def test_second_turn_skips_rehydrate_history_once():
 
 def _order_options_toolkit(options: list[dict], business_tools=None, query_faq=None):
     """带订单卡片候选的 toolkit_builder(售后路暂停轮用;其余字段按需加装)。"""
-    def builder(cid: str, message: str) -> Toolkit:
+    async def builder(cid: str, message: str) -> Toolkit:
         return Toolkit(list(business_tools or []), query_faq, None, order_options=options)
     return builder
 
@@ -379,7 +383,7 @@ async def test_resume_completes_turn_and_persists_exactly_one_turn():
     → delta 按脚本次序),log_turn 恰落本轮一轮零重复;中断清空。"""
     evidence = [{"question": "七天无理由", "answer": "签收后 7 天内可退", "score": 0.9}]
 
-    def after_sales_tools(cid: str, message: str) -> Toolkit:
+    async def after_sales_tools(cid: str, message: str) -> Toolkit:
         payload = json.dumps({"results": evidence}, ensure_ascii=False)
         return Toolkit([_fake_query_order], make_fake_query_faq(payload), None,
                        order_options=[{"order_id": "1001", "title": "真无线降噪耳机",

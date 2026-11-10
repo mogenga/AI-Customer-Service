@@ -76,7 +76,10 @@ async def test_default_assembly_owns_db_and_builds_default_toolkit(monkeypatch):
         seen["sink"] = sink
         from app.graph.state import Toolkit
 
-        return lambda cid, msg: Toolkit([], None, None)
+        async def _builder(cid, msg):
+            return Toolkit([], None, None)
+
+        return _builder
 
     monkeypatch.setattr("app.main.make_toolkit_builder", fake_make)
     settings = _settings()
@@ -87,12 +90,15 @@ async def test_default_assembly_owns_db_and_builds_default_toolkit(monkeypatch):
     assert seen["sink"] is not None  # 生产形态构造落池通道(检索闸+自评闸共用)
 
 
-def test_make_toolkit_builder_binds_cid_user_message_and_tools(monkeypatch):
+async def test_make_toolkit_builder_binds_cid_user_message_and_tools(monkeypatch):
     """G4 位置参契约:GraphChatService 以 (conversation_id, 用户原话) 两个位置参调用
-    toolkit_builder——原话必须落到 make_query_faq 的 user_message,业务三件套为
-    app.tools.ecommerce 原件,low_conf_sink 原样进 Toolkit(自评闸落池通道)。
-    ch06:after_sales_retrieve 与 query_faq 同款绑定(kwargs 逐字一致),order_options
-    为 mock_data.list_orders() 的订单卡片候选。"""
+    toolkit_builder——原话必须落到 make_query_faq 的 user_message,业务工具为插件清单
+    (query_order / query_product / create_ticket),low_conf_sink 原样进 Toolkit(自评闸
+    落池通道)。ch06:after_sales_retrieve 与 query_faq 同款绑定(kwargs 逐字一致),
+    order_options 为 mock_data.list_orders() 的订单卡片候选。
+    ch08:query_logistics 不再内置登记(函数本体保留),物流由 MCP Server 接管同名工具
+    ——本用例是无 MCP 形态,故只剩内置项;MCP 清单与合并覆盖见 test_tool_mcp_client.py
+    与 test_tool_runtime.py。"""
     seen: dict = {}
 
     def _fake_factory(kind):
@@ -107,13 +113,17 @@ def test_make_toolkit_builder_binds_cid_user_message_and_tools(monkeypatch):
 
     from app.tools import make_toolkit_builder
 
-    builder = make_toolkit_builder(object(), _settings(), "SINK")
-    toolkit = builder("7", "能帮我代写论文吗")  # GraphChatService 的调用形态:两个位置参
+    builder = make_toolkit_builder(object(), _settings(), "SINK", mcp_source=None)
+    toolkit = await builder("7", "能帮我代写论文吗")  # GraphChatService 的调用形态:两个位置参
     assert seen["faq"] == {"low_conf_sink": "SINK", "conversation_id": "7",
                            "user_message": "能帮我代写论文吗"}
     assert seen["asr"] == seen["faq"]  # 售后检索工具与 query_faq 同款绑定,不错位
+    # 内置插件清单:query_logistics 已下线(物流由 MCP 接管,断言见 MCP 用例);
+    # create_ticket 是本轮 build 的产物(session_factory 与 conversation_id 齐备)
     assert [t.name for t in toolkit.business_tools] == [
-        "query_order", "query_product", "query_logistics"]
+        "query_order", "query_product", "create_ticket"]
+    assert set(toolkit.tool_specs) == {
+        "query_order", "query_product", "create_ticket"}
     assert toolkit.low_conf_sink == "SINK"
     assert toolkit.query_faq == "FAKE_FAQ"
     assert toolkit.after_sales_retrieve == "FAKE_ASR"

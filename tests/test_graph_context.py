@@ -404,7 +404,10 @@ async def test_graph_service_seed_is_untrimmed():
     store = InMemorySessionStore()
     graph = build_graph(llm=agent_model, settings=_settings(), store=store,
                         checkpointer=InMemorySaver(), intent_llm=intent_model)
-    service = GraphChatService(graph, store, _settings(), lambda cid, msg: Toolkit([], None, None))
+    async def _empty_toolkit(cid, msg):
+        return Toolkit([], None, None)
+
+    service = GraphChatService(graph, store, _settings(), _empty_toolkit)
 
     seed: list = []
     for i in range(20):
