@@ -6,7 +6,9 @@
 
 **Architecture:** 进程内 `ToolSpec` 注册表(插件目录启动快照 + 每轮覆盖;MCP 每轮现问现拿)产出 `Toolkit`;所有模型发起的工具调用经重写后的 `ToolRegistry`(jsonschema 校验 → 读写权限门 → 超时/重试分诊 → 格式化 → 审计);写工具 `create_ticket` 经独立 `ticket_confirm` 节点的 LangGraph interrupt 前置确认。
 
-**Tech Stack:** Python 3.12 / FastAPI / LangChain 1.4 / LangGraph 1.2 / mcp 2.3.0 / langchain-mcp-adapters 0.3.1 / jsonschema 4.26 / SQLAlchemy 2 / MySQL 8
+**Tech Stack:** Python 3.12 / FastAPI / LangChain 1.4 / LangGraph 1.2 / mcp 1.30.0(`>=1.24,<2`) / langchain-mcp-adapters 0.3.2 / jsonschema 4.26 / SQLAlchemy 2 / MySQL 8
+
+> **依赖勘误(2026-11-11,Task 1 执行中实证)**:`langchain-mcp-adapters` 任何已发布版本都不支持 mcp 2.x(0.3.1 元数据无上界锁但代码 v1-only;0.3.2 显式 `<2`)。Task 1 已钉死 `mcp>=1.24,<2` + `adapters==0.3.2`,实测两 import 均通。Task 9 的 Server 因此用 mcp 1.x 的 `FastMCP`(见该任务勘误)。
 
 **Spec:** `docs/superpowers/specs/2026-11-10-ch08-tool-system-design.md`
 
@@ -582,11 +584,11 @@ async def test_abandoned_preview_audited_as_permission_denied():
 
 **Interfaces:**
 - Produces:
-  - `mcp_servers/logistics_server.py`:`mcp = MCPServer("logistics")`;`@mcp.tool() async def query_logistics(order_id: str) -> str` 复用 `app.tools.mock_data.random_logistics`,`json.dumps(...ensure_ascii=False)`;`if __name__ == "__main__": mcp.run(transport="streamable-http", port=8765)`。
-  - `mcp_servers/after_sales_server.py`:端口 8766;`query_warranty(order_id)`、`query_return_progress(order_id)` 各返回中文 mock(订单不存在 → `{"error": "order_not_found", ...}`);`mcp.run(transport="streamable-http", port=8766)`。
+  - `mcp_servers/logistics_server.py`:`mcp = FastMCP("logistics", port=8765)`(mcp 1.x:port 进构造器,不进 run);`@mcp.tool() async def query_logistics(order_id: str) -> str` 复用 `app.tools.mock_data.random_logistics`,`json.dumps(...ensure_ascii=False)`;`if __name__ == "__main__": mcp.run(transport="streamable-http")`。
+  - `mcp_servers/after_sales_server.py`:`mcp = FastMCP("after_sales", port=8766)`;`query_warranty(order_id)`、`query_return_progress(order_id)` 各返回中文 mock(订单不存在 → `{"error": "order_not_found", ...}`);`mcp.run(transport="streamable-http")`。
 - Consumes: 无(独立进程)。
 
-- [ ] **Step 1: Context7 再核一次 SDK 2.x 的 `MCPServer` 导入路径** — 以 `/modelcontextprotocol/python-sdk` 的 v2 文档为准;若 `mcp.server.MCPServer` 导入失败,按实际安装版的 `mcp.server.mcpserver.MCPServer` 调整,**不换库**。
+- [ ] **Step 1: 用已安装的 mcp 1.30.0 核一遍 `FastMCP` 签名** — `uv run python -c "from mcp.server.fastmcp import FastMCP; import inspect; print(inspect.signature(FastMCP.__init__)); print(inspect.signature(FastMCP.run))"`:确认 port 在构造器、`run(transport="streamable-http")` 无 port 参数。**不换库、不改传输**。
 - [ ] **Step 2: 写失败测试** — 直接调用工具函数的 `fn`(SDK 装饰器保留原函数时用 `.fn` 或底层 `__wrapped__`;以实际形态为准):
 
 ```python
@@ -717,4 +719,4 @@ def test_business_prompt_no_hardcoded_tool_name_policy():
 
 - 每个任务完成时**立刻**向 `dev-notes/ch08.md` 追记一段(四样:关键原话 / 关键产出 / 拒绝或纠偏 / 翻车与返工),不许收尾一次性补。
 - 任务 6 的 async 改造是机械面最大的一处:用 `grep -rn "toolkit_builder("` 找出全部调用点,改完跑全量单测,不留半同步半异步。
-- 任务 9 的 SDK 导入路径以安装版实测为准;文档写的是 v2 的 `mcp.server.MCPServer`,若导入失败读 `site-packages/mcp/server/` 实际导出调整,**不换库、不改传输**。
+- 任务 9 的 SDK 为 mcp 1.30 的 `FastMCP`(依赖勘误见头部):`FastMCP("logistics", port=8765)` + `mcp.run(transport="streamable-http")`,port 不进 run。**不换库、不改传输**。
