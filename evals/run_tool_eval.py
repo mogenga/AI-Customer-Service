@@ -1,13 +1,21 @@
 # evals/run_tool_eval.py
 """ch02 工具链标注问法评估(ch05 起跑 LangGraph 图编排):3 条用例跑真实模型链路(非 TDD,数据类产出的验证方式)。
 
-前置:.env 指向真模型;docker compose up -d(数据已灌)。
+前置:.env 指向真模型;docker compose up -d(数据已灌);ch08 起还需两个 MCP Server
+在线(query_logistics 由 MCP 接管,见下)。
 跑:env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY uv run python evals/run_tool_eval.py
 退出码:全过 0,有败 1。
 
 ch05 编排语义变化:query_faq 不再是 Agent 的工具调用——知识路由检索节点程序化
 预取证据,调用凭证是 sources 事件(旧实现扫历史 ToolMessage 的出参 JSON);业务
-三件套仍走 Agent 工具环,tool 状态帧判据不变。
+工具仍走 Agent 工具环,tool 状态帧判据不变。
+
+ch08 MCP 接管 query_logistics:内置 query_logistics 已从插件清单下线,物流工具改由
+MCP Server(logistics,默认 http://127.0.0.1:8765/mcp)提供。故 case 1
+(「订单 1001 的物流到哪了」→ expect_tool=query_logistics)要求两个 MCP Server 先起:
+本脚本把 MCPToolSource(settings) 喂给 make_toolkit_builder。Server 未起时 MCP 清单为
+空(源码只 WARN 不抛),该 case 会以「工具选择不符: 期望 query_logistics, 实际 [...]」
+显式判红——不会静默通过,也不会拖垮其余两条知识路 case。
 """
 import asyncio
 import sys
@@ -22,6 +30,7 @@ from app.graph.builder import build_graph
 from app.services.graph_service import GraphChatService
 from app.services.session_store_mysql import MysqlSessionStore
 from app.tools import make_toolkit_builder
+from app.tools.mcp_client import MCPToolSource
 
 CASES = [
     {"q": "订单 1001 的物流到哪了", "expect_tool": "query_logistics"},
@@ -39,8 +48,9 @@ async def run_case(settings, case) -> tuple[bool, str]:
     graph = build_graph(llm=get_chat_model(settings), settings=settings, store=store)
     service = GraphChatService(
         graph, store, settings,
-        # 评估问法不落低置信度池(污染数据),sink 传 None(检索闸/自评闸都不落)
-        make_toolkit_builder(sf, settings, None))
+        # 评估问法不落低置信度池(污染数据),sink 传 None(检索闸/自评闸都不落);
+        # mcp_source 必传:query_logistics 只由 MCP Server 提供(模块 docstring)
+        make_toolkit_builder(sf, settings, None, mcp_source=MCPToolSource(settings)))
     cid = await store.get_or_create(None, "eval-guest")
     tools_called, reply, faq_rows = [], [], None
     async for ev in service.stream_reply(cid, case["q"]):

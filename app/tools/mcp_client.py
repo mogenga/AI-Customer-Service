@@ -15,9 +15,7 @@ ToolException,故障才会由执行引擎按真故障归类(重试/审计「失�
 """
 import asyncio
 import logging
-from collections.abc import Sequence
 
-from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from app.core.config import Settings
@@ -34,7 +32,7 @@ class MCPToolSource:
 
     def __init__(self, settings: Settings, *, client=None) -> None:
         self.settings = settings
-        self._client = client or MultiServerMCPClient(
+        self._client = client if client is not None else MultiServerMCPClient(
             {
                 "logistics": {"transport": "streamable_http",
                               "url": settings.mcp_logistics_url},
