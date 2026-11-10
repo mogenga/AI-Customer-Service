@@ -314,3 +314,44 @@ async def test_broken_schema_is_invalid_args_not_raise():
     reg = ToolRegistry([weird], timeout_seconds=0.2, specs={"weird": spec})
     msg, ok = await reg.execute({"id": "c", "name": "weird", "args": {"q": "1"}})
     assert ok is False and json.loads(msg.content)["error"] == "invalid_args"
+
+
+async def test_non_string_scalar_id_is_stringified():
+    """provider 给 int id:归一成 str(与 ToolMessage 自身对 int/float 的强转同口径)。"""
+    msg, ok = await _reg([ok_tool]).execute({"id": 7, "name": "ok_tool", "args": {"q": "hi"}})
+    assert ok is True and msg.tool_call_id == "7"
+
+
+async def test_dict_id_does_not_raise_and_audits_once():
+    """非标量 id(dict)曾是漏网:ToolMessage 构造抛 ValidationError,且成功审计已先落一条,
+    except ValidationError 再记第二条。契约:永不抛出 + 每次 execute 终态审计恰一条。"""
+    audits = []
+    reg = ToolRegistry([ok_tool], timeout_seconds=0.2, audit=lambda **kw: audits.append(kw))
+    msg, ok = await reg.execute({"id": {"bad": 1}, "name": "ok_tool", "args": {"q": "hi"}})
+    assert ok is True and msg.content == "结果-hi" and msg.tool_call_id == ""
+    assert len(audits) == 1 and audits[0]["status"] == "成功"
+
+
+async def test_non_string_name_does_not_raise():
+    """非字符串工具名(dict/list 不可哈希)同样会抛穿 dict 查询:归一为 str 后按未知工具处理。"""
+    msg, ok = await _reg([ok_tool]).execute({"id": "c", "name": {"bad": 1}, "args": {}})
+    assert ok is False and json.loads(msg.content)["error"] == "unknown_tool"
+
+
+async def test_message_build_failure_audits_once(monkeypatch):
+    """成功路径先构造 ToolMessage 再审计:构造失败也不得留下「成功」+「校验拦下」两条。"""
+    from langchain_core.messages import ToolMessage as _RealToolMessage
+
+    from app.tools import registry as registry_module
+
+    def _boom_first(*args, **kwargs):
+        if kwargs.get("content") == "结果-hi":        # 只炸成功路径那一次构造
+            _RealToolMessage(content="x", tool_call_id={"bad": 1})   # 原生 ValidationError
+        return _RealToolMessage(*args, **kwargs)
+
+    monkeypatch.setattr(registry_module, "ToolMessage", _boom_first)
+    audits = []
+    reg = ToolRegistry([ok_tool], timeout_seconds=0.2, audit=lambda **kw: audits.append(kw))
+    msg, ok = await reg.execute({"id": "c", "name": "ok_tool", "args": {"q": "hi"}})
+    assert ok is False and json.loads(msg.content)["error"] == "invalid_args"
+    assert len(audits) == 1 and audits[0]["status"] == "校验拦下"

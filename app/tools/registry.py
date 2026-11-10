@@ -94,8 +94,18 @@ class ToolRegistry:
     async def execute(self, tool_call: dict, *, conversation_id: str | None = None,
                       confirmed: bool = False) -> tuple[ToolMessage, bool]:
         started = time.monotonic()
-        name = tool_call.get("name", "")
-        call_id = tool_call.get("id") or ""     # provider 可能给 id=None(本地后端/ToolCallChunk 合并):兜成空串,ToolMessage 校验必炸
+        name = tool_call.get("name") or ""
+        if not isinstance(name, str):
+            name = str(name)            # 非字符串名(dict/list 不可哈希)会炸 _tools.get,归一为 str
+        raw_id = tool_call.get("id")
+        if isinstance(raw_id, str):
+            call_id = raw_id
+        elif isinstance(raw_id, (int, float)):
+            call_id = str(raw_id)       # 与 ToolMessage 对 int/float 的强转同口径
+        else:
+            # id=None(本地后端/ToolCallChunk 合并)及 dict/list 等非标量:兜成空串。
+            # ToolMessage 的 pydantic 只认 str/UUID/int/float,非标量会抛穿「永不抛出」
+            call_id = ""
         args = tool_call.get("args") or {}
 
         tool = self._tools.get(name)
@@ -143,10 +153,9 @@ class ToolRegistry:
             try:
                 result = await asyncio.wait_for(tool.ainvoke(args), timeout=timeout)
                 content = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
-                await self._audit(audit_common, status="成功", detail=None,
-                                  retry_count=attempt, duration_ms=self._elapsed_ms(started),
-                                  result_summary=content)
-                return ToolMessage(content=content, tool_call_id=call_id), True
+                # 先构造 ToolMessage 再审计:构造若失败,下面各 except 记的是同一行终态,
+                # 不会留下「成功」审计后再补记一条的重复行(每次 execute 恰一条审计)
+                message = ToolMessage(content=content, tool_call_id=call_id)
             except ValidationError as exc:      # 无 spec 时由 langchain 的 pydantic 兜底(双保险);确定性错误,不重试
                 detail = f"{type(exc).__name__}: {exc}"
                 await self._audit(audit_common, status="校验拦下", detail=detail,
@@ -158,6 +167,11 @@ class ToolRegistry:
                 code, detail = "tool_failed", f"{type(exc).__name__}: {exc}"
                 if not _is_transient(exc):
                     break
+            else:
+                await self._audit(audit_common, status="成功", detail=None,
+                                  retry_count=attempt, duration_ms=self._elapsed_ms(started),
+                                  result_summary=content)
+                return message, True
             if attempt < retries:
                 await asyncio.sleep(self.retry_delay_seconds)
 
