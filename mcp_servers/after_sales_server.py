@@ -3,7 +3,9 @@
 
 保修/退货进度 mock 按 order_id 固定成表(无随机、无当前时间),验收演示可逐字复现;
 订单键与 app.tools.mock_data.FIXED_ORDERS 对齐(1001/1002/1003),未知单号回
-order_not_found。启动:`uv run python -m mcp_servers.after_sales_server`。
+order_not_found。数据遵守订单生命周期与平台政策:保修 12 个月自签收日起算
+(KB 售后手册/退货政策),未签收则保修未起算、也不能发起退货。
+启动:`uv run python -m mcp_servers.after_sales_server`。
 """
 import json
 
@@ -13,14 +15,16 @@ mcp = FastMCP("after_sales", port=8766)
 
 _SCOPE = "整机一年保修(人为损坏除外)"
 
-# order_id → 两组 mock;关键字段固定,不依赖 random / 当前时间
+# order_id → 两组 mock;关键字段固定,不依赖 random / 当前时间。
+# 1001 已签收 2026-10-15 → 保修至 2027-10-15,可走完整退货流程;
+# 1002 运输中 / 1003 待发货,均未签收 → 保修未起算、退货尚未可发起。
 _AFTER_SALES: dict[str, dict] = {
-    "1001": {   # 已签收(2026-10-15),在保;退货已完成
+    "1001": {
         "warranty": {
             "in_warranty": True,
             "warranty_until": "2027-10-15",
             "warranty_scope": _SCOPE,
-            "message": "订单 1001 于 2026-10-15 签收,整机保修仍在有效期内,保修至 2027-10-15。",
+            "message": "订单 1001 于 2026-10-15 签收,整机保修 12 个月自签收起算,保修至 2027-10-15。",
         },
         "return_progress": {
             "stage": "已完成",
@@ -29,32 +33,32 @@ _AFTER_SALES: dict[str, dict] = {
             "message": "退货退款已完成,¥599.00 已原路退回。",
         },
     },
-    "1002": {   # 运输中未签收,在保;退货包裹质检中
-        "warranty": {
-            "in_warranty": True,
-            "warranty_until": "2027-10-14",
-            "warranty_scope": _SCOPE,
-            "message": "订单 1002 尚未签收,商品自下单之日起享受一年保修,保修至 2027-10-14。",
-        },
-        "return_progress": {
-            "stage": "质检中",
-            "updated_at": "2026-10-17 10:05",
-            "next_step": "质检通过后进入退款,预计 1-2 个工作日",
-            "message": "退货包裹已到达质检中心,正在质检。",
-        },
-    },
-    "1003": {   # 待发货,已过保;退货申请待寄回
+    "1002": {
         "warranty": {
             "in_warranty": False,
-            "warranty_until": "2025-10-16",
+            "warranty_until": None,
             "warranty_scope": _SCOPE,
-            "message": "订单 1003 对应商品已超出保修期(保修至 2025-10-16),维修需自费。",
+            "message": "订单 1002 尚未签收(运输中),保修自签收日起算,暂未起算。",
         },
         "return_progress": {
-            "stage": "待寄回",
-            "updated_at": "2026-10-16 09:30",
-            "next_step": "请在 7 天内将商品寄回,并填写退货物流单号",
-            "message": "退货申请已受理,等待寄回商品。",
+            "stage": "待签收",
+            "updated_at": "2026-10-16 08:45",
+            "next_step": "请签收并验收商品;如需退货,可在签收后申请",
+            "message": "订单尚未签收,签收后才能发起退货。",
+        },
+    },
+    "1003": {
+        "warranty": {
+            "in_warranty": False,
+            "warranty_until": None,
+            "warranty_scope": _SCOPE,
+            "message": "订单 1003 尚未发货、未签收,保修自签收日起算,暂未起算。",
+        },
+        "return_progress": {
+            "stage": "未发货",
+            "updated_at": "2026-10-16 09:12",
+            "next_step": "等待商家发货;发货后可拒收或签收后申请退货",
+            "message": "订单尚未发货,暂无法发起退货。",
         },
     },
 }

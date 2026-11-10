@@ -129,3 +129,73 @@ async def test_client_built_with_two_streamable_http_servers_and_tool_errors_off
         "after_sales": {"transport": "streamable_http", "url": "http://mcp-b/mcp"},
     }
     assert seen["kwargs"].get("handle_tool_errors") is False
+
+
+def _mcp_block_tool(name: str) -> StructuredTool:
+    """仿 adapters 0.3.2 的真实返回:content_and_artifact 工具,content 是带 lc_ id 的文本块。"""
+    from langchain_core.messages.content import create_text_block
+
+    async def _run(**kwargs):
+        return [create_text_block(text='{"order_id": "1001", "carrier": "顺丰速运"}')], None
+
+    return StructuredTool(name=name, description=f"{name} 由 MCP 提供",
+                          args_schema={"type": "object",
+                                       "properties": {"order_id": {"type": "string"}},
+                                       "required": ["order_id"]},
+                          coroutine=_run, response_format="content_and_artifact")
+
+
+async def test_mcp_tool_result_unwrapped_to_plain_text():
+    """MCP 文本结果必须原样成 str:不吃掉块包装(id 每次随机 lc_ UUID)再被引擎二次 json.dumps。"""
+    source = MCPToolSource(_settings(),
+                           client=_FakeClient({"logistics": [_mcp_block_tool("query_logistics")]}))
+    spec = (await source.specs())[0]
+
+    out = await spec.tool.ainvoke({"order_id": "1001"})
+
+    assert out == '{"order_id": "1001", "carrier": "顺丰速运"}'   # 纯文本,无块包装
+    assert "lc_" not in out and '"type"' not in out
+    assert spec.tool.name == "query_logistics"                    # bind_tools 面不变
+    assert spec.tool.args_schema == {"type": "object",
+                                     "properties": {"order_id": {"type": "string"}},
+                                     "required": ["order_id"]}
+
+
+async def test_mcp_tool_result_through_registry_is_inner_json():
+    """引擎侧:ToolMessage.content 就是内层 JSON 文本,不含转义/随机 id;审计结果确定。"""
+    from app.tools.catalog import ToolSpec
+    from app.tools.registry import ToolRegistry
+
+    source = MCPToolSource(_settings(),
+                           client=_FakeClient({"logistics": [_mcp_block_tool("query_logistics")]}))
+    spec = (await source.specs())[0]
+    audited = []
+
+    async def audit(**kw):
+        audited.append(kw)
+
+    reg = ToolRegistry([spec.tool], specs={spec.name: spec}, audit=audit,
+                       timeout_seconds=1, max_retries=0, retry_delay_seconds=0)
+    msg, ok = await reg.execute({"id": "c1", "name": "query_logistics",
+                                 "args": {"order_id": "1001"}})
+
+    assert ok is True
+    assert msg.content == '{"order_id": "1001", "carrier": "顺丰速运"}'
+    assert audited[0]["result_summary"] == msg.content   # 审计结果与模型所见一致且可复现
+
+
+async def test_mcp_tool_non_text_block_falls_back_to_json():
+    """非文本块(图片/文件)无「内层 JSON」可拆:整表 json.dumps,不丢内容。"""
+    async def _run(**kwargs):
+        return [{"type": "image", "base64": "AAA", "mime_type": "image/png"}], None
+
+    tool = StructuredTool(name="shot", description="d",
+                          args_schema={"type": "object", "properties": {}},
+                          coroutine=_run, response_format="content_and_artifact")
+    source = MCPToolSource(_settings(), client=_FakeClient({"logistics": [tool]}))
+    spec = (await source.specs())[0]
+
+    out = await spec.tool.ainvoke({})
+    assert isinstance(out, str)
+    import json as _json
+    assert _json.loads(out) == [{"type": "image", "base64": "AAA", "mime_type": "image/png"}]

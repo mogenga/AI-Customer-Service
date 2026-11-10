@@ -6,24 +6,26 @@ mcp 1.30 的 `@mcp.tool()` 登记后原样返回函数对象(不包 wrapper),故
 `mcp.settings` 钉住——描述就是模型经 MCP 看到的说明,不能空。
 """
 import json
-import re
 
 import pytest
 
 from app.tools import mock_data
 from mcp_servers import after_sales_server, logistics_server
 
-DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-RETURN_STAGES = ("待寄回", "已寄回", "质检中", "退款中", "已完成")
+# 只给已签收订单真实退货阶段;未签收(运输中/待发货)是「无法发起退货」两种状态
+DELIVERED_STAGES = ("待寄回", "已寄回", "质检中", "退款中", "已完成")
+UNSIGNED_STAGES = ("待签收", "未发货")
+RETURN_STAGES = DELIVERED_STAGES + UNSIGNED_STAGES
 
 WARRANTY_KEYS = {"order_id", "in_warranty", "warranty_until", "warranty_scope", "message"}
 RETURN_KEYS = {"order_id", "stage", "updated_at", "next_step", "message"}
 
-# 按 brief 固定:1001 在保/已完成,1002 在保/质检中,1003 过保/待寄回
+# 保修自签收起算(KB 售后手册/退货政策:12 个月自签收日起算):
+# 1001 已签收 → 在保至 2027-10-15;1002/1003 未签收 → 保修未起算,无截止日
 EXPECTED_AFTER_SALES = {
     "1001": (True, "已完成"),
-    "1002": (True, "质检中"),
-    "1003": (False, "待寄回"),
+    "1002": (False, "待签收"),
+    "1003": (False, "未发货"),
 }
 
 
@@ -46,8 +48,37 @@ async def test_warranty_payload_shape_and_fixed_values(order_id):
     assert data["order_id"] == order_id
     assert data["in_warranty"] == EXPECTED_AFTER_SALES[order_id][0]
     assert isinstance(data["in_warranty"], bool)
-    assert DATE_RE.match(data["warranty_until"])
+    if order_id == "1001":
+        assert data["warranty_until"] == "2027-10-15"
+    else:                       # 未签收:保修未起算,无截止日
+        assert data["warranty_until"] is None
     assert data["warranty_scope"] and data["message"]
+
+
+async def test_warranty_is_derived_from_signed_at():
+    """生命周期自洽:保修 12 个月自签收日起算;未签收 → 未起算(截止日 None)。"""
+    for order_id, order in mock_data.FIXED_ORDERS.items():
+        data = json.loads(await after_sales_server.query_warranty(order_id))
+        signed_at = order["signed_at"]
+        if signed_at is None:
+            assert data["in_warranty"] is False
+            assert data["warranty_until"] is None
+            assert "未" in data["message"] and "签收" in data["message"]
+        else:
+            signed = signed_at[:10]
+            assert data["warranty_until"] == f"{int(signed[:4]) + 1}{signed[4:]}"
+            assert data["in_warranty"] is True
+
+
+async def test_return_stage_respects_delivery_lifecycle():
+    """退货只能在签收后发起:未签收订单不得出现质检/寄回/退款等已签收阶段。"""
+    for order_id, order in mock_data.FIXED_ORDERS.items():
+        data = json.loads(await after_sales_server.query_return_progress(order_id))
+        if order["signed_at"] is None:
+            assert data["stage"] in UNSIGNED_STAGES
+            assert data["stage"] not in DELIVERED_STAGES
+        else:
+            assert data["stage"] in DELIVERED_STAGES
 
 
 @pytest.mark.parametrize("order_id", ["1001", "1002", "1003"])
