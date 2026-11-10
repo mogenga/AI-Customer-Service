@@ -139,9 +139,9 @@ async def test_toolkit_builder_merges_builtin_then_mcp():
     toolkit = await builder("7", "订单 1001 到哪了")
 
     assert [t.name for t in toolkit.business_tools] == [
-        "query_order", "query_product", "create_ticket", "query_logistics"]
+        "query_order", "query_product", "echo", "create_ticket", "query_logistics"]
     assert set(toolkit.tool_specs) == {
-        "query_order", "query_product", "create_ticket", "query_logistics"}
+        "query_order", "query_product", "echo", "create_ticket", "query_logistics"}
     assert toolkit.tool_specs["query_logistics"].source == "mcp"
     assert toolkit.tool_specs["query_logistics"].mcp_server == "logistics"
     assert toolkit.tool_specs["query_order"].source == "builtin"
@@ -171,6 +171,6 @@ async def test_toolkit_builder_without_mcp_source_has_builtin_specs_only():
     toolkit = await builder("7", "x")
 
     assert [t.name for t in toolkit.business_tools] == [
-        "query_order", "query_product", "create_ticket"]
+        "query_order", "query_product", "echo", "create_ticket"]
     assert all(spec.source == "builtin" for spec in toolkit.tool_specs.values())
     assert toolkit.low_conf_sink == "SINK"

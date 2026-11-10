@@ -178,7 +178,7 @@ async def test_production_assembly_shares_one_runtime_and_exposes_mcp_source(mon
     # 行为级:MCP 清单经注入源进本轮 Toolkit(生产物流工具在席)
     toolkit = await built[-1]("7", "订单 1001 到哪了")
     assert [t.name for t in toolkit.business_tools] == [
-        "query_order", "query_product", "create_ticket", "query_logistics"]
+        "query_order", "query_product", "echo", "create_ticket", "query_logistics"]
     assert toolkit.tool_specs["query_logistics"].mcp_server == "logistics"
 
 
@@ -213,7 +213,7 @@ async def test_injected_mcp_source_fake_is_wired_into_builder(monkeypatch):
 async def test_make_toolkit_builder_binds_cid_user_message_and_tools(monkeypatch):
     """G4 位置参契约:GraphChatService 以 (conversation_id, 用户原话) 两个位置参调用
     toolkit_builder——原话必须落到 make_query_faq 的 user_message,业务工具为插件清单
-    (query_order / query_product / create_ticket),low_conf_sink 原样进 Toolkit(自评闸
+    (query_order / query_product / echo / create_ticket),low_conf_sink 原样进 Toolkit(自评闸
     落池通道)。ch06:after_sales_retrieve 与 query_faq 同款绑定(kwargs 逐字一致),
     order_options 为 mock_data.list_orders() 的订单卡片候选。
     ch08:query_logistics 不再内置登记(函数本体保留),物流由 MCP Server 接管同名工具
@@ -241,9 +241,9 @@ async def test_make_toolkit_builder_binds_cid_user_message_and_tools(monkeypatch
     # 内置插件清单:query_logistics 已下线(物流由 MCP 接管,断言见 MCP 用例);
     # create_ticket 是本轮 build 的产物(session_factory 与 conversation_id 齐备)
     assert [t.name for t in toolkit.business_tools] == [
-        "query_order", "query_product", "create_ticket"]
+        "query_order", "query_product", "echo", "create_ticket"]
     assert set(toolkit.tool_specs) == {
-        "query_order", "query_product", "create_ticket"}
+        "query_order", "query_product", "echo", "create_ticket"}
     assert toolkit.low_conf_sink == "SINK"
     assert toolkit.query_faq == "FAKE_FAQ"
     assert toolkit.after_sales_retrieve == "FAKE_ASR"

@@ -1,7 +1,8 @@
 # tests/test_plugins_builtin.py
 """内置插件单测:业务插件只登记订单/商品两件只读工具(物流由 MCP 接管,不登记);
 工单插件是唯一写工具,无 DB 上下文时返回空清单(启动快照形态),上下文齐备时每轮
-build 把字符串 conversation_id 归一成 int 绑定到当轮工具本体。
+build 把字符串 conversation_id 归一成 int 绑定到当轮工具本体;echo_demo 演示
+「新增一个文件即被 discover_plugins 收录」(验收 1)。
 """
 import json
 
@@ -9,8 +10,8 @@ import pytest
 
 from app.core.config import Settings
 from app.tools import ecommerce
-from app.tools.catalog import PluginContext
-from app.tools.plugins import business, ticketing
+from app.tools.catalog import PluginContext, discover_plugins
+from app.tools.plugins import business, echo_demo, ticketing
 
 
 def _settings():
@@ -46,6 +47,16 @@ async def test_ticketing_absent_without_context_present_with_it():
     assert "工单" in spec.description
     assert set(spec.parameters["properties"]) == {"description", "ticket_type"}
     assert spec.parameters["required"] == ["description", "ticket_type"]
+
+
+def test_echo_demo_discovered_and_cataloged():
+    """验收 1:echo_demo 只加一个文件即被 discover_plugins 收录,echo 进目录。"""
+    builds = discover_plugins()
+    assert echo_demo.build in builds
+    specs = [spec for build in builds for spec in build(PluginContext(_settings()))]
+    echo_spec = next(spec for spec in specs if spec.name == "echo")
+    assert echo_spec.kind == "read" and echo_spec.source == "builtin"
+    assert echo_spec.parameters["required"] == ["text"]
 
 
 async def test_ticketing_binds_conversation_at_build_time(monkeypatch):
