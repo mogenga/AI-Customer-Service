@@ -1,4 +1,10 @@
 # tests/test_prompts.py
+from app.graph.prompts import (
+    AGENT_AFTER_SALES_SYSTEM_PROMPT,
+    AGENT_BUSINESS_SYSTEM_PROMPT,
+    AGENT_KNOWLEDGE_SYSTEM_PROMPT,
+    INTENT_SYSTEM_PROMPT,
+)
 from app.prompts.chat import CUSTOMER_SERVICE_SYSTEM_PROMPT
 from app.prompts.extraction import build_extraction_prompt
 from app.prompts.query_rewrite import QUERY_REWRITE_SYSTEM_PROMPT
@@ -62,3 +68,36 @@ def test_extraction_prompt_has_no_brace_residue():
     prompt = build_extraction_prompt()
     out = prompt.invoke({"text": "我要退款"}).to_messages()
     assert "{{" not in out[0].content and "}}" not in out[0].content
+
+
+# ── ch08 Task 10:建单规则 + 工单意图 few-shot + 工具清单口径 ──
+# 「一般规则」禁令已由本文件 test_system_prompt_has_citation_and_refusal 与
+# test_graph_state 的 knowledge 用例钉住,此处不重复。
+
+def test_all_agent_prompts_have_ticket_rule():
+    for p in (AGENT_BUSINESS_SYSTEM_PROMPT, AGENT_KNOWLEDGE_SYSTEM_PROMPT,
+              AGENT_AFTER_SALES_SYSTEM_PROMPT):
+        assert "create_ticket" in p and "明确要求" in p and "追问" in p
+
+
+def test_intent_prompt_routes_ticket_requests_to_order():
+    assert "帮我建个工单" in INTENT_SYSTEM_PROMPT
+    assert INTENT_SYSTEM_PROMPT.count("→ 订单") >= 2   # 工单 few-shot 落订单类
+
+
+def test_intent_prompt_has_ticket_few_shots():
+    # D16 三条逐字钉住:建单/记录诉求归订单,投诉优先仍归投诉
+    for line in ("「帮我建个工单,耳机坏了」→ 订单",
+                 "「帮我记录一下这个问题」→ 订单",
+                 "「我要投诉,顺便建个工单」→ 投诉"):
+        assert line in INTENT_SYSTEM_PROMPT
+
+
+def test_business_prompt_no_hardcoded_tool_name_policy():
+    assert "以本轮挂载的工具清单为准" in AGENT_BUSINESS_SYSTEM_PROMPT
+
+
+def test_chat_prompt_has_ticket_confirmation_rule():
+    # 要求 4:旧母本同步建单规则(明确要求 → 追问补齐 → 预览卡确认)
+    p = CUSTOMER_SERVICE_SYSTEM_PROMPT
+    assert "明确要求" in p and "create_ticket" in p and "追问" in p and "确认" in p

@@ -53,10 +53,12 @@ def test_knowledge_prompt_keeps_marker_and_citation_rules():
     assert "一般规则" not in AGENT_KNOWLEDGE_SYSTEM_PROMPT   # ch04 禁令不回潮
 
 
-def test_agent_prompts_declare_suggest_actions_not_create_ticket():
+def test_agent_prompts_expose_create_ticket_and_keep_suggest_actions():
+    # ch05 起「绝不自行建单」;ch08 D8 起 create_ticket 挂回 Agent 工具面(唯一写工具),
+    # 三路 prompt 同时保留 suggest_actions(投诉/建议转人工的建单出口仍走前端按钮老路)
     for p in (AGENT_KNOWLEDGE_SYSTEM_PROMPT, AGENT_BUSINESS_SYSTEM_PROMPT,
               AGENT_AFTER_SALES_SYSTEM_PROMPT):
-        assert "suggest_actions" in p and "create_ticket" not in p
+        assert "suggest_actions" in p and "create_ticket" in p
 
 
 def test_valid_actions_include_refund():
