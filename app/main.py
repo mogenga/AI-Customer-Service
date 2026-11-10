@@ -96,6 +96,7 @@ from app.services.session_store import SessionStore
 from app.services.session_store_mysql import MysqlSessionStore
 from app.services.summarizer import Summarizer
 from app.tools import make_toolkit_builder
+from app.tools.audit import ToolAuditRepo
 
 logger = logging.getLogger(__name__)
 
@@ -199,6 +200,8 @@ def create_app(
         store=store,
         ctx_store=ctx_store,
         summarizer=summarizer,
+        # ch08 工具审计:生产形态模型发起的调用落 tool_audit_logs;InMemory 无 DB 通道 → None
+        audit=ToolAuditRepo(session_factory) if engine is not None else None,
     )
     chat_service = GraphChatService(graph, store, settings, toolkit_builder)
 

@@ -161,6 +161,26 @@ async def test_build_graph_receives_ch06_model_params(monkeypatch):
             inmem["expand_llm"]) == (None, None, None)
 
 
+def test_assembly_wires_tool_audit(monkeypatch):
+    """ch08 Task 7 审计接线:生产形态 build_graph 收到 ToolAuditRepo(引擎经它落审计行);
+    InMemory 单测形态(注入 store)无 DB 通道 → audit 保持 None(不审计)。"""
+    from app.tools.audit import ToolAuditRepo
+
+    seen: list[dict] = []
+    real_build_graph = app.main.build_graph
+
+    def spy_build_graph(**kwargs):
+        seen.append(kwargs)
+        return real_build_graph(**kwargs)
+
+    monkeypatch.setattr(app.main, "build_graph", spy_build_graph)
+    create_app(_settings())   # 引擎形态(不注入 store;不触 DB 即建引擎对象)
+    assert isinstance(seen[-1]["audit"], ToolAuditRepo)
+
+    create_app(_settings(), chat_model=_chitchat_model(), store=InMemorySessionStore())
+    assert seen[-1]["audit"] is None
+
+
 def test_assembly_wires_context_nodes(caplog, monkeypatch):
     """ch07 生产装配:引擎形态建 ctx_store(MysqlContextStore)+ 单例 Summarizer(逐轮
     共享,单飞守卫才按会话生效),两者经 app.state 暴露并原样进 build_graph;
