@@ -29,7 +29,8 @@ from langgraph.graph.message import add_messages
 class LowConfSink(Protocol):
     async def __call__(self, raw_question: str, source: str, reason: str,
                        conversation_id: int | str | None = None,
-                       *, original_question: str | None = None) -> None: ...
+                       *, original_question: str | None = None,
+                       retrieved_chunks: list[dict] | None = None) -> None: ...
 
 
 class ChatGraphState(TypedDict):

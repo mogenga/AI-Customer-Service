@@ -89,11 +89,63 @@ async def test_sink_passes_original_question_keyword(monkeypatch):
                original_question="能帮我代写论文吗")
     assert captured == {"conversation_id": None, "raw_question": "代写论文",
                         "source": "retrieval_low_conf", "reason": "零召回",
-                        "original_question": "能帮我代写论文吗"}
+                        "original_question": "能帮我代写论文吗",
+                        "retrieved_chunks": None}
 
     captured.clear()
     await sink("q", "self_check", "r")             # 旧四位置参形态:不传 → None
     assert captured["original_question"] is None
+
+
+async def test_sink_passes_snapshot_and_calls_on_new(monkeypatch):
+    """ch09 T3:retrieved_chunks 原样透传到 repo.insert;on_new 在插库成功后收到主键;
+    插库失败 → on_new 不触发且 sink 不抛。不触库:假工厂 + 捕获 insert 实参。"""
+    captured: dict = {}
+    new_ids: list[int] = []
+
+    async def fake_insert(self, **kw):
+        captured.update(kw)
+        return 42
+
+    @asynccontextmanager
+    async def dummy_factory():
+        yield None
+
+    sink = make_low_conf_sink(dummy_factory, on_new=new_ids.append)
+    monkeypatch.setattr("app.services.low_confidence_sink.LowConfidenceRepo.insert", fake_insert)
+    snapshot = [{"n": 1, "chunk_id": 7, "section_path": "退换货", "question": "怎么退",
+                 "answer": "七天无理由", "score": 0.42}]
+    await sink("怎么退", "retrieval_low_conf", "零召回", "c-1",
+               original_question="我想退货怎么操作", retrieved_chunks=snapshot)
+    assert captured["retrieved_chunks"] == snapshot
+    assert new_ids == [42]
+
+    async def boom(*a, **k):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr("app.services.low_confidence_sink.LowConfidenceRepo.insert", boom)
+    await sink("q", "self_check", "r")             # best-effort:不抛
+    assert new_ids == [42]                         # 插库失败 → on_new 不调用
+
+
+async def test_sink_on_new_failure_does_not_propagate(caplog, monkeypatch):
+    """on_new 是旁路回调:自身抛错时 sink 只 WARN 并正常返回(行已入库,回调失败无关主流程)。"""
+    async def fake_insert(self, **kw):
+        return 7
+
+    @asynccontextmanager
+    async def dummy_factory():
+        yield None
+
+    def boom_on_new(row_id: int) -> None:
+        raise RuntimeError("flywheel down")
+
+    monkeypatch.setattr("app.services.low_confidence_sink.LowConfidenceRepo.insert", fake_insert)
+    sink = make_low_conf_sink(dummy_factory, on_new=boom_on_new)
+    with caplog.at_level(logging.WARNING):
+        await sink("q", "self_check", "r")         # 不抛
+    assert any("回调失败" in r.getMessage() and "flywheel down" in r.getMessage()
+               for r in caplog.records)
 
 
 async def test_sink_swallows_errors(caplog, monkeypatch):
