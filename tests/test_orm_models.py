@@ -100,3 +100,29 @@ def test_tool_audit_log_orm_columns():
     # 三个 KEY 逐列对齐(uk 之类不在 indexes;auto 索引名不稳,断列集同 test_indexes_match_ddl)
     assert {tuple(c.name for c in idx.columns) for idx in ToolAuditLogORM.__table__.indexes} == {
         ("conversation_id",), ("tool_name",), ("status",)}
+
+
+def test_ch09_review_queue_and_eval_run_orm_columns():
+    """ch09.sql 权威:两表列集、中文 ENUM 落值、UNSIGNED 与 KEY 逐一对上。"""
+    from app.db.models import EvalRunORM, ReviewQueueORM
+
+    review = {c.name: c for c in ReviewQueueORM.__table__.columns}
+    assert ReviewQueueORM.__tablename__ == "review_queue"
+    assert set(review) == {"id", "normalized_question", "ai_suggested_answer",
+                           "occurrence_count", "review_status", "approved_answer",
+                           "created_at", "updated_at"}
+    assert list(review["review_status"].type.enums) == ["待审", "通过", "驳回"]
+    for name in ("id", "occurrence_count"):
+        assert review[name].type.unsigned is True, name
+    assert {tuple(c.name for c in idx.columns) for idx in ReviewQueueORM.__table__.indexes} == {
+        ("review_status",)}
+
+    run = {c.name: c for c in EvalRunORM.__table__.columns}
+    assert EvalRunORM.__tablename__ == "eval_runs"
+    assert set(run) == {"id", "triggered_by", "dataset_size", "metrics", "created_at"}
+    assert list(run["triggered_by"].type.enums) == ["定时", "手动"]
+    assert run["id"].type.unsigned is True and run["dataset_size"].type.unsigned is True
+    assert run["metrics"].nullable is False            # DDL NOT NULL:每轮必须带指标
+    assert {tuple(c.name for c in idx.columns) for idx in EvalRunORM.__table__.indexes} == {
+        ("created_at",)}
+
