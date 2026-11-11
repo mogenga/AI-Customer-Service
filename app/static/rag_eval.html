@@ -111,6 +111,9 @@
   .badge.red    { background: var(--error); color: #fff; }
   .badge.orange { background: var(--fur); }
   .badge.gray   { color: var(--muted); border-color: var(--muted); }
+  /* hidden 属性必须压过任何作者样式:.badge 的 display:inline-block 优先级高于 UA 的
+     [hidden]{display:none},否则「本次未完成」徽标在半份/全份两种形态下都常显 */
+  [hidden] { display: none !important; }
 
   /* ── 表单/按钮 ── */
   .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
