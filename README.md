@@ -1019,7 +1019,7 @@ curl -sN --noproxy '*' -X POST http://127.0.0.1:8000/api/chat -H "Content-Type: 
 ### 验收 6:执行引擎审计演示(两个假工具,不碰模型与 Server)
 
 ```bash
-uv run python scripts/ch08_demo_audit.py
+PYTHONIOENCODING=utf-8 uv run python scripts/ch08_demo_audit.py   # 中文状态列防 Windows 控制台乱码
 ```
 
 预期(实测输出,`duration_ms` 随机器抖动):
