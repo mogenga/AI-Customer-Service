@@ -21,7 +21,9 @@
   settings),再建 low_conf_sink 并把 on_new 绑到它的 on_new——落池即后台触发;
   处理器构造零外呼(模型对象只建不用),同一实例挂 app.state.flywheel 供诊断,
   并作为 `flywheel=` 注入 build_default_registry(flywheel-process 作业复用同实例与单飞锁)。
-  InMemory 单测形态 flywheel 与 sink 皆 None(既不落池也不建处理器,既有行为不变)
+  InMemory 单测形态 flywheel 与 sink 皆 None(既不落池也不建处理器,既有行为不变);
+  ch09 点踩接口(/api/feedback)同生产分支挂载,on_new 绑同一处理器的 on_new,
+  回捞用服务层同一张编译图的 aget_state
 - ch08 生产形态构造一份 AppPluginRuntime(settings, session_factory) 与
   MCPToolSource(settings)(物流/售后两 Server 的清单源),原样喂给 make_toolkit_builder
   ——运行时只此一份(builder 内不再自建启动快照),同时挂 app.state.plugin_runtime /
@@ -81,6 +83,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.routes_chat import create_chat_router
 from app.api.routes_conversations import create_conversations_router
 from app.api.routes_extract import create_extract_router
+from app.api.routes_feedback import create_feedback_router
 from app.api.routes_jobs import create_jobs_router
 from app.api.routes_kb import create_kb_router
 from app.api.routes_rag_eval import create_rag_eval_router
@@ -306,6 +309,10 @@ def create_app(
         # ch09 T8 审核后台(/api/review/queue):队列/详情/通过(写库+向量化)/驳回;
         # embedder/store 懒构造,装配期零外呼
         app.include_router(create_review_router(session_factory, settings))
+        # ch09 T9 点踩接口(/api/feedback):生产形态挂载并把 on_new 绑到飞轮单例
+        # (spec D12 落池即触发);graph 是服务层同一张编译图,回捞当轮 checkpoint
+        app.include_router(create_feedback_router(session_factory, graph,
+                                                  on_new=flywheel.on_new))
 
     # ch04 作业运行器(白名单见 app/core/jobs.py):显式注入(测试 fake registry)→ 无论引擎
     # 形态都挂(设计决定:显式注入即强制挂载);缺省仅生产形态构造 build_default_registry
