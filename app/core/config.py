@@ -87,6 +87,7 @@ class Settings(BaseSettings):
     # 图级证据置信闸(confidence_gate)阈值:compute_evidence_confidence 总分的放行线。
     # 占位,由 T14 评估集校准回填(校准口径与产物见 spec D10)
     evidence_confidence_threshold: float = 0.5
+    flywheel_model: str = ""                 # 飞轮标准化/查重模型;空 → 取 llm_model(spec D13)
 
     @property
     def db_url(self) -> URL:

@@ -7,7 +7,7 @@
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import EvalRunORM, ReviewQueueORM
+from app.db.models import EvalRunORM, LowConfidenceQuestionORM, ReviewQueueORM
 
 __all__ = ["EvalRunRepo", "ReviewQueueRepo"]
 
@@ -44,6 +44,38 @@ class ReviewQueueRepo:
             update(ReviewQueueORM)
             .where(ReviewQueueORM.id == review_id)
             .values(occurrence_count=ReviewQueueORM.occurrence_count + 1)
+        )
+        await self.session.commit()
+
+    async def create_and_link(self, *, low_conf_id: int, normalized_question: str,
+                              ai_suggested_answer: str | None) -> int:
+        """未命中:新建缺口 + 回写原话归并落点,同一 session 一次提交(spec D14 原子两步写)。
+
+        不调既有 create/set_matched(它们各自提交):中途失败会留下「有缺口没人指」的半截状态。
+        """
+        row = ReviewQueueORM(normalized_question=normalized_question,
+                             ai_suggested_answer=ai_suggested_answer)
+        self.session.add(row)
+        await self.session.flush()       # 拿自增主键再写引用,仍在同一事务内
+        await self.session.execute(
+            update(LowConfidenceQuestionORM)
+            .where(LowConfidenceQuestionORM.id == low_conf_id)
+            .values(matched_review_id=row.id)
+        )
+        await self.session.commit()
+        return int(row.id)
+
+    async def increment_and_link(self, *, low_conf_id: int, review_id: int) -> None:
+        """查重命中:出现次数 +1(状态不变)+ 回写原话归并落点,同一 session 一次提交。"""
+        await self.session.execute(
+            update(ReviewQueueORM)
+            .where(ReviewQueueORM.id == review_id)
+            .values(occurrence_count=ReviewQueueORM.occurrence_count + 1)
+        )
+        await self.session.execute(
+            update(LowConfidenceQuestionORM)
+            .where(LowConfidenceQuestionORM.id == low_conf_id)
+            .values(matched_review_id=review_id)
         )
         await self.session.commit()
 
