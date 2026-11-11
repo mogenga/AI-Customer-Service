@@ -184,6 +184,9 @@ class GraphChatService:
             "evidence": None,
             "evidence_ok": None,
             "evidence_pooled": None,
+            # ch09 图级证据置信度(state 扩到 25 键):初值 None = 本轮尚未到闸;
+            # 闸会按三分支整键覆盖,空证据轮保持 None
+            "evidence_confidence": None,
             "reply_text": None,
             "agent_steps": 0,
             "agent_tokens": 0,

@@ -83,6 +83,11 @@ class Settings(BaseSettings):
     mcp_tool_list_timeout_seconds: float = 5.0                 # 清单刷新预算:超时按刷新失败处理
     mcp_call_timeout_seconds: float = 10.0                     # MCP 工具调用超时;内置沿用 tool_timeout_seconds
 
+    # ── ch09:可观测性与数据飞轮 ──
+    # 图级证据置信闸(confidence_gate)阈值:compute_evidence_confidence 总分的放行线。
+    # 占位,由 T14 评估集校准回填(校准口径与产物见 spec D10)
+    evidence_confidence_threshold: float = 0.5
+
     @property
     def db_url(self) -> URL:
         # URL.create 而非字符串拼接:密码含 @ / : 等特殊字符时不会被截断错位

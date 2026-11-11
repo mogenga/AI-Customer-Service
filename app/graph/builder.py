@@ -38,6 +38,9 @@ llm(生产侧意图用 temperature=0 的独立实例);resolve_llm None → resol
 ch07 起拓扑首站是 assemble_ctx(ctx_store/summarizer 缺省 None = InMemory 单测形态:
 全空 snapshot 全量层 1、不触发摘要;生产装配归 Task 12)。
 recursion_limit 不在此配——归服务层每调用 config 携带。
+Settings 随编译产物走 config:`.with_config({"configurable": {"settings": settings}})`,
+直挂节点(confidence_gate)经 config 取阈值——单测注入 Settings 即封闭,不读 .env;
+每轮服务层 config 与其合并(configurable 键不冲突,实测 thread_id/toolkit/settings 并存)。
 """
 from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.checkpoint.memory import InMemorySaver
@@ -140,4 +143,5 @@ def build_graph(*, llm: BaseChatModel, settings: Settings, store: SessionStore,
     builder.add_edge("after_sales_cancel_reply", "log_turn")
     builder.add_edge("log_turn", END)
 
-    return builder.compile(checkpointer=checkpointer)
+    return builder.compile(checkpointer=checkpointer).with_config(
+        {"configurable": {"settings": settings}})

@@ -1,17 +1,20 @@
 # tests/test_graph_retrieval.py
 """检索节点 + 置信度闸单测:retrieve_knowledge 调 query_faq 出证据/发 sources 事件/坏出参兜底/
-超时即降级/evidence_pooled 三源判定,confidence_gate 非空即过,gate_route 两向路由。
+超时即降级/evidence_pooled 三源判定;confidence_gate 三分支(ch09 起按证据置信度裁决:
+高分放行、低分落池拒答、空证据沿用检索节点结论不重复落池),gate_route 两向路由。
 
 fake query_faq 用 @tool 包「返回固定 JSON 字符串的 async 函数」(出参契约先例:
 tests/test_tools_knowledge.py)——节点拿到的是 BaseTool,ainvoke 调用面与 ch04 真工具一致;
 fake writer 用 list.append 收集(LangGraph 注入的 StreamWriter 本就是单参 callable)。
-Settings 经工厂闭包注入(_env_file=None 单测封闭,先例 test_graph_agent.py)。
+Settings 经工厂闭包注入(_env_file=None 单测封闭,先例 test_graph_agent.py);闸阈值同走
+config 的 settings 键(build_graph 编译产物同款),直调闸时钉 0.5,不吃 .env / T14 校准值漂移。
 钉死的是编排/兜底/路由语义,不掺真检索外呼——检索逻辑复用 ch04,由其自身测试保障。
 """
 import asyncio
 import json
 import time
 
+import pytest
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
@@ -58,8 +61,31 @@ def make_boom_query_faq():
     return boom_query_faq
 
 
-def _config(toolkit: Toolkit, cid: str = "c-1") -> RunnableConfig:
-    return {"configurable": {"toolkit": toolkit, "thread_id": cid}}
+def _config(toolkit: Toolkit, cid: str = "c-1", settings: Settings | None = None) -> RunnableConfig:
+    """节点 config(build_graph 编译产物同款);settings 可选:闸阈值走它,不传则闸落回全局。"""
+    configurable = {"toolkit": toolkit, "thread_id": cid}
+    if settings is not None:
+        configurable["settings"] = settings
+    return {"configurable": configurable}
+
+
+def _gate_config(toolkit: Toolkit, cid: str = "c-1") -> RunnableConfig:
+    """直调闸的 config:阈值钉 0.5(占位值),不读 .env、不随 T14 校准值漂移。"""
+    return _config(toolkit, cid, _settings(evidence_confidence_threshold=0.5))
+
+
+class RecordingSink:
+    """low_conf_sink 记录器:签名同 make_low_conf_sink 产物(Task 3),只记调用。"""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    async def __call__(self, raw_question, source, reason, conversation_id=None, *,
+                       original_question=None, retrieved_chunks=None) -> None:
+        self.calls.append({"raw_question": raw_question, "source": source, "reason": reason,
+                           "conversation_id": conversation_id,
+                           "original_question": original_question,
+                           "retrieved_chunks": retrieved_chunks})
 
 
 async def test_retrieve_emits_sources_and_evidence():
@@ -172,8 +198,112 @@ async def test_drift_hint_does_not_mark_pooled():
 
 
 async def test_gate_and_route():
-    assert await confidence_gate({"evidence": [{}]}) == {"evidence_ok": True}
-    assert await confidence_gate({"evidence": []}) == {"evidence_ok": False}
+    # ch09 起闸按证据置信度裁决:无分数的坏条目算 0 分(不再「非空即过」),无 sink 也照拦
+    out = await confidence_gate({"evidence": [{}]}, _gate_config(Toolkit()))
+    assert out["evidence_ok"] is False and out["evidence_confidence"] == 0.0
     assert gate_route({"evidence_ok": True}) == "agent"
     assert gate_route({"evidence_ok": False}) == "fallback_reply"
     assert gate_route({}) == "fallback_reply"
+
+
+# ── ch09:图级证据置信度闸(spec D10 三分支) ──────────────────────────
+
+def test_confidence_threshold_placeholder_default():
+    """T4 产出:占位阈值 0.5(T14 用评估集校准后回填,届时本断言随新值更新)。"""
+    assert _settings().evidence_confidence_threshold == 0.5
+
+
+_LOW_EVIDENCE = [
+    {"n": 1, "chunk_id": 11, "section_path": "售后 > 退换", "question": "代写论文能做吗",
+     "answer": "仅支持电商咨询", "category": "售后", "score": 0.2},
+    {"n": 2, "chunk_id": 12, "section_path": "售后 > 退换", "question": "论文代写",
+     "answer": "不支持", "category": "售后", "score": 0.1},
+]
+
+
+async def test_gate_passes_when_confidence_above_threshold():
+    """0.9 分单条证据 → confidence=0.758 ≥ τ(0.5) → 放行;闸自身不落池、不调 sink。"""
+    sink = RecordingSink()
+    out = await confidence_gate(
+        {"evidence": [{"n": 1, "chunk_id": 1, "question": "退货政策", "answer": "7 天",
+                       "score": 0.9}]},
+        _gate_config(Toolkit([], None, sink)))
+
+    assert out == {"evidence_ok": True, "evidence_pooled": False,
+                   "evidence_confidence": pytest.approx(0.7583333)}
+    assert sink.calls == []
+
+
+async def test_gate_blocks_and_pools_with_snapshot():
+    """低分证据(0.2/0.1 → confidence 0.125 < 0.5)→ sink 收到用户原话/召回快照/分数+阈值;
+    返回 evidence_pooled=True(本闸确实落了池),回兜底话术。"""
+    sink = RecordingSink()
+    out = await confidence_gate(
+        {"evidence": _LOW_EVIDENCE, "user_message": "那个能做吗",
+         "resolved_question": "代写论文能做吗"},
+        _gate_config(Toolkit([], None, sink), cid="c-9"))
+
+    assert out == {"evidence_ok": False, "evidence_pooled": True,
+                   "evidence_confidence": pytest.approx(0.125)}
+    (call,) = sink.calls
+    # raw_question 取检索问法(与工具闸的 keyword 同栏);用户原话另经 original_question 落栏
+    assert call["raw_question"] == "代写论文能做吗"
+    assert call["source"] == "retrieval_low_conf"
+    assert call["conversation_id"] == "c-9"
+    assert call["original_question"] == "那个能做吗"
+    # reason:分数与阈值逐字 + 信号明细 JSON(ensure_ascii=False)
+    assert call["reason"].startswith("evidence_confidence=0.125 < 0.5 ")
+    assert '"top1_score": 0.2' in call["reason"]
+    assert '"valid_count": 0' in call["reason"]
+    # 快照按排名 n 升序、只留审核页六字段(category 掉;不足 5 条全留)
+    assert call["retrieved_chunks"] == [
+        {"n": 1, "chunk_id": 11, "section_path": "售后 > 退换",
+         "question": "代写论文能做吗", "answer": "仅支持电商咨询", "score": 0.2},
+        {"n": 2, "chunk_id": 12, "section_path": "售后 > 退换",
+         "question": "论文代写", "answer": "不支持", "score": 0.1},
+    ]
+
+
+async def test_gate_empty_evidence_does_not_repool():
+    """空/缺证据:工具级闸在 ch04 内已落池,图级闸不重复落池——不调 sink;
+    evidence_pooled 沿用检索节点结论(spec D10:维持现状),不谎报也不清掉。"""
+    sink = RecordingSink()
+    toolkit = Toolkit([], None, sink)
+
+    # 未落池(空关键词/超时等源)→ evidence_pooled 保持 None
+    assert await confidence_gate({"evidence": [], "evidence_pooled": None},
+                                 _config(toolkit)) == {
+        "evidence_ok": False, "evidence_pooled": None, "evidence_confidence": None}
+    # 未走检索(非知识路)→ evidence 缺失同样不调 sink
+    assert await confidence_gate({"evidence": None}, _config(toolkit)) == {
+        "evidence_ok": False, "evidence_pooled": None, "evidence_confidence": None}
+    # 工具级闸已落池(True)→ 原样沿用,fallback 的 low_conf 帧语义不被图级闸抹掉
+    assert await confidence_gate({"evidence": [], "evidence_pooled": True},
+                                 _config(toolkit)) == {
+        "evidence_ok": False, "evidence_pooled": True, "evidence_confidence": None}
+    assert sink.calls == []
+
+
+async def test_gate_without_sink_still_blocks():
+    """low_conf_sink None(单测/无 DB 形态)→ 不抛,照常拒答;evidence_pooled=False
+    ——没有真落池就不能说落了池。"""
+    out = await confidence_gate(
+        {"evidence": _LOW_EVIDENCE, "user_message": "代写论文能做吗"},
+        _gate_config(Toolkit([], None, None)))
+
+    assert out == {"evidence_ok": False, "evidence_pooled": False,
+                   "evidence_confidence": pytest.approx(0.125)}
+
+
+async def test_gate_sink_failure_does_not_block_refusal():
+    """best-effort:落池异常只 warn,拒答路径照走;没写成 → evidence_pooled=False。"""
+    class BoomSink:
+        async def __call__(self, *args, **kwargs):
+            raise RuntimeError("db down")
+
+    out = await confidence_gate(
+        {"evidence": _LOW_EVIDENCE, "user_message": "代写论文能做吗"},
+        _gate_config(Toolkit([], None, BoomSink())))
+
+    assert out == {"evidence_ok": False, "evidence_pooled": False,
+                   "evidence_confidence": pytest.approx(0.125)}

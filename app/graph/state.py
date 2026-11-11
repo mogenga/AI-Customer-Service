@@ -11,7 +11,8 @@ ch06 起状态扩到二十键:新增七键 = 意图置信度 intent_confidence +
 after_sales_cancelled);ch07 起再扩到二十三键:assemble_ctx 产 ctx 三键
 (ctx_summary/model_history/ctx_meta,整键覆盖、无 reducer);ch08 再扩到二十四键:
 pending_write_tool_call(tools 节点暂存的待确认写调用,无 reducer,整键覆盖;确认/取消后
-置 None)——服务层每轮 input 必须显式给全二十四键。
+置 None);ch09 再扩到二十五键:evidence_confidence(图级闸的证据置信度,无 reducer,
+整键覆盖)——服务层每轮 input 必须显式给全二十五键。
 
 LowConfSink 原与 ch02 ChatService 的同名 Protocol 逐字一致;旧文件已退役删除,
 本 Protocol 是唯一定义。
@@ -47,6 +48,7 @@ class ChatGraphState(TypedDict):
     # 证据空时是否已在检索闸落池(仅闸拦=True;空关键词/工具超时等空证据源=False)
     # ——fallback_reply 的 low_conf 帧只在此为真时发,绝不谎报「已入池」
     evidence_pooled: bool | None
+    evidence_confidence: float | None  # 图级闸算出的证据置信度(ch09);空证据/未走知识路 None
     reply_text: str | None       # 最终回复正文(出图前回写 messages 用)
     agent_steps: int             # 主力 Agent 的节点(LLM 调用)次数(成本观测)
     agent_tokens: int            # 主力 Agent 消耗的 token 数(成本观测)
