@@ -84,6 +84,13 @@ class KnowledgeChunkRepo:
         )
         return list(result.scalars().all())
 
+    async def delete_by_ids(self, ids: list[int]) -> None:
+        """按 id 删除(ch09 审核回滚:向量化失败时撤掉本次插入的 pending 块);空列表 no-op。"""
+        if not ids:
+            return
+        await self.session.execute(delete(KnowledgeChunkORM).where(KnowledgeChunkORM.id.in_(ids)))
+        await self.session.commit()
+
     async def delete_all(self) -> None:
         """--rebuild 用:DELETE 清空(TRUNCATE 会撞 prev/next 自引用外键)。"""
         await self.session.execute(delete(KnowledgeChunkORM))
