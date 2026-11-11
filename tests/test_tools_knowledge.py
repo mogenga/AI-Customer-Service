@@ -101,16 +101,17 @@ class SlowRewriter:
 
 class FakeSink:
     """make_low_conf_sink 产物同签名 (raw_question, source, reason, conversation_id,
-    *, original_question=None);只记录。"""
+    *, original_question=None, retrieved_chunks=None);只记录。"""
 
     def __init__(self):
         self.calls = []
 
     async def __call__(self, raw_question, source, reason, conversation_id=None,
-                       *, original_question=None):
+                       *, original_question=None, retrieved_chunks=None):
         self.calls.append({"raw_question": raw_question, "source": source,
                            "reason": reason, "conversation_id": conversation_id,
-                           "original_question": original_question})
+                           "original_question": original_question,
+                           "retrieved_chunks": retrieved_chunks})
 
 
 class FakeSessionFactory:
@@ -246,7 +247,40 @@ async def test_retrieval_gate_low_score(fake_stack, monkeypatch):
         "raw_question": "邮费多少钱", "source": "retrieval_low_conf",
         "reason": "重排 top1 分数 0.200 低于阈值 0.5", "conversation_id": "c-1",
         "original_question": None,      # 未传 user_message(旧调用形态)→ 该栏为 NULL
+        "retrieved_chunks": [{"n": 1, "chunk_id": 11, "section_path": None,
+                              "question": "问", "answer": "答", "score": 0.2}],
     }]
+
+
+async def test_gate_pool_includes_top5_snapshot(fake_stack, monkeypatch):
+    """低分落池时 sink 收到召回快照:按排名 n 升序取前 5、只留审核页六字段
+    (category 掉),分数与 section_path 原样可查——审核页据此区分「真缺知识」与
+    「有知识没检到」。"""
+    rows = {cid: FakeRepoRow(cid, f"问题{cid}", f"答案{cid}", "商品FAQ > 退换货",
+                             f"退货政策/段{cid}") for cid in range(11, 17)}
+    _patch_repo(monkeypatch, rows)
+    fake_stack.settings = _stub_settings(faq_top_k=6, hybrid_candidates=6)
+    fake_stack.store = FakeStore(hybrid=[(cid, 0.05) for cid in range(11, 17)])
+    fake_stack.reranker = FakeReranker(ranked=[(i, 0.4 - i * 0.05) for i in range(6)])
+    out = json.loads(await fake_stack.tool().ainvoke({"keyword": "邮费多少钱"}))
+    assert out == {"results": [], "hint": HINT_GATE}              # top1 0.4 < 0.5 落池
+    (call,) = fake_stack.sink.calls
+    assert call["retrieved_chunks"] == [
+        {"n": n, "chunk_id": 10 + n, "section_path": f"退货政策/段{10 + n}",
+         "question": f"问题{10 + n}", "answer": f"答案{10 + n}", "score": round(0.4 - (n - 1) * 0.05, 4)}
+        for n in range(1, 6)                                      # 6 条只留前 5
+    ]
+
+
+async def test_zero_recall_pools_with_empty_snapshot(fake_stack, monkeypatch):
+    """零召回(retrieved_chunks=None,不是 [])——那一轮没检到任何片段,审核页
+    语义区别于「检到了但没留下」;落池其余参数不变。"""
+    _patch_repo(monkeypatch, {})
+    fake_stack.store = FakeStore(hybrid=[])
+    out = json.loads(await fake_stack.tool().ainvoke({"keyword": "外星商品怎么退"}))
+    assert out == {"results": [], "hint": HINT_GATE}
+    (call,) = fake_stack.sink.calls
+    assert call["retrieved_chunks"] is None
 
 
 async def test_gate_pools_user_message_as_original_question(fake_stack, monkeypatch):

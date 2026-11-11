@@ -93,6 +93,7 @@ from app.graph.prompts import (
 )
 from app.graph.state import ChatGraphState, Toolkit
 from app.services.context_budget import compute_history_budget
+from app.services.evidence_confidence import snapshot_evidence
 from app.tools.catalog import ToolSpec
 from app.tools.registry import ToolAuditHook, ToolRegistry, validate_args
 
@@ -380,11 +381,14 @@ def make_agent_node(llm: BaseChatModel, settings: Settings):
                     state.get("route"), state.get("agent_steps", 0), settings.agent_max_steps,
                     usage, over_limit, [tc.get("name") for tc in tool_calls])
 
-        # 自评闸(仅最终收敛文本判定;sink best-effort,None 跳过)
+        # 自评闸(仅最终收敛文本判定;sink best-effort,None 跳过)。
+        # ch09:带上本轮的证据快照(Top5)——有证据却拒答与真没证据,审核页据此分流
         if not tool_calls and text.startswith(_REFUSAL_MARKER) and toolkit.low_conf_sink is not None:
             user_message = state.get("user_message") or ""
             await toolkit.low_conf_sink(user_message, "self_check", text[:200], thread_id,
-                                        original_question=user_message)
+                                        original_question=user_message,
+                                        retrieved_chunks=snapshot_evidence(
+                                            state.get("evidence") or []))
 
         # agent_steps/agent_tokens 无 reducer,返回绝对值(累加前值 + 本步)
         return {
