@@ -53,7 +53,7 @@ def create_feedback_router(session_factory, graph, *,
             # 闲聊/投诉轮 graph_service 每轮种 "evidence": None → 必须 or [] 防 TypeError
             return snapshot_evidence(values.get("evidence") or [])
         except Exception as exc:      # noqa: BLE001 — 回捞是旁路,不能拦住落池
-            logger.warning("👎 快照回捞失败(照常落池) conv=%s: %s",
+            logger.warning("[feedback] 快照回捞失败(照常落池) conv=%s: %s",
                            conversation_id, exc, exc_info=True)
             return None
 
@@ -75,13 +75,13 @@ def create_feedback_router(session_factory, graph, *,
                 )
         except Exception as exc:      # noqa: BLE001 — 库不可用是唯一要告诉前端的失败
             raise HTTPException(503, POOL_FAILED) from exc
-        logger.info("👎 已落池 row_id=%s conv=%s 快照=%s", row_id,
+        logger.info("[feedback] 已落池 row_id=%s conv=%s 快照=%s", row_id,
                     body.conversation_id, "有" if retrieved_chunks else "无")
         if on_new is not None:        # 行已入库;回调是旁路,失败只 WARN(同 sink 契约)
             try:
                 on_new(row_id)
             except Exception as exc:      # noqa: BLE001
-                logger.warning("👎 落池回调失败(不影响响应) row_id=%s: %s",
+                logger.warning("[feedback] 落池回调失败(不影响响应) row_id=%s: %s",
                                row_id, exc, exc_info=True)
         return {"ok": True, "pooled": True}
 
