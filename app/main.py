@@ -19,7 +19,8 @@
   low_conf_sink 同款规则:仅生产形态构造(检索闸 + 自评闸共用落池通道,经 Toolkit 流进图)
 - ch09 飞轮(ch09 装配位):生产形态先建一份 FlywheelProcessor(session_factory, 低温模型,
   settings),再建 low_conf_sink 并把 on_new 绑到它的 on_new——落池即后台触发;
-  处理器构造零外呼(模型对象只是惰性使用),同一实例挂 app.state.flywheel 供诊断。
+  处理器构造零外呼(模型对象只建不用),同一实例挂 app.state.flywheel 供诊断,
+  并作为 `flywheel=` 注入 build_default_registry(flywheel-process 作业复用同实例与单飞锁)。
   InMemory 单测形态 flywheel 与 sink 皆 None(既不落池也不建处理器,既有行为不变)
 - ch08 生产形态构造一份 AppPluginRuntime(settings, session_factory) 与
   MCPToolSource(settings)(物流/售后两 Server 的清单源),原样喂给 make_toolkit_builder
@@ -46,8 +47,9 @@ toolkit_builder(async)。仅注入 session_factory 时 store 缺省,会另建引
 是这个新引擎,而非注入 factory 所绑的那个(该路径当前无调用方,仅留作扩展)。
 job_runner 的组合语义(设计决定):显式注入 → 无论引擎形态都挂 /api/jobs(单测可在
 InMemory 形态打 API);缺省时仅生产形态(自建引擎)构造
-JobRunner(build_default_registry(session_factory, settings))(六个作业:四个 kb + eval-rag +
-ch09 飞轮兜底;懒构造依赖,装配期零外呼),InMemory 单测形态不挂。runner 同时挂 app.state.jobs。
+JobRunner(build_default_registry(session_factory, settings, flywheel=flywheel))(六个作业:
+四个 kb + eval-rag + ch09 飞轮兜底;懒构造依赖,装配期零外呼),InMemory 单测形态不挂。
+飞轮作业用注入的同一份处理器实例(spec D12 单例),runner 同时挂 app.state.jobs。
 
 ch07 上下文管理装配:
 - 首行 setup_logging(settings.log_file):LOG_FILE 非空即给 root 挂轮转文件
@@ -254,7 +256,7 @@ def create_app(
 
     app = FastAPI(title="AI 客服", lifespan=lifespan)
     app.state.store = store
-    # ch09 诊断:飞轮处理器(T7 生产形态唯一实例,落池触发与作业兜底共用同一装配位)
+    # ch09 诊断:飞轮处理器(T7 生产形态唯一实例,落池触发与 flywheel-process 作业共用)
     app.state.flywheel = flywheel
     # ch08 诊断:只反映真正接进默认 builder 的实例;InMemory/注入 toolkit_builder 形态为 None
     app.state.plugin_runtime = plugin_runtime
@@ -303,10 +305,12 @@ def create_app(
 
     # ch04 作业运行器(白名单见 app/core/jobs.py):显式注入(测试 fake registry)→ 无论引擎
     # 形态都挂(设计决定:显式注入即强制挂载);缺省仅生产形态构造 build_default_registry
-    # 四作业注册表(/kb 五 POST 直调端点已随之删除,spec §7「不留第二入口」);
+    # 六作业注册表(/kb 五 POST 直调端点已随之删除,spec §7「不留第二入口」);
     # InMemory 单测形态不挂(无作业可跑)
     if job_runner is None and engine is not None:
-        job_runner = JobRunner(build_default_registry(session_factory, settings))
+        # 飞轮注入同一份单例(spec D12):作业兜底与落池触发共用一把单飞锁
+        job_runner = JobRunner(build_default_registry(session_factory, settings,
+                                                      flywheel=flywheel))
     if job_runner is not None:
         app.state.jobs = job_runner  # 页面/诊断取用(T12 定名)
         app.include_router(create_jobs_router(job_runner))

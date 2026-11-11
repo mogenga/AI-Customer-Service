@@ -238,13 +238,13 @@ async def test_registry_includes_flywheel_process(monkeypatch):
         llm_calls.append({"temperature": temperature, "model": model})
         return object()
 
+    monkeypatch.setattr("app.services.flywheel.LowConfidenceRepo", FakeLowConfRepo)
+    monkeypatch.setattr(jobs_mod, "get_chat_model", fake_get_chat_model)
+
     registry = build_default_registry(lambda: FakeSession(),
                                       _stub_settings(flywheel_model="fly-model"))
     job = registry["flywheel-process"]                   # 白名单在席(未知作业 404 的依据)
-    assert llm_calls == []                               # 装配期零构造:模型只在作业运行时建
-
-    monkeypatch.setattr("app.services.flywheel.LowConfidenceRepo", FakeLowConfRepo)
-    monkeypatch.setattr(jobs_mod, "get_chat_model", fake_get_chat_model)
+    assert llm_calls == []                               # 装配期零构造:模型只在作业运行时建(兜底路径)
 
     stats = await job({"limit": 7})
     assert stats == {"processed": 0, "merged": 0, "created": 0, "skipped": 0}
@@ -253,3 +253,30 @@ async def test_registry_includes_flywheel_process(monkeypatch):
 
     await job({})                                        # 缺省 limit=20
     assert seen["limit"] == 20
+
+
+async def test_registry_reuses_injected_flywheel_instance(monkeypatch):
+    """生产装配注入的单例处理器被作业直接复用(spec D12:触发与作业同实例、同一把单飞锁)。
+
+    注入后作业路径不得再构造兜底实例(模型构造零调用),process_pending 转发到注入件。
+    """
+    from app.core import jobs as jobs_mod
+
+    class InjectedProcessor:
+        def __init__(self):
+            self.limits: list[int] = []
+
+        async def process_pending(self, limit=20):
+            self.limits.append(limit)
+            return {"processed": 0, "merged": 0, "created": 0, "skipped": 0}
+
+    def boom_get_chat_model(*args, **kwargs):
+        raise AssertionError("注入单例后不应再构造飞轮模型")
+
+    monkeypatch.setattr(jobs_mod, "get_chat_model", boom_get_chat_model)
+    injected = InjectedProcessor()
+    registry = build_default_registry(object(), _stub_settings(), flywheel=injected)
+
+    assert await registry["flywheel-process"]({"limit": 3}) == {
+        "processed": 0, "merged": 0, "created": 0, "skipped": 0}
+    assert injected.limits == [3]                        # 转发到注入件,不再自建第二个实例

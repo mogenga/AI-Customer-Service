@@ -48,36 +48,52 @@ class ReviewQueueRepo:
         await self.session.commit()
 
     async def create_and_link(self, *, low_conf_id: int, normalized_question: str,
-                              ai_suggested_answer: str | None) -> int:
+                              ai_suggested_answer: str | None) -> int | None:
         """未命中:新建缺口 + 回写原话归并落点,同一 session 一次提交(spec D14 原子两步写)。
 
         不调既有 create/set_matched(它们各自提交):中途失败会留下「有缺口没人指」的半截状态。
+        回写以 `matched_review_id IS NULL` 为条件(谁先置位谁赢):并发的 on_new 任务
+        与本作业可能同时处理同一行,条件 UPDATE 命中 0 行即输家——回滚整笔事务,
+        刚建的缺口行一并撤销,不留孤儿,返回 None(调用方按 skipped 计)。
         """
         row = ReviewQueueORM(normalized_question=normalized_question,
                              ai_suggested_answer=ai_suggested_answer)
         self.session.add(row)
         await self.session.flush()       # 拿自增主键再写引用,仍在同一事务内
-        await self.session.execute(
+        linked = await self.session.execute(
             update(LowConfidenceQuestionORM)
-            .where(LowConfidenceQuestionORM.id == low_conf_id)
+            .where(LowConfidenceQuestionORM.id == low_conf_id,
+                   LowConfidenceQuestionORM.matched_review_id.is_(None))
             .values(matched_review_id=row.id)
         )
+        if linked.rowcount == 0:         # 输竞态/行不存在:撤销新建,别喂出重复缺口
+            await self.session.rollback()
+            return None
         await self.session.commit()
         return int(row.id)
 
-    async def increment_and_link(self, *, low_conf_id: int, review_id: int) -> None:
-        """查重命中:出现次数 +1(状态不变)+ 回写原话归并落点,同一 session 一次提交。"""
+    async def increment_and_link(self, *, low_conf_id: int, review_id: int) -> bool:
+        """查重命中:出现次数 +1(状态不变)+ 回写归并落点;链接丢竞态则整笔回滚返回 False。
+
+        计数与回写同事务、回写以 `matched_review_id IS NULL` 为条件:命中 0 行说明该行
+        已被并发路径归并,本笔连计数一起撤销——不会重复累加 `occurrence_count`。
+        """
         await self.session.execute(
             update(ReviewQueueORM)
             .where(ReviewQueueORM.id == review_id)
             .values(occurrence_count=ReviewQueueORM.occurrence_count + 1)
         )
-        await self.session.execute(
+        linked = await self.session.execute(
             update(LowConfidenceQuestionORM)
-            .where(LowConfidenceQuestionORM.id == low_conf_id)
+            .where(LowConfidenceQuestionORM.id == low_conf_id,
+                   LowConfidenceQuestionORM.matched_review_id.is_(None))
             .values(matched_review_id=review_id)
         )
+        if linked.rowcount == 0:
+            await self.session.rollback()    # 计数一并撤销:只有赢家能累加
+            return False
         await self.session.commit()
+        return True
 
     async def approve(self, review_id: int, approved_answer: str) -> bool:
         """审核通过:仅当前「待审」才落答案并置「通过」;非待审/不存在返回 False。"""

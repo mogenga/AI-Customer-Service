@@ -124,7 +124,11 @@ class ReviewStore:
 
 
 def _patch_repos(monkeypatch, low_store, review_store):
-    """把两个仓储替换成由内存 dict 支撑的假实现(接口与真 repo 一致)。"""
+    """把两个仓储替换成由内存 dict 支撑的假实现(接口与真 repo 一致)。
+
+    条件链接语义同真仓储:低置信行已归并(matched_review_id 非 NULL)时不动计数、
+    create_and_link 删掉刚建的行并返回 None——「谁先置位谁赢」。
+    """
 
     class FakeLowConfRepo:
         def __init__(self, session):
@@ -149,12 +153,19 @@ def _patch_repos(monkeypatch, low_store, review_store):
         async def create_and_link(self, *, low_conf_id, normalized_question,
                                   ai_suggested_answer):
             rid = review_store.create(normalized_question, ai_suggested_answer)
-            low_store.rows[low_conf_id].matched_review_id = rid
+            row = low_store.rows[low_conf_id]
+            if row.matched_review_id is not None:      # 丢竞态:撤掉刚建的行
+                del review_store.rows[rid]
+                return None
+            row.matched_review_id = rid
             return rid
 
         async def increment_and_link(self, *, low_conf_id, review_id):
+            if low_store.rows[low_conf_id].matched_review_id is not None:
+                return False                           # 条件 UPDATE 命中 0 行
             review_store.increment(review_id)
             low_store.rows[low_conf_id].matched_review_id = review_id
+            return True
 
         async def get(self, review_id):
             return review_store.rows.get(review_id)
@@ -386,6 +397,48 @@ async def test_process_one_is_idempotent_on_already_linked_row(monkeypatch):
     assert llm.calls == 2                      # 第二次没有外呼
 
 
+async def test_link_lost_race_counts_as_skipped_without_double_write(monkeypatch):
+    """查重命中回写时丢竞态(条件 UPDATE 0 行)→ 只计 skipped,不重复累加计数。"""
+    low = FakeLowConfStore([_low_conf_row(1)])
+    reviews = ReviewStore([_review_row(42, count=1)])
+    proc, _ = _processor([], low, reviews, monkeypatch)
+    proc._llm = QueueLLM([_normalize_json(), _dedup_json(42)])
+    base_repo = flywheel_mod.ReviewQueueRepo
+
+    class RacingRepo(base_repo):
+        async def pending_candidates(self, limit=50):
+            candidates = await super().pending_candidates(limit)
+            low.rows[1].matched_review_id = 42   # 本行已读出(NULL),回写前被 on_new 抢先
+            return candidates
+
+    monkeypatch.setattr(flywheel_mod, "ReviewQueueRepo", RacingRepo)
+
+    stats = await proc.process_pending(limit=10)
+    assert stats == {"processed": 0, "merged": 0, "created": 0, "skipped": 1}
+    assert reviews.rows[42].occurrence_count == 1      # 0 行链接成功 → 一次都不累加
+
+
+async def test_create_and_link_orphan_removed_on_lost_race(monkeypatch):
+    """新建分支丢竞态:链接 0 行 → 撤掉刚建的队列行并返回 None(不留孤儿缺口)。"""
+    low = FakeLowConfStore([_low_conf_row(1)])
+    reviews = ReviewStore()
+    proc, _ = _processor([], low, reviews, monkeypatch)
+    proc._llm = QueueLLM([_normalize_json()])
+    base_repo = flywheel_mod.ReviewQueueRepo
+
+    class RacingRepo(base_repo):
+        async def pending_candidates(self, limit=50):
+            low.rows[1].matched_review_id = 77          # 快照后、新建回写前被抢
+            return []
+
+    monkeypatch.setattr(flywheel_mod, "ReviewQueueRepo", RacingRepo)
+
+    stats = await proc.process_pending(limit=10)
+    assert stats == {"processed": 0, "merged": 0, "created": 0, "skipped": 1}
+    assert reviews.rows == {}                   # 刚建的队列行已撤,不留孤儿缺口
+    assert low.rows[1].matched_review_id == 77  # 赢家写入的归并点不丢
+
+
 async def test_process_pending_counts_and_skips_repeated_failures(monkeypatch, caplog):
     """连续失败 3 次的行记 ERROR 进跳过名单,第 4 轮不再外呼;正常行照常入队。"""
     low = FakeLowConfStore([_low_conf_row(1, raw="毒丸问题"), _low_conf_row(2, raw="好问题")])
@@ -515,3 +568,41 @@ async def test_increment_and_link_bumps_count_and_links(clean_ch09_tables):
         lc_row = await LowConfidenceRepo(s).get(lc)
     assert (row.occurrence_count, row.review_status) == (2, "驳回")
     assert lc_row.matched_review_id == rid
+
+
+@pytest.mark.integration
+async def test_increment_and_link_lost_race_rolls_back_count(clean_ch09_tables):
+    """条件回写丢竞态(行已归并)→ 返回 False 且计数一并回滚,绝不重复累加。"""
+    async with clean_ch09_tables() as s:
+        lc = await LowConfidenceRepo(s).insert(
+            conversation_id=None, raw_question="q", source="self_check", reason="r")
+        repo = ReviewQueueRepo(s)
+        winner = await repo.create(normalized_question="赢家缺口", ai_suggested_answer=None)
+        await LowConfidenceRepo(s).set_matched(lc, winner)   # 另一路径已抢先归并
+    async with clean_ch09_tables() as s:
+        assert await ReviewQueueRepo(s).increment_and_link(low_conf_id=lc,
+                                                          review_id=winner) is False
+    async with clean_ch09_tables() as s:
+        row = await ReviewQueueRepo(s).get(winner)
+        lc_row = await LowConfidenceRepo(s).get(lc)
+    assert row.occurrence_count == 1                # 计数随事务回滚,没被重复 +1
+    assert lc_row.matched_review_id == winner       # 赢家的归并点原样保留
+
+
+@pytest.mark.integration
+async def test_create_and_link_lost_race_leaves_no_orphan(clean_ch09_tables):
+    """新建分支丢竞态 → 返回 None,刚建的队列行被撤销(不留孤儿缺口)。"""
+    async with clean_ch09_tables() as s:
+        lc = await LowConfidenceRepo(s).insert(
+            conversation_id=None, raw_question="q", source="self_check", reason="r")
+        winner = await ReviewQueueRepo(s).create(normalized_question="赢家缺口",
+                                                 ai_suggested_answer=None)
+        await LowConfidenceRepo(s).set_matched(lc, winner)   # 新建回写前已被抢先
+    async with clean_ch09_tables() as s:
+        assert await ReviewQueueRepo(s).create_and_link(
+            low_conf_id=lc, normalized_question="输家缺口", ai_suggested_answer=None) is None
+    async with clean_ch09_tables() as s:
+        rows, total = await ReviewQueueRepo(s).list()
+        lc_row = await LowConfidenceRepo(s).get(lc)
+    assert total == 1 and [r.id for r in rows] == [winner]   # 输家新建的行已撤
+    assert lc_row.matched_review_id == winner

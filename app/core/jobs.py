@@ -142,7 +142,8 @@ class JobRunner:
 # ── 默认注册表工厂(T12):/kb 五直调端点的作业化收口,spec §7「不留第二入口」 ──
 
 def build_default_registry(
-    session_factory, settings, *, embedder=None, store: KnowledgeVectorStore | None = None
+    session_factory, settings, *, embedder=None, store: KnowledgeVectorStore | None = None,
+    flywheel: FlywheelProcessor | None = None,
 ) -> dict[str, Callable[[dict], Awaitable[Any]]]:
     """六个白名单闭包(四 kb 作业 + T16 的 eval-rag 评估主程序 + ch09 飞轮兜底)。
 
@@ -155,9 +156,9 @@ def build_default_registry(
     params 各闭包只读白名单字段(rebuild/limit),其余忽略。eval-rag 的 main 自建引擎外的全部
     依赖(embedder/store/双模型),只收 session_factory(生产形态用 app 那个,main 内部
     不 dispose 注入件);返回 0/1 退出码进日志环([return] 行:0 全份 / 1 半份产物)。
-    flywheel-process(T7)与 main 里落池即触发的实例不同源:作业跑时自建一个处理器
-    (模型对象构造零外呼,首次标准化/查重才用上),只做兜底补跑;单飞锁是实例内状态,
-    两者不互斥——同一行由 matched_review_id 幂等挡重(见 FlywheelProcessor.ALREADY_LINKED)。
+    flywheel(T7)注入 main 里落池即触发的那份单例处理器(spec D12:触发与作业共用 ONE
+    instance 与同一把单飞锁);缺省(None,测试/独立跑)才在作业内自建兜底实例
+    (模型对象构造零外呼,首次标准化/查重才用上)。
     """
     state: dict = {"embedder": embedder, "store": store}
 
@@ -208,11 +209,12 @@ def build_default_registry(
         return await run_rag_eval_main(session_factory=session_factory)
 
     async def flywheel_process_job(params: dict) -> dict:
-        # 每次跑建一个处理器(构造零外呼,模型也是首次标准化/查重才用上);
-        # 与 main 里落池即触发的实例各自单飞,幂等靠 matched_review_id
-        processor = FlywheelProcessor(
-            session_factory, get_chat_model(
-                settings, temperature=0, model=settings.flywheel_model or None), settings)
+        # 优先用注入的单例(生产:落池触发与作业同实例、同一把单飞锁);缺省才自建兜底
+        processor = flywheel
+        if processor is None:
+            processor = FlywheelProcessor(
+                session_factory, get_chat_model(
+                    settings, temperature=0, model=settings.flywheel_model or None), settings)
         return await processor.process_pending(limit=int(params.get("limit", 20)))
 
     return {

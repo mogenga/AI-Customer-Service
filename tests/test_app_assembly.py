@@ -473,8 +473,10 @@ async def test_assembly_wires_flywheel_and_sink_on_new(monkeypatch):
     InMemory 单测形态 flywheel/sink 皆 None(不建处理器,既有行为不变)。"""
     seen: dict = {}
     processors: list = []
+    registry_kwargs: list[dict] = []
     real_processor = app.main.FlywheelProcessor
     real_make = app.main.make_low_conf_sink
+    real_registry = app.main.build_default_registry
 
     def spy_processor(session_factory, llm, settings):
         instance = real_processor(session_factory, llm, settings)
@@ -485,12 +487,17 @@ async def test_assembly_wires_flywheel_and_sink_on_new(monkeypatch):
         seen["on_new"] = kwargs.get("on_new")
         return real_make(session_factory, **kwargs)
 
+    def spy_registry(session_factory, settings, **kwargs):
+        registry_kwargs.append(kwargs)
+        return real_registry(session_factory, settings, **kwargs)
+
     def fake_get_chat_model(settings, temperature=None, model=None):
         seen.setdefault("models", []).append({"temperature": temperature, "model": model})
         return object()   # 处理器只是持有模型对象,装配期不调用
 
     monkeypatch.setattr(app.main, "FlywheelProcessor", spy_processor)
     monkeypatch.setattr(app.main, "make_low_conf_sink", spy_make)
+    monkeypatch.setattr(app.main, "build_default_registry", spy_registry)
     monkeypatch.setattr(app.main, "get_chat_model", fake_get_chat_model)
 
     prod = create_app(_settings(flywheel_model="fly-model"))
@@ -499,6 +506,7 @@ async def test_assembly_wires_flywheel_and_sink_on_new(monkeypatch):
     assert prod.state.flywheel is processors[0]                # 挂 state 的就是喂给 sink 的那份
     assert seen["on_new"] == prod.state.flywheel.on_new        # 落池即触发绑同一实例
     assert {"temperature": 0, "model": "fly-model"} in seen["models"]  # 飞轮低温 + 自定模型
+    assert registry_kwargs[-1]["flywheel"] is prod.state.flywheel  # 作业复用同一单例(spec D12)
 
     processors.clear()
     inmem = create_app(_settings(), chat_model=_chitchat_model(), store=InMemorySessionStore())

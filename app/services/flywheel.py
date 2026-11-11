@@ -37,6 +37,7 @@ FALLBACK_MAX_CHARS = 512        # normalized_question 列宽:降级原话截断�
 MAX_CONSECUTIVE_FAILURES = 3    # 进程内连续失败达到该次数 → 跳过名单(ERROR 留痕)
 _CANDIDATE_LIMIT = 50           # 查重候选窗口(spec D14 固定 50 条)
 ALREADY_LINKED = "already_linked"   # 并发路径已归并该行:本任务无事可做,不算失败
+LINK_LOST = "link_lost"             # 条件回写丢竞态:行已被并发路径归并,本轮计 skipped
 
 
 def _parse_normalized(data: dict) -> tuple[str, str | None]:
@@ -104,7 +105,11 @@ async def dedup_question(llm: BaseChatModel, normalized_question: str,
 
 
 class FlywheelProcessor:
-    """飞轮单例(spec D12):落池即触发与作业兜底共用同一实例与单飞锁。"""
+    """飞轮单例(spec D12):生产装配 ONE instance,落池即触发与作业兜底共用同实例与单飞锁。
+
+    build_default_registry 的 `flywheel=` 缺省(测试/独立跑)会自建兜底实例;跨实例
+    不共享单飞锁,靠 `matched_review_id` 的条件回写(赢家唯一)保证不重复计数/不建重复行。
+    """
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession],
                  llm: BaseChatModel | None, settings: Settings) -> None:
@@ -169,7 +174,8 @@ class FlywheelProcessor:
     async def _run_locked(self, row_id: int) -> str | None:
         """单飞锁内跑一条,异常一律 WARN 并视为跳过。
 
-        返回 "created" / "merged" / ALREADY_LINKED(并发路径已归并,本次无事可做)/ None(失败)。
+        返回 "created" / "merged" / ALREADY_LINKED(读到已归并,本次无事可做)/
+        LINK_LOST(回写丢竞态,计数已回滚)/ None(失败)。
         """
         async with self._lock:
             try:
@@ -209,6 +215,10 @@ class FlywheelProcessor:
                 rid = await repo.create_and_link(
                     low_conf_id=row_id, normalized_question=normalized,
                     ai_suggested_answer=answer)
+                if rid is None:
+                    # 链接丢竞态(另一路径抢先归并该行):仓储已撤销刚建的行,按跳过计
+                    logger.info("飞轮跳过 row_id=%s: 并发路径已归并", row_id)
+                    return LINK_LOST
                 logger.info("飞轮入队 row_id=%s → review=%s(新建)", row_id, rid)
                 return "created"
             if duplicate_id not in {c["id"] for c in candidates}:
@@ -216,7 +226,11 @@ class FlywheelProcessor:
                 logger.warning("飞轮查重幻觉 row_id=%s: duplicate_id=%s 不在候选集",
                                row_id, duplicate_id)
                 return None
-            await repo.increment_and_link(low_conf_id=row_id, review_id=duplicate_id)
+            linked = await repo.increment_and_link(low_conf_id=row_id, review_id=duplicate_id)
+            if not linked:
+                # 链接丢竞态:计数已随事务回滚,按跳过计(不重复累加)
+                logger.info("飞轮跳过 row_id=%s: 并发路径已归并", row_id)
+                return LINK_LOST
             logger.info("飞轮归并 row_id=%s → review=%s(命中)", row_id, duplicate_id)
             return "merged"
 
@@ -224,7 +238,8 @@ class FlywheelProcessor:
         """扫未归并行逐条处理;返回 {"processed","merged","created","skipped"}。
 
         连续失败达 3 次的行记 ERROR 进跳过名单,之后不再尝试(仍计入 skipped);
-        成功即清零计数。被并发 on_new 抢先归并的行只计入 processed(不重复计 merged/created)。
+        成功即清零计数。读到已归并(ALREADY_LINKED)的行只计入 processed(不重复计
+        merged/created);回写丢竞态(LINK_LOST)的行计入 skipped(计数已回滚)。
         """
         async with self._session_factory() as session:
             rows = await LowConfidenceRepo(session).list_unmatched(limit=limit)
@@ -240,6 +255,9 @@ class FlywheelProcessor:
                 stats["skipped"] += 1
                 continue
             self.attempts.pop(row.id, None)
+            if outcome == LINK_LOST:        # 回写丢竞态:行已被别处归并,计跳过
+                stats["skipped"] += 1
+                continue
             stats["processed"] += 1
             if outcome != ALREADY_LINKED:   # 并发路径已计过一次,这里不重复计
                 stats[outcome] += 1
