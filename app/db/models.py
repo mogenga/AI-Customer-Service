@@ -1,5 +1,5 @@
 # app/db/models.py
-"""十个 ORM,严格对齐 sql/ch02.sql、sql/ch03.sql、sql/ch04.sql、sql/ch07-ddl.sql、sql/ch07-layers.sql、sql/ch08.sql 的 DDL;改表先改 DDL 再改这里。"""
+"""十二个 ORM,严格对齐 sql/ch02.sql、sql/ch03.sql、sql/ch04.sql、sql/ch07-ddl.sql、sql/ch07-layers.sql、sql/ch08.sql、sql/ch09.sql 的 DDL;改表先改 DDL 再改这里。"""
 from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, Index, String, Text, UniqueConstraint, func
@@ -129,6 +129,13 @@ class LowConfidenceQuestionORM(Base):
     original_question: Mapped[str | None] = mapped_column(Text, nullable=True)
     source: Mapped[str] = mapped_column(ENUM("retrieval_low_conf", "self_check", "user_feedback"), index=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # ── ch09:飞轮两列 ──
+    # none_as_null 同 FaithCaseORM.citations:没走检索的入口 None 落 SQL NULL(而非 JSON 'null'),
+    # 审核页与 👎 回捞都按「无快照」处理
+    retrieved_chunks: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    matched_review_id: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("review_queue.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
 
 
@@ -173,3 +180,34 @@ class ToolAuditLogORM(Base):
     retry_count: Mapped[int] = mapped_column(TINYINT(unsigned=True), default=0)  # 写操作默认不重试恒为 0
     duration_ms: Mapped[int | None] = mapped_column(INTEGER(unsigned=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class ReviewQueueORM(Base):
+    """ch09 飞轮待审队列:一行 = 一个去重后的知识缺口,查重命中只累加 occurrence_count(驳回即终审不复活)。"""
+
+    __tablename__ = "review_queue"
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    normalized_question: Mapped[str] = mapped_column(String(512))
+    ai_suggested_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    occurrence_count: Mapped[int] = mapped_column(INTEGER(unsigned=True), default=1)
+    review_status: Mapped[str] = mapped_column(
+        ENUM("待审", "通过", "驳回"), default="待审", index=True
+    )
+    approved_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class EvalRunORM(Base):
+    """ch09 评估轮次:一行 = 流水线跑完的一轮,metrics 按时间连起来就是趋势线。"""
+
+    __tablename__ = "eval_runs"
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    triggered_by: Mapped[str] = mapped_column(ENUM("定时", "手动"), default="定时")
+    dataset_size: Mapped[int] = mapped_column(INTEGER(unsigned=True))
+    metrics: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
