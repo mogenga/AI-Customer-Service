@@ -47,7 +47,7 @@ def _closed_port() -> int:
 
 
 async def test_injected_store_skips_db_entirely(monkeypatch):
-    # 注入 store(单测形态):不建引擎、不构造落池通道与默认工具包,lifespan 不 ping;
+    # 注入 store(单测形态):不建引擎、不构造落池通道/飞轮处理器与默认工具包,lifespan 不 ping;
     # 图照常 compile(组装零外呼)。用 boom 自证:装配路径若敢建引擎/构 sink,测试当场炸
     def boom(name: str):
         def _boom(*args, **kwargs):
@@ -57,6 +57,7 @@ async def test_injected_store_skips_db_entirely(monkeypatch):
 
     monkeypatch.setattr("app.main.create_db_engine", boom("create_db_engine"))
     monkeypatch.setattr("app.main.make_low_conf_sink", boom("make_low_conf_sink"))
+    monkeypatch.setattr("app.main.FlywheelProcessor", boom("FlywheelProcessor"))
     monkeypatch.setattr("app.main.make_toolkit_builder", boom("make_toolkit_builder"))
     monkeypatch.setattr("app.main.MCPToolSource", boom("MCPToolSource"))
     monkeypatch.setattr("app.main.AppPluginRuntime", boom("AppPluginRuntime"))
@@ -464,6 +465,45 @@ async def test_intent_small_llm_built_with_configured_small_model_name(monkeypat
     assert all(c["model"] is None for c in calls if c["model"] != "small-x")
     # 三个 role 的低温实例都构造了(消解/小模型/扩写)
     assert sum(1 for c in calls if c["temperature"] == 0) >= 3
+
+
+async def test_assembly_wires_flywheel_and_sink_on_new(monkeypatch):
+    """ch09 T7 生产装配:先建一份 FlywheelProcessor(模型低温、flywheel_model 生效),
+    再建 sink 并把 on_new 绑到该实例的 on_new;两者与 app.state.flywheel 同源。
+    InMemory 单测形态 flywheel/sink 皆 None(不建处理器,既有行为不变)。"""
+    seen: dict = {}
+    processors: list = []
+    real_processor = app.main.FlywheelProcessor
+    real_make = app.main.make_low_conf_sink
+
+    def spy_processor(session_factory, llm, settings):
+        instance = real_processor(session_factory, llm, settings)
+        processors.append(instance)
+        return instance
+
+    def spy_make(session_factory, **kwargs):
+        seen["on_new"] = kwargs.get("on_new")
+        return real_make(session_factory, **kwargs)
+
+    def fake_get_chat_model(settings, temperature=None, model=None):
+        seen.setdefault("models", []).append({"temperature": temperature, "model": model})
+        return object()   # 处理器只是持有模型对象,装配期不调用
+
+    monkeypatch.setattr(app.main, "FlywheelProcessor", spy_processor)
+    monkeypatch.setattr(app.main, "make_low_conf_sink", spy_make)
+    monkeypatch.setattr(app.main, "get_chat_model", fake_get_chat_model)
+
+    prod = create_app(_settings(flywheel_model="fly-model"))
+    assert len(processors) == 1                                # 全装配只建一份处理器
+    assert isinstance(prod.state.flywheel, real_processor)
+    assert prod.state.flywheel is processors[0]                # 挂 state 的就是喂给 sink 的那份
+    assert seen["on_new"] == prod.state.flywheel.on_new        # 落池即触发绑同一实例
+    assert {"temperature": 0, "model": "fly-model"} in seen["models"]  # 飞轮低温 + 自定模型
+
+    processors.clear()
+    inmem = create_app(_settings(), chat_model=_chitchat_model(), store=InMemorySessionStore())
+    assert inmem.state.flywheel is None                        # InMemory 不建处理器
+    assert processors == []                                    # 未构造过任何实例
 
 
 async def test_lifespan_ping_fails_fast_when_db_unreachable():

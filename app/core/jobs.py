@@ -22,12 +22,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.core.llm import get_chat_model
 from app.jobs.build_knowledge import main as build_knowledge_main
 from app.jobs.mine_qa import mine_once as mine_qa_once
 from app.jobs.seed_conversations import main as seed_conversations_main
 from app.jobs.vectorize import VectorizeDeps, run_phase_b
 from app.knowledge.embeddings import get_embedder
 from app.knowledge.milvus_store import KnowledgeVectorStore
+from app.services.flywheel import FlywheelProcessor
 from evals.run_rag_eval import main as run_rag_eval_main
 
 DATA_DIR = Path("data/knowledge")
@@ -142,7 +144,7 @@ class JobRunner:
 def build_default_registry(
     session_factory, settings, *, embedder=None, store: KnowledgeVectorStore | None = None
 ) -> dict[str, Callable[[dict], Awaitable[Any]]]:
-    """五个白名单闭包(四 kb 作业 + T16 的 eval-rag 评估主程序)。
+    """六个白名单闭包(四 kb 作业 + T16 的 eval-rag 评估主程序 + ch09 飞轮兜底)。
 
     依赖注入两档:
     - embedder/store 注入(测试 fake)→ build-knowledge 以 deps_for_test 钉死全套依赖
@@ -150,9 +152,12 @@ def build_default_registry(
     - 缺省(生产)→ 懒构造(首调才建 SiliconFlow embedder 与 Milvus store,装配期零外呼),
       build-knowledge 传 deps_for_test=None 让 main 现场自建(与 CLI 同一函数)。
 
-    params 各闭包只读白名单字段(rebuild),其余忽略。eval-rag 的 main 自建引擎外的全部
+    params 各闭包只读白名单字段(rebuild/limit),其余忽略。eval-rag 的 main 自建引擎外的全部
     依赖(embedder/store/双模型),只收 session_factory(生产形态用 app 那个,main 内部
     不 dispose 注入件);返回 0/1 退出码进日志环([return] 行:0 全份 / 1 半份产物)。
+    flywheel-process(T7)与 main 里落池即触发的实例不同源:作业跑时自建一个处理器
+    (模型对象构造零外呼,首次标准化/查重才用上),只做兜底补跑;单飞锁是实例内状态,
+    两者不互斥——同一行由 matched_review_id 幂等挡重(见 FlywheelProcessor.ALREADY_LINKED)。
     """
     state: dict = {"embedder": embedder, "store": store}
 
@@ -202,10 +207,19 @@ def build_default_registry(
         # 无参 callable:params 空对象;产物落 data/rag_eval.json 才是真相,返回码只进日志
         return await run_rag_eval_main(session_factory=session_factory)
 
+    async def flywheel_process_job(params: dict) -> dict:
+        # 每次跑建一个处理器(构造零外呼,模型也是首次标准化/查重才用上);
+        # 与 main 里落池即触发的实例各自单飞,幂等靠 matched_review_id
+        processor = FlywheelProcessor(
+            session_factory, get_chat_model(
+                settings, temperature=0, model=settings.flywheel_model or None), settings)
+        return await processor.process_pending(limit=int(params.get("limit", 20)))
+
     return {
         "build-knowledge": build_knowledge_job,
         "seed-conversations": seed_conversations_job,
         "mine-qa": mine_qa_job,
         "vectorize": vectorize_job,
         "eval-rag": eval_rag_job,
+        "flywheel-process": flywheel_process_job,
     }
