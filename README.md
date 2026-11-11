@@ -877,7 +877,7 @@ ch08 新增配置(均可不配,走缺省):
 | `MCP_AFTER_SALES_URL` | `http://127.0.0.1:8766/mcp` | 售后 MCP Server 地址 |
 | `MCP_TOOL_LIST_TIMEOUT_SECONDS` | `5.0` | 每轮清单刷新预算,超时按刷新失败回退上次快照 |
 | `MCP_CALL_TIMEOUT_SECONDS` | `10.0` | MCP 工具调用超时(内置工具沿用 `TOOL_TIMEOUT_SECONDS`) |
-| `TOOL_MAX_RETRIES` | `2` | 只读工具暂时性故障重试次数;写操作恒 0 |
+| `TOOL_MAX_RETRIES` | `2` | 只读工具暂时性故障重试次数;写操作恒 0(ch02 既有键,ch08 起用于只读重试) |
 
 > `tool_audit_logs` 必须先 apply `sql/ch08.sql`(审计是旁路:表缺失只 WARN,不影响工具调用,
 > 但验收 4/5/6 看不到行)。MCP Server 没起时服务照常启动:清单刷新失败只 WARN、用上次快照,

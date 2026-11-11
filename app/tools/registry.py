@@ -11,7 +11,8 @@ ch08:执行序 = 查工具 → 取 spec(缺省按 builtin/只读)→ 校验 Sche
 确认 → 拒绝,工具零调用)→ 超时/重试 → 格式化 → 审计一条终态。错误三分诊(D5):
 参数不合法 invalid_args(不执行、不重试)、业务空结果(工具正常返回 {"error": ...})
 算成功、真故障 tool_failed / timeout;只有暂时性故障(超时 / ConnectionError / OSError /
-httpx.TransportError)重试,写操作恒 0 重试(超时未必没执行,重复执行比失败更糟)。
+httpx.TransportError;anyio TaskGroup 包进 ExceptionGroup 的同类叶子递归判定)重试,
+写操作恒 0 重试(超时未必没执行,重复执行比失败更糟)。
 """
 import asyncio
 import inspect
@@ -65,7 +66,13 @@ def validate_args(spec: ToolSpec, args: dict) -> list[str]:
 
 
 def _is_transient(exc: BaseException) -> bool:
-    """暂时性故障才值得重试;参数/业务/其它异常重试无意义。"""
+    """暂时性故障才值得重试;参数/业务/其它异常重试无意义。
+
+    anyio TaskGroup(MCP transport 的实跑路径)会把真故障包成 ExceptionGroup——
+    必须递归看叶子,否则网络故障永远被当非暂时性、一次都不重试。
+    """
+    if isinstance(exc, BaseExceptionGroup):
+        return any(_is_transient(e) for e in exc.exceptions)   # any([]) = False:空组安全
     return isinstance(exc, (asyncio.TimeoutError, ConnectionError, OSError, httpx.TransportError))
 
 

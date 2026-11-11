@@ -222,6 +222,57 @@ async def test_non_transient_error_not_retried():
     assert ok is False and calls["n"] == 1
 
 
+# ── Review fix:anyio TaskGroup 把 MCP transport 故障包进 ExceptionGroup,必须递归看叶子 ──
+
+
+def _raising_tool(exc: BaseException, calls: dict):
+    @tool
+    async def raising(v: str) -> str:
+        """固定抛指定异常。Args: v: 值"""
+        calls["n"] += 1
+        raise exc
+
+    return raising
+
+
+async def test_exception_group_with_connection_error_retries_and_audits():
+    """真实 MCP 调用失败形如 ExceptionGroup([httpx.ConnectError]) → 暂时性,重试到上限。"""
+    calls = {"n": 0}
+    audits = []
+    raising = _raising_tool(ExceptionGroup("boom", [ConnectionError("x")]), calls)
+    reg = ToolRegistry([raising], timeout_seconds=0.2, max_retries=2,
+                       retry_delay_seconds=0.0, audit=lambda **kw: audits.append(kw))
+    msg, ok = await reg.execute({"id": "c", "name": "raising", "args": {"v": "1"}})
+    assert ok is False and calls["n"] == 3                    # 首次 + 2 重试
+    assert json.loads(msg.content)["error"] == "tool_failed"
+    assert len(audits) == 1
+    assert audits[0]["status"] == "失败" and audits[0]["retry_count"] == 2
+
+
+async def test_nested_exception_group_with_transport_error_retries():
+    """两层嵌套(ExceptionGroup 套 ExceptionGroup)同样按叶子分诊。"""
+    import httpx
+
+    calls = {"n": 0}
+    exc = ExceptionGroup("outer", [ExceptionGroup("inner", [httpx.ConnectError("x")])])
+    raising = _raising_tool(exc, calls)
+    reg = ToolRegistry([raising], timeout_seconds=0.2, max_retries=2, retry_delay_seconds=0.0)
+    msg, ok = await reg.execute({"id": "c", "name": "raising", "args": {"v": "1"}})
+    assert ok is False and calls["n"] == 3
+    assert json.loads(msg.content)["error"] == "tool_failed"
+
+
+async def test_exception_group_with_non_transient_leaf_not_retried():
+    """组里有非暂时性叶子、且没有任何暂时性叶子 → 不重试。"""
+    calls = {"n": 0}
+    raising = _raising_tool(ExceptionGroup("boom", [ValueError("x")]), calls)
+    reg = ToolRegistry([raising], timeout_seconds=0.2, max_retries=2, retry_delay_seconds=0.0)
+    msg, ok = await reg.execute({"id": "c", "name": "raising", "args": {"v": "1"}})
+    assert ok is False and calls["n"] == 1
+    assert json.loads(msg.content)["error"] == "tool_failed"
+
+
+
 async def test_business_empty_result_counts_as_success():
     @tool
     async def empty(v: str) -> str:

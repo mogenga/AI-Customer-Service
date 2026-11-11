@@ -272,7 +272,7 @@ async def test_log_non_numeric_conversation_is_null():
 - [ ] **Step 3: 实现 `app/tools/audit.py`** — `session_factory` 形态与既有仓储一致(`async with session_factory() as session`);`int()` 转换用 try/except(isdigit 会放过上标数字,先例 `routes_tickets.py`)。
 - [ ] **Step 4: 跑测试确认通过** — PASS。
 - [ ] **Step 5: 写集成测试** — `tests/test_tool_audit_integration.py`(标 `@pytest.mark.integration`,用 `session_factory` fixture):落一条后 `SELECT * FROM tool_audit_logs WHERE tool_call_id='ch08_test'`,断言中文 status 不乱码、JSON arguments 可取、`conversation_id` 可 NULL;测试末尾 DELETE 自己那条。
-- [ ] **Step 6: 跑集成测试** — `docker compose up -d` 且 `mysql < sql/ch08.sql` 后 `uv run pytest tests/test_tool_audit_integration.py -v` → PASS;MySQL 未起自动 skip。
+- [ ] **Step 6: 跑集成测试** — `docker compose up -d` 且 `docker exec -i cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service < sql/ch08.sql` 后 `uv run pytest tests/test_tool_audit_integration.py -v` → PASS;MySQL 未起自动 skip。
 - [ ] **Step 7: Commit** — `git commit -m "feat(ch08): ToolAuditRepo 审计落库"`
 
 ---
@@ -701,8 +701,8 @@ def test_business_prompt_no_hardcoded_tool_name_policy():
 
 ```python
 # scripts/ch08_demo_audit.py
-# 用法: uv run python scripts/ch08_demo_audit.py
-# 前置: docker compose up -d && mysql < sql/ch08.sql
+# 用法: PYTHONIOENCODING=utf-8 uv run python scripts/ch08_demo_audit.py
+# 前置: docker compose up -d && docker exec -i cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service < sql/ch08.sql
 # 期望输出(节选):
 #   slow_read  status=超时      retry_count=2 duration_ms≈300
 #   slow_write status=超时      retry_count=0 duration_ms≈100

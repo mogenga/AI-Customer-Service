@@ -6,7 +6,7 @@ slow_write —— kind="write",同样睡过超时,但写操作恒 0 重试(审�
 两条终态行先落 tool_audit_logs,再按自己的 tool_call_id 查回来打印,最后清理自己写下的
 行(重复运行不累积)。
 
-用法: uv run python scripts/ch08_demo_audit.py
+用法: PYTHONIOENCODING=utf-8 uv run python scripts/ch08_demo_audit.py
 前置: docker compose up -d,再建审计表(compose 的 initdb 只挂 ch02/ch03,本表须手工灌):
       docker exec -i cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service < sql/ch08.sql
 退出码: 0 = 两行符合预期;1 = 连库/断言失败。

@@ -1,8 +1,8 @@
 # tests/test_tool_audit_integration.py
 """ToolAuditRepo 真库通路径:落一行后回查,钉中文 ENUM 不乱码、JSON 参数往返、NULL 语义。
 
-先 docker compose up -d && mysql < sql/ch08.sql;MySQL 未起自动 skip。测试按
-tool_call_id='ch08_test' 精准清理自己那条(不 TRUNCATE,不碰其他行)。
+先 docker compose up -d 并灌表(docker exec -i cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service < sql/ch08.sql);MySQL 未起自动 skip。
+测试按 tool_call_id='ch08_test' 精准清理自己那条(不 TRUNCATE,不碰其他行)。
 """
 import pytest
 import sqlalchemy as sa

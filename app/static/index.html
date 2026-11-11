@@ -479,6 +479,9 @@
   }
   .ticket-preview .tp-actions { display: flex; gap: 8px; margin-top: 10px; }
   .ticket-preview .tp-actions .act-btn { flex: 1; margin: 0; }
+  /* 确认/取消后的终态视觉(resolveTicketPreview 加类):已确认高亮,已取消褪色 */
+  .ticket-preview.confirmed { border-color: var(--orange-deep); background: var(--orange-soft); }
+  .ticket-preview.cancelled { opacity: .55; }
 
   /* ── 退款表单(ch06):「申请退款」按钮组下方展开的内联表单 ── */
   .refund-form {

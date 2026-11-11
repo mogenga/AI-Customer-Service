@@ -69,6 +69,8 @@
 
 **D10 MCP Server 形态与出参**
 `mcp_servers/logistics_server.py`(端口 8765)与 `mcp_servers/after_sales_server.py`(端口 8766),用 MCP 官方 Python SDK 2.x 的 `MCPServer` + `@mcp.tool()` + `mcp.run(transport="streamable-http", port=...)`。**不复用 `FastMCP` 旧名**(2.x 已更名,以 Context7 复核为准)。
+
+> **勘误(2026-11-11,Task 1/Task 9 实证)**:实际安装/正确的组合是 **mcp 1.30 的 `FastMCP` + `langchain-mcp-adapters` 0.3.2**——adapters 任何已发布版本都不支持 mcp 2.x(0.3.2 元数据显式 `<2`,代码 v1-only),故本项必须锁 1.x;因此在 1.x 线上 `FastMCP` 才是正确名字,下文「不复用 FastMCP 旧名」不成立,原文保留仅作记录。
 - 物流:`query_logistics(order_id)`——出参与 ch02 内置同形(承运商/运单号/轨迹事件),复用 `app.tools.mock_data.random_logistics` 的固定订单轨迹,保证与订单 1001-1003 对得上。
 - 售后:`query_warranty(order_id)`(在保状态、保修期、保修范围)、`query_return_progress(order_id)`(退货进度节点);各自模块内 mock 生成中文数据,不建表、不接真实系统。
 - 工具名与内置重名由 D2 覆盖机制接管,内置 `query_logistics` 从插件清单下线(函数本体保留,`mock_data` 与既有测试仍用)。
@@ -220,6 +222,7 @@ scripts/ch08_demo_audit.py     超时/重试/写不重试 的审计演示
 ## 8. 风险
 
 - **Context7 复核的 SDK 2.x 与 adapters 0.3.1 组合**:`MCPServer` 命名与 client 的 `streamable_http` 是实测过的版本线;若 2.x 的 `mcp.run` 参数与文档有出入,以运行验证为准,不自行换库。
+  > **勘误(2026-11-11)**:组合实际钉为 **mcp 1.30 `FastMCP` + adapters 0.3.2**(adapters 无 2.x 支持);`FastMCP` 是 1.x 的正确名字,见 D10 勘误。
 - **每轮刷新 MCP 清单**增加每轮 2 次 HTTP(list_tools),本地进程毫秒级;Server 未起时每轮 WARN,可接受。
 - **售后路绑工具**是 ch06 裁定的有意修订,可能让售后 Agent 重复查单;prompt 已写「证据/订单数据已预取优先用」,真模型冒烟观察。
 - **前端卡片**不套 TDD,靠手工验收;卡片与订单卡片共用暂停态,pausedAi 复用需回归订单卡片。

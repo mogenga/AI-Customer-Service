@@ -61,7 +61,7 @@ def _squeezed_settings(**over) -> Settings:
 
 
 def _input(message: str) -> dict:
-    """input 显式给全二十三键(ch07 服务层同款;三键初值由 assemble_ctx 图内整键覆盖)。"""
+    """input 显式给全二十四键(ch07 服务层同款;三键初值由 assemble_ctx 图内整键覆盖)。"""
     return {
         "messages": [HumanMessage(message)],
         "user_message": message,
@@ -86,6 +86,7 @@ def _input(message: str) -> dict:
         "ctx_summary": "",
         "model_history": [],
         "ctx_meta": {},
+        "pending_write_tool_call": None,
     }
 
 

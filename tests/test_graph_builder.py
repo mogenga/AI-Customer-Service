@@ -282,7 +282,7 @@ async def test_after_sales_policy_scope_takes_knowledge_path():
     assert "0.87" in block.content                  # 证据块注入背景块(售后路同一套渲染)
 
 
-async def test_after_sales_order_with_id_fetch_retrieves_and_binds_suggest_only():
+async def test_after_sales_order_with_id_fetch_retrieves_and_binds_full_list_for_after_sales():
     """②订单相关有单号:「订单 1001 能退吗」→ 取单(query_order 出参进 order_data)
     → after_sales_retrieve 多查询检索(expand_llm 缺省 = 单查询原话)→ 售后 Agent
     绑全清单 + suggest_actions(ch08 D16 修订);refund 动作事件附 order_id(spec §6.1)。"""
