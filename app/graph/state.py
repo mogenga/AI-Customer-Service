@@ -9,8 +9,9 @@
 ch06 起状态扩到二十键:新增七键 = 意图置信度 intent_confidence + 售后子流程六键
 (after_sales_scope/order_id/order_data/order_lookup_ok/expanded_queries/
 after_sales_cancelled);ch07 起再扩到二十三键:assemble_ctx 产 ctx 三键
-(ctx_summary/model_history/ctx_meta,整键覆盖、无 reducer)——服务层每轮 input
-必须显式给全二十三键。
+(ctx_summary/model_history/ctx_meta,整键覆盖、无 reducer);ch08 再扩到二十四键:
+pending_write_tool_call(tools 节点暂存的待确认写调用,无 reducer,整键覆盖;确认/取消后
+置 None)——服务层每轮 input 必须显式给全二十四键。
 
 LowConfSink 原与 ch02 ChatService 的同名 Protocol 逐字一致;旧文件已退役删除,
 本 Protocol 是唯一定义。
@@ -62,6 +63,8 @@ class ChatGraphState(TypedDict):
     model_history: list[BaseMessage]  # 层 2 半压渲染 + 层 1 原文 + 本轮在途(agent 滑窗源)
     ctx_meta: dict                    # 观测:summary_upto/layer1_from/layer1_tokens/
                                       # layer2_tokens/demoted/summary_fired
+    # ── ch08:写工具确认流 ──
+    pending_write_tool_call: dict | None  # tools 节点暂存的待确认写调用(整键覆盖,无 reducer)
 
 
 # 意图八类与路由表:意图 → 路由标签,路由标签 → 节点名(组装任务按这张表连条件边)。
@@ -93,14 +96,17 @@ ROUTE_NODES: dict[str, str] = {
 
 @dataclass
 class Toolkit:
-    """主力 Agent 的工具包(Task 5 装配):业务三件套必带;query_faq 只在知识路
+    """主力 Agent 的工具包(Task 5 装配):business_tools 来自工具清单(ch08 起 =
+    内置插件 + MCP,装配见 app/tools/__init__.py);query_faq 只在知识路
     动态挂上;low_conf_sink 沿用 ch04 落池通道,None = 不落池(单测形态)。
 
     ch06 尾部追加两个可选字段(位置参 Toolkit([], None, None) 保持兼容):
     after_sales_retrieve 是多查询政策检索工具,order_options 是订单卡片候选
-    (服务层/装配层每轮注入)。"""
+    (服务层/装配层每轮注入)。ch08 再尾部追加 tool_specs(name → ToolSpec):
+    执行引擎判读写/参数校验/审计来源靠它,business_tools 与它同源同序。"""
     business_tools: list = field(default_factory=list)
     query_faq: BaseTool | None = None
     low_conf_sink: LowConfSink | None = None
     after_sales_retrieve: BaseTool | None = None
     order_options: list[dict] | None = None
+    tool_specs: dict | None = None

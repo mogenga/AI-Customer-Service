@@ -12,10 +12,17 @@
   DB 连不上启动即拒,而不是让第一个请求吃 503
 - session_factory 注入而 store 缺省 → 用注入工厂建 MysqlSessionStore(引擎仍由本函数建,仍 ping)
 - toolkit_builder 注入 → 覆盖默认工具包(单测假工具);缺省时生产形态
-  make_toolkit_builder(session_factory, settings, low_conf_sink)(业务三件套 + 每轮
-  query_faq),InMemory 形态空 Toolkit 退回纯文本行为。GraphChatService 以
-  (conversation_id, 用户原话) 两个位置参调用 toolkit_builder。low_conf_sink 同款规则:
-  仅生产形态构造(检索闸 + 自评闸共用落池通道,经 Toolkit 流进图)
+  make_toolkit_builder(session_factory, settings, low_conf_sink, mcp_source=...,
+  plugin_runtime=...)(内置插件清单 + 每轮 query_faq),InMemory 形态空 Toolkit 退回纯文本
+  行为。GraphChatService 以 (conversation_id, 用户原话) 两个位置参调用 toolkit_builder
+  ——ch08 起 builder 是协程(工具清单含 MCP 每轮现拉),注入实现也必须是 async。
+  low_conf_sink 同款规则:仅生产形态构造(检索闸 + 自评闸共用落池通道,经 Toolkit 流进图)
+- ch08 生产形态构造一份 AppPluginRuntime(settings, session_factory) 与
+  MCPToolSource(settings)(物流/售后两 Server 的清单源),原样喂给 make_toolkit_builder
+  ——运行时只此一份(builder 内不再自建启动快照),同时挂 app.state.plugin_runtime /
+  app.state.mcp_source 供诊断;MCPToolSource 构造零外呼(客户端对象,首次 specs() 才连)。
+  mcp_source 可显式注入(测试 fake);InMemory 单测形态(或注入 toolkit_builder)两者
+  None——不建运行时/清单源,显式注入的 mcp_source 也不接(要真工具请显式注入 builder)
 - 意图模型(ch05 图内意图识别与主力 Agent 分模型):缺省链 intent_model → chat_model →
   get_chat_model(settings, temperature=0)——生产不注入取低温独立实例(与提取链 §5.3
   同款思路);测试只注入 chat_model 时两角色共用同一 fake(scripted 按拓扑次序消费:
@@ -31,7 +38,7 @@
 
 组合语义:store 注入时以 store 为准(不建引擎、不 ping),且默认工具包为空——
 make_toolkit_builder 的检索闸落池要 DB 通道;注入 store 又要真工具,请同时显式注入
-toolkit_builder。仅注入 session_factory 时 store 缺省,会另建引擎——lifespan 探的
+toolkit_builder(async)。仅注入 session_factory 时 store 缺省,会另建引擎——lifespan 探的
 是这个新引擎,而非注入 factory 所绑的那个(该路径当前无调用方,仅留作扩展)。
 job_runner 的组合语义(设计决定):显式注入 → 无论引擎形态都挂 /api/jobs(单测可在
 InMemory 形态打 API);缺省时仅生产形态(自建引擎)构造
@@ -54,7 +61,7 @@ ch07 上下文管理装配:
   且 Summarizer 只在引擎分支构造,测试形态永不建它
 """
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -95,6 +102,9 @@ from app.services.session_store import SessionStore
 from app.services.session_store_mysql import MysqlSessionStore
 from app.services.summarizer import Summarizer
 from app.tools import make_toolkit_builder
+from app.tools.audit import ToolAuditRepo
+from app.tools.mcp_client import MCPToolSource
+from app.tools.runtime import AppPluginRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -105,8 +115,9 @@ def create_app(
     extraction_runnable: Runnable | None = None,
     store: SessionStore | None = None,       # 注入则跳过 DB(单测 hermetic)
     session_factory: async_sessionmaker[AsyncSession] | None = None,  # 注入则用之;与 store 同缺省才建引擎
-    # 注入则覆盖默认工具包(单测假工具);签名同 GraphChatService 调用形态 (conversation_id, 用户原话)
-    toolkit_builder: Callable[[str, str], Toolkit] | None = None,
+    # 注入则覆盖默认工具包(单测假工具);签名同 GraphChatService 调用形态 (conversation_id, 用户原话),
+    # ch08 起为协程
+    toolkit_builder: Callable[[str, str], Awaitable[Toolkit]] | None = None,
     job_runner: JobRunner | None = None,  # 注入则无论引擎形态都挂 /api/jobs(测试 fake registry)
     *,
     # 意图识别模型,缺省链见模块 docstring:生产缺省取 temperature=0 独立实例
@@ -115,6 +126,8 @@ def create_app(
     resolve_model: BaseChatModel | None = None,
     intent_small_model: BaseChatModel | None = None,
     expand_model: BaseChatModel | None = None,
+    # ch08 MCP 清单源(物流/售后两 Server);缺省生产形态自建,测试注入 fake
+    mcp_source: MCPToolSource | None = None,
 ):
     settings = settings or get_settings()
     # ch07 D10 首行:文件日志就位(空串 no-op,单测不落盘);须在一切 logger 调用前
@@ -165,14 +178,25 @@ def create_app(
     # (query_faq 工具内)与自评闸(agent 节点);InMemory 单测形态 None(不落池,ch01 行为)
     low_conf_sink = make_low_conf_sink(session_factory) if engine is not None else None
 
+    # ch08 生产形态只建一份插件运行时与 MCP 清单源:bundle 原样喂给 builder(闭包内不再
+    # 自建启动快照),同时挂 app.state 供诊断。MCPToolSource 构造零外呼(客户端对象,
+    # 首次 specs() 才连 Server)。InMemory 单测形态两者 None(空 Toolkit,无 DB/Server 通道)
+    plugin_runtime = None
+    wired_mcp_source = None
     if toolkit_builder is None:
-        # 默认工具包:生产形态 make_toolkit_builder 三件套 + 每轮 query_faq;注入 store
-        # (可能是 InMemory 的 c- 前缀 id)时一律空 Toolkit,退回纯文本行为——要真工具
-        # 请显式注入 toolkit_builder
-        toolkit_builder = (
-            make_toolkit_builder(session_factory, settings, low_conf_sink)
-            if engine is not None else lambda cid, msg: Toolkit([], None, None)
-        )
+        if engine is not None:
+            # 默认工具包:生产形态 make_toolkit_builder 插件清单 + 每轮 query_faq + MCP 清单
+            plugin_runtime = AppPluginRuntime(settings, session_factory)
+            wired_mcp_source = mcp_source if mcp_source is not None else MCPToolSource(settings)
+            toolkit_builder = make_toolkit_builder(session_factory, settings, low_conf_sink,
+                                                   mcp_source=wired_mcp_source,
+                                                   plugin_runtime=plugin_runtime)
+        else:
+            # 注入 store(可能是 InMemory 的 c- 前缀 id)时一律空 Toolkit,退回纯文本
+            # 行为——要真工具请显式注入 toolkit_builder
+            async def _empty_toolkit(cid: str, msg: str) -> Toolkit:
+                return Toolkit([], None, None)
+            toolkit_builder = _empty_toolkit
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -185,6 +209,10 @@ def create_app(
     # ch05 编排:LangGraph 整机图成为 /api/chat 唯一编排(旧 ChatService 手写编排退役)。
     # 图组装零外呼,InMemory 形态也 compile;checkpointer 缺省 InMemorySaver——同进程
     # 续聊以图内状态为事实源,进程重启后由服务层从 store 重灌历史
+    # ch08 工具审计:生产形态模型发起的调用落 tool_audit_logs;InMemory 无 DB 通道 → None。
+    # 单一实例:引擎以 self.audit(**kwargs) 调用,故传 repo 的绑定方法 log(Task 8 服务层
+    # 直调同一 repo 的 log——不给 repo 加 __call__,只留一条路)
+    audit_repo = ToolAuditRepo(session_factory) if engine is not None else None
     graph = build_graph(
         llm=llm,
         intent_llm=intent_model or chat_model or get_chat_model(settings, temperature=0),
@@ -195,8 +223,11 @@ def create_app(
         store=store,
         ctx_store=ctx_store,
         summarizer=summarizer,
+        audit=audit_repo.log if audit_repo is not None else None,
     )
-    chat_service = GraphChatService(graph, store, settings, toolkit_builder)
+    # ch08 Task 8:服务层放弃确认补「权限拒绝」审计——与图共用同一个 repo 实例
+    chat_service = GraphChatService(graph, store, settings, toolkit_builder,
+                                    audit_repo=audit_repo)
 
     # 提取链按 spec §5.3 用 temperature=0:生产路径单独建低温实例(与对话模型互不影响);
     # 注入 chat_model(测试)时直接复用注入对象;注入 extraction_runnable(路由测试)时无需模型
@@ -208,6 +239,9 @@ def create_app(
 
     app = FastAPI(title="AI 客服", lifespan=lifespan)
     app.state.store = store
+    # ch08 诊断:只反映真正接进默认 builder 的实例;InMemory/注入 toolkit_builder 形态为 None
+    app.state.plugin_runtime = plugin_runtime
+    app.state.mcp_source = wired_mcp_source
     # ch07 探针/诊断:生产形态为实例,InMemory 单测形态 None(装配形态可观测)
     app.state.ctx_store = ctx_store
     app.state.summarizer = summarizer

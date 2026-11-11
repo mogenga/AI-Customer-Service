@@ -76,3 +76,23 @@ def test_conversation_summary_orm_columns():
     # idx_conv_upto(conversation_id, upto_msg_id):按会话拉全部段落拼投影的路径
     idx = {i.name: tuple(c.name for c in i.columns) for i in ConversationSummaryORM.__table__.indexes}
     assert idx == {"idx_conv_upto": ("conversation_id", "upto_msg_id")}
+
+
+def test_tool_audit_log_orm_columns():
+    from app.db.models import ToolAuditLogORM
+    cols = set(ToolAuditLogORM.__table__.columns.keys())
+    assert cols == {"id", "conversation_id", "tool_call_id", "tool_name", "tool_source",
+                    "mcp_server", "arguments", "result_summary", "status", "error_message",
+                    "retry_count", "duration_ms", "created_at"}
+    # ch08.sql 权威:两个 ENUM 的中文/英文落值逐字对齐
+    by_name = {c.name: c for c in ToolAuditLogORM.__table__.columns}
+    assert list(by_name["tool_source"].type.enums) == ["builtin", "mcp"]
+    assert list(by_name["status"].type.enums) == ["成功", "失败", "超时", "校验拦下", "权限拒绝"]
+    # 整数列 UNSIGNED(DDL 全部声明),防 ORM 漂移成有符号
+    for name in ("id", "conversation_id", "retry_count", "duration_ms"):
+        assert by_name[name].type.unsigned is True, name
+    # arguments 必须 none_as_null:None 落 SQL NULL 而非 JSON 'null'(同 FaithCaseORM.citations)
+    assert by_name["arguments"].type.none_as_null is True
+    # 三个 KEY 逐列对齐(uk 之类不在 indexes;auto 索引名不稳,断列集同 test_indexes_match_ddl)
+    assert {tuple(c.name for c in idx.columns) for idx in ToolAuditLogORM.__table__.indexes} == {
+        ("conversation_id",), ("tool_name",), ("status",)}

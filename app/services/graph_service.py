@@ -3,7 +3,8 @@
 路由层调用面(ensure_conversation + stream_reply 产出事件 dict)之间的适配层。
 
 职责五件:
-  1. 每轮组装 toolkit(toolkit_builder(cid, message))与 config(thread_id + toolkit,
+  1. 每轮组装 toolkit(await toolkit_builder(cid, message);builder 是协程——ch08 起
+     工具清单含 MCP 每轮现拉)与 config(thread_id + toolkit,
      另带 recursion_limit=50——T5 评审裁定:极端 ReAct 环逃逸时 LangGraph 抛
      GraphRecursionError,自然落入本类 finally 部分保存 + 路由层 error 事件,不专项处理);
   2. 重灌:进程重启后(checkpointer 对该 thread 空)从 store 取完整历史作 messages
@@ -15,14 +16,21 @@
      重灌判定自然接管);checkpointer 不支持 adelete_thread 只 warn 不炸;
   4. 事件桥(ch06 起双流):astream(stream_mode=["custom","updates"])——custom 流
      chunk 直取直 yield,不改写不加帧;updates 流只认 __interrupt__:取首个 Interrupt
-     的 value 翻译成 order_options 帧(spec §6.1:服务层翻译,节点不发卡片)并标记
-     暂停,其余节点增量一律不透传;done/meta/error 事件归路由层,service 层不重复发;
+     的 value 按 type 分派翻译(spec §6.1:服务层翻译,节点不发卡片)——"order_options"
+     出订单卡片帧,"ticket_preview" 出工单预览帧(ch08),未知/缺失类型只 WARN 不发帧;
+     无论哪种都标记暂停(线程确实挂起),其余节点增量一律不透传;done/meta/error 事件
+     归路由层,service 层不重复发;
   5. 部分保存(ch01 契约):仅 stream_reply 且流**未**正常走完且**未暂停**才进
      finally——已累计 delta 文本存 [Human, AIMessage(已流出文本)],delta 为空只存
      [Human](用户消息不丢);暂停轮(interrupt 挂起)是「挂起」不是「结束」,不落
      任何部分保存(resume 走完后由 log_turn 落整轮);正常走完时 log_turn 节点已落库,
      完成标志位挡住 finally,绝不重复追加。stream_resume 零部分保存:checkpoint 消息
      齐全,异常路径保持既有语义直接上抛。
+
+放弃预览补审计(ch08 Review Focus 1):挂起中发新消息丢弃 pending 写调用时,删 thread
+前按「权限拒绝」补一条审计(error_message="用户放弃确认")——被弃的 create_ticket 从未
+执行,若不记,确认流上就出现「静默消失」的调用。审计依赖经 __init__ 可选注入
+(audit_repo=None → 不审计),写失败只 WARN,绝不拦住 thread 删除(spec D6:审计是旁路)。
 
 astream 解包形态(Task 7/10 实测钉死):单字符串 stream_mode="custom" 下 chunk 即
 writer 载荷本身(bare dict,无 {"type":"custom","data":…} 包装);列表形态下 chunk 是
@@ -33,20 +41,26 @@ writer 载荷本身(bare dict,无 {"type":"custom","data":…} 包装);列表形
 逐字段全等断言当场拦下。
 """
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.types import Command, Overwrite
+from langgraph.types import Command, Overwrite, StateSnapshot
 
 from app.core.config import Settings
+from app.graph.nodes.agent import TICKET_PREVIEW_TYPE
 from app.graph.state import Toolkit
 from app.services.session_store import SessionStore
+from app.tools.audit import ToolAuditRepo
 
 logger = logging.getLogger(__name__)
 
 # 极端环逃逸保护(T5 评审裁定):覆盖 5 步 ReAct 环 ×2 节点 + 头部节点绰绰有余
 _RECURSION_LIMIT = 50
+
+# interrupt value 的 type 键分派值:订单卡片(ch06,after_sales 节点)与工单预览
+# (ch08,常量从节点导出,防两处字符串漂移)
+_ORDER_OPTIONS_TYPE = "order_options"
 
 
 class NoPendingInterruptError(Exception):
@@ -56,11 +70,14 @@ class NoPendingInterruptError(Exception):
 
 class GraphChatService:
     def __init__(self, graph: CompiledStateGraph, store: SessionStore, settings: Settings,
-                 toolkit_builder: Callable[[str, str], Toolkit]) -> None:
+                 toolkit_builder: Callable[[str, str], Awaitable[Toolkit]],
+                 audit_repo: ToolAuditRepo | None = None) -> None:
         self.graph = graph
         self.store = store
         self.settings = settings
         self.toolkit_builder = toolkit_builder
+        # 审计仓储(Task 8):放弃确认时补「权限拒绝」一条;None = 不审计(既有单测形态)
+        self.audit_repo = audit_repo
 
     async def ensure_conversation(self, cid_hint: str | None, user_id: str) -> str:
         """透传 store:cid 产生语义收敛在存储层(ch01/ch02 契约,路由层调用面不变)。"""
@@ -71,11 +88,21 @@ class GraphChatService:
         return {"recursion_limit": _RECURSION_LIMIT,
                 "configurable": {"thread_id": conversation_id, "toolkit": toolkit}}
 
-    async def _discard_pending_interrupt(self, conversation_id: str) -> None:
+    async def _discard_pending_interrupt(self, conversation_id: str,
+                                         snapshot: StateSnapshot) -> None:
         """用户放弃选单(spec §6.2):删 checkpointer 的 thread 状态,待定中断随
         checkpoint 一并消失;调用方紧接重取 snapshot,checkpoint 空 → 重灌判定接管,
         被弃轮的 human 消息(只存在于 checkpoint)随之不落库。checkpointer 不支持
-        adelete_thread(自研实现可能缺)→ 只 warn 不炸,不为 can't-happen 路径堆防御。"""
+        adelete_thread(自研实现可能缺)→ 只 warn 不炸,不为 can't-happen 路径堆防御。
+
+        ch08 Review Focus 1:被弃的若是待确认写调用(pending_write_tool_call),删前按
+        「权限拒绝」补一条审计——该写调用从未执行,不记就成为确认流上静默消失的调用。
+        snapshot 由调用方传入(stream_reply 已取,不重复 aget_state)。审计写失败只
+        WARN,绝不拦住删除(spec D6:审计是旁路)。"""
+        pending = snapshot.values.get("pending_write_tool_call")
+        if pending:
+            await self._audit_abandoned_write(conversation_id, pending)
+
         deleter = getattr(getattr(self.graph, "checkpointer", None), "adelete_thread", None)
         if deleter is None:
             logger.warning("[service] pending interrupt kept (checkpointer cannot delete) "
@@ -84,8 +111,50 @@ class GraphChatService:
         await deleter(conversation_id)
         logger.info("[service] pending interrupt discarded thread=%s", conversation_id)
 
+    async def _audit_abandoned_write(self, conversation_id: str, pending: dict) -> None:
+        """放弃预览的「权限拒绝」审计(与引擎 permission_denied 同一状态语义);写工具
+        一律内置插件 → tool_source="builtin"、mcp_server=None。失败只 WARN。"""
+        if self.audit_repo is None:
+            return
+        try:
+            await self.audit_repo.log(
+                conversation_id=conversation_id,
+                tool_call_id=pending.get("id"),
+                tool_name=pending.get("name") or "",
+                tool_source="builtin",
+                mcp_server=None,
+                arguments=pending.get("args"),
+                result_summary=None,
+                status="权限拒绝",
+                error_message="用户放弃确认",
+                retry_count=0,
+                duration_ms=None,
+            )
+        except Exception:      # noqa: BLE001 — 审计是旁路,DB 不可达也不能拦住 thread 删除
+            logger.warning("[service] 放弃确认审计写入失败(thread=%s),已忽略",
+                           conversation_id, exc_info=True)
+
+    @staticmethod
+    def _interrupt_frame(value: dict, conversation_id: str) -> dict | None:
+        """中断 value → SSE 帧(按 type 分派);未知/缺失 type 返回 None(不发帧)。
+
+        帧形状即路由层/前端契约:"order_options" 沿用 ch06 语义(items 原样),
+        "ticket_preview" 起 ch08(ticket_type/description 原样,缺省 None)。
+        """
+        kind = value.get("type")
+        if kind == _ORDER_OPTIONS_TYPE:
+            return {"type": "order_options", "conversation_id": conversation_id,
+                    "items": list(value.get("items") or [])}
+        if kind == TICKET_PREVIEW_TYPE:
+            return {"type": "ticket_preview", "conversation_id": conversation_id,
+                    "ticket_type": value.get("ticket_type"),
+                    "description": value.get("description")}
+        logger.warning("[service] 未知中断类型 %r,不发事件(thread=%s)",
+                       kind, conversation_id)
+        return None
+
     async def stream_reply(self, conversation_id: str, message: str) -> AsyncIterator[dict]:
-        toolkit = self.toolkit_builder(conversation_id, message)
+        toolkit = await self.toolkit_builder(conversation_id, message)
         config = self._config(conversation_id, toolkit)
 
         # 待定中断丢弃(ch06):上一轮还挂在订单卡片上,用户发了新消息 = 放弃选单。
@@ -93,7 +162,7 @@ class GraphChatService:
         # 库,store 为空 → 全新轮起步,不背被弃轮的旧上下文)。
         snapshot = await self.graph.aget_state(config)
         if snapshot.interrupts:
-            await self._discard_pending_interrupt(conversation_id)
+            await self._discard_pending_interrupt(conversation_id, snapshot)
             snapshot = await self.graph.aget_state(config)
 
         # 重灌:checkpointer 有该 thread 的状态 → 不重灌;空(重启后首轮)→ store
@@ -132,6 +201,9 @@ class GraphChatService:
             "ctx_summary": "",
             "model_history": [],
             "ctx_meta": {},
+            # ch08 写工具确认流(state 扩到 24 键):暂存位每轮清零,待确认写调用只活在
+            # 挂起那一轮的 checkpoint 里(确认/取消后节点置 None)
+            "pending_write_tool_call": None,
             # turn_messages 是 operator.add 通道:裸 [] 清不掉跨轮残留(checkpointer 逐轮
             # 累加,第二轮起 log_turn 会把上一轮消息再落一遍库,store 历史 O(n²) 膨胀、
             # 违反零重复落库)。Overwrite 在 input 超步整键替换为 [](langgraph 1.2.11
@@ -152,7 +224,7 @@ class GraphChatService:
         (spec:resume 请求的 message 仅前端展示);续跑完成由 log_turn 落整轮,
         异常路径零部分保存(消息已在 checkpoint,不重复兜底)。
         """
-        toolkit = self.toolkit_builder(conversation_id, "")
+        toolkit = await self.toolkit_builder(conversation_id, "")
         config = self._config(conversation_id, toolkit)
 
         snapshot = await self.graph.aget_state(config)
@@ -167,8 +239,10 @@ class GraphChatService:
                              conversation_id: str, *,
                              partial_save_message: str | None) -> AsyncIterator[dict]:
         """共用事件泵(custom+updates 双流):custom 流直取直 yield;updates 流只认
-        __interrupt__——取首个 Interrupt 的 value 翻译成 order_options 帧(spec §6.1,
-        conversation_id 服务层补,items 原样)并标记暂停,其余节点增量不透传。
+        __interrupt__——取首个 Interrupt 的 value 按 type 分派翻译成 SSE 帧(spec §6.1,
+        conversation_id 服务层补):"order_options" → 订单卡片帧,"ticket_preview" →
+        工单预览帧;未知/缺失 type → WARN 不发帧。三种情况都标记 paused(线程确实挂起),
+        其余节点增量不透传。
 
         partial_save_message 非 None(stream_reply)→ ch01 部分保存契约:仅流未正常
         走完且未暂停(挂起 ≠ 结束)才在 finally 落库;None(stream_resume)→ 异常
@@ -186,8 +260,9 @@ class GraphChatService:
                     (intr, *_rest) = chunk["__interrupt__"]
                     value = intr.value if isinstance(intr.value, dict) else {}
                     paused = True
-                    event = {"type": "order_options", "conversation_id": conversation_id,
-                             "items": list(value.get("items") or [])}
+                    event = self._interrupt_frame(value, conversation_id)
+                    if event is None:
+                        continue
                 else:
                     continue    # 其余 updates(节点增量)不透传,事件面只有 custom + 卡片
                 if (partial_save_message is not None and isinstance(event, dict)

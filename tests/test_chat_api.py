@@ -240,8 +240,11 @@ async def test_business_path_tool_frames_and_user_id_passthrough():
         AIMessage(content="您的订单已由顺丰发出"),
     ])
     store = RecordingUserStore()
-    app = _app(model, store,
-               toolkit_builder=lambda cid, msg: Toolkit([fake_query_order], None, None))
+
+    async def _toolkit(cid, msg):
+        return Toolkit([fake_query_order], None, None)
+
+    app = _app(model, store, toolkit_builder=_toolkit)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream(
@@ -270,7 +273,11 @@ async def test_knowledge_sources_frame_precedes_delta():
         AIMessage(content='{"intent": "商品咨询", "confidence": 0.9}'),
         AIMessage(content="咱家支持 7 天无理由退货,亲~ [1]"),
     ])
-    app = _app(model, toolkit_builder=lambda cid, msg: Toolkit([], query_faq, None))
+
+    async def _toolkit(cid, msg):
+        return Toolkit([], query_faq, None)
+
+    app = _app(model, toolkit_builder=_toolkit)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream(
@@ -287,8 +294,12 @@ async def test_knowledge_sources_frame_precedes_delta():
 async def test_knowledge_gate_falls_back_with_low_conf_frame():
     # 知识路拦截(零召回):拒答话术 reply(fallback) 一帧流完,随后 low_conf 信号帧;不进 Agent
     query_faq = make_fake_query_faq('{"hint": "检索证据不足,请告知用户暂无法回答"}')
+
+    async def _toolkit(cid, msg):
+        return Toolkit([], query_faq, None)
+
     app = _app(ScriptedChatModel(scripted=[AIMessage(content='{"intent": "商品咨询", "confidence": 0.9}')]),
-               toolkit_builder=lambda cid, msg: Toolkit([], query_faq, None))
+               toolkit_builder=_toolkit)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         async with client.stream(
@@ -383,8 +394,9 @@ def make_fake_after_sales_retrieve(payload: str):
 
 def _after_sales_toolkit(asr_tool):
     """订单卡片场景的假工具包:query_order 供取单节点,order_options 供卡片 interrupt。"""
-    return lambda cid, msg: Toolkit([fake_query_order], None, None, asr_tool,
-                                    _AFTER_SALES_OPTIONS)
+    async def _builder(cid, msg):
+        return Toolkit([fake_query_order], None, None, asr_tool, _AFTER_SALES_OPTIONS)
+    return _builder
 
 
 async def test_resume_after_order_options_completes_turn():

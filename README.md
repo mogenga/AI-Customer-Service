@@ -824,3 +824,248 @@ docker exec cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=ut
 - `low_confidence_questions` 的归并/派生(ch09 数据飞轮)
 - D09 类 deny 词表语义缺口(语义拒答靠自评闸,词表校验覆盖不到——评估集校验脚本已就地注明)
 - 评估 b 段镜像检索闸口径(2026-10-05 T20 起):`oob_correct_rate` 按生产真实行为(双闸 + 守据回答)测量
+
+---
+
+# ch08 即插即用工具系统(ToolSpec 登记表 + MCP 双 Server + 写工具确认 + 审计)
+
+> ch08 把「有哪些工具可给模型用」收口成一份进程内登记表 `ToolSpec`(name / description /
+> JSON Schema / kind=read|write / source=builtin|mcp / mcp_server / 可调用体),所有调用
+> 走同一个执行引擎 `ToolRegistry`:Schema 校验 → 权限门(写工具未确认即拒,工具零调用)
+> → 超时/重试分诊(只读暂时性故障重试 `TOOL_MAX_RETRIES` 次,写操作恒 0 重试)→ 格式化
+> → `tool_audit_logs` 落一条终态。内置工具按文件插件化——`app/tools/plugins/` 下暴露
+> `build(ctx)` 即被 `discover_plugins` 收录;外部工具经 MCP(Streamable HTTP)每轮现拉清单,
+> 两个 Server(物流 8765 / 售后 8766)加工具只需重启该 Server,客服服务不重启。写工具
+> (`create_ticket`)走 `interrupt` 预览卡:确认才执行、取消落「权限拒绝」审计。
+
+```
+模型 tool_calls ─► ToolRegistry.execute
+                     ├─ 查工具/取 spec(缺省 builtin 只读)
+                     ├─ validate_args(JSON Schema,不合 → 校验拦下,不执行不重试)
+                     ├─ kind=write 且未 confirmed → 权限拒绝(工具零调用)
+                     ├─ asyncio.wait_for(超时)→ 暂时性故障重试;写操作 0 重试
+                     ├─ ToolMessage(错误也兜成 JSON 文本,execute 永不抛)
+                     └─ ToolAuditRepo.log → tool_audit_logs(每次 execute 恰一条终态)
+
+工具面 = 内置插件(启动快照 + 每轮覆盖) + MCP 清单(每轮现拉,重名 MCP 覆盖内置)
+         app/tools/catalog.py / runtime.py          app/tools/mcp_client.py
+```
+
+## 启动与建库
+
+```bash
+cp .env.example .env   # 若已配置 .env 则跳过
+uv sync
+docker compose up -d   # MySQL 8.4 @3307 + Milvus standalone @19530
+
+# ch08 审计表(一次性;compose 的 initdb 只挂 ch02/ch03 两个文件)
+docker exec -i cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service < sql/ch08.sql
+
+# 两个 MCP Server 各开一个终端(Streamable HTTP,路径 /mcp)
+uv run python -m mcp_servers.logistics_server      # 物流   @8765
+uv run python -m mcp_servers.after_sales_server    # 售后   @8766
+
+# 客服服务(第三个终端;NO_PROXY 前缀防本机注册表系统代理被 httpx 拾取)
+NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run uvicorn app.main:app --port 8000
+```
+
+ch08 新增配置(均可不配,走缺省):
+
+| 配置项 | 缺省 | 含义 |
+|---|---|---|
+| `MCP_LOGISTICS_URL` | `http://127.0.0.1:8765/mcp` | 物流 MCP Server 地址 |
+| `MCP_AFTER_SALES_URL` | `http://127.0.0.1:8766/mcp` | 售后 MCP Server 地址 |
+| `MCP_TOOL_LIST_TIMEOUT_SECONDS` | `5.0` | 每轮清单刷新预算,超时按刷新失败回退上次快照 |
+| `MCP_CALL_TIMEOUT_SECONDS` | `10.0` | MCP 工具调用超时(内置工具沿用 `TOOL_TIMEOUT_SECONDS`) |
+| `TOOL_MAX_RETRIES` | `2` | 只读工具暂时性故障重试次数;写操作恒 0(ch02 既有键,ch08 起用于只读重试) |
+
+> `tool_audit_logs` 必须先 apply `sql/ch08.sql`(审计是旁路:表缺失只 WARN,不影响工具调用,
+> 但验收 4/5/6 看不到行)。MCP Server 没起时服务照常启动:清单刷新失败只 WARN、用上次快照,
+> 物流/售后工具暂时缺席。
+
+## 六条验收(命令 + 预期)
+
+curl 的 Windows Git Bash 注意见 ch02 段(中文 body 走文件、`--noproxy '*'`)。
+
+> 验收 1/3 的确定性部分(插件发现、MCP 工具清单)可离线验证;「Agent 真的调它」需要
+> 问法走到**业务路**(「订单」意图)——意图判成「其他」会走知识路,不经过 Agent 工具面。
+
+### 验收 1:echo 演示工具(新增一个文件即可用)
+
+`app/tools/plugins/echo_demo.py` 只暴露 `build(ctx)` 返回 `ToolSpec.make(echo)`,无需改任何
+装配代码。重启客服服务后:
+
+```bash
+# 确定性部分:插件发现 + 目录收录(不起服务也能跑)
+uv run python -c "
+from app.core.config import get_settings
+from app.tools.catalog import PluginContext, ToolCatalog, discover_plugins
+specs = [s for build in discover_plugins() for s in build(PluginContext(get_settings()))]
+cat = ToolCatalog(specs)
+print(cat.names(), 'echo' in cat.names(), cat.get('echo').kind)"
+# → ['query_order', 'query_product', 'echo'] True read
+
+# 需要真模型 + 图:带「订单 1001」把意图拉到业务路
+cat > /tmp/ch08_a1.json <<'JSON'
+{"user_id":"ch08-accept1","message":"帮我查一下订单 1001,顺便调用 echo 工具回显 hello"}
+JSON
+curl -sN --noproxy '*' -X POST http://127.0.0.1:8000/api/chat -H "Content-Type: application/json" \
+  --data-binary @/tmp/ch08_a1.json
+```
+
+预期 SSE:先 `tool(query_order) running/done ok:true`、再 `tool(echo) running/done ok:true`,
+回复正文含 `echo 回显:hello`;审计两行 `tool_source=builtin`、`mcp_server=NULL`。
+
+### 验收 2:物流 MCP(内置同名工具已下线,清单只剩 MCP 那份)
+
+先起 `mcp_servers.logistics_server`,再:
+
+```bash
+cat > /tmp/ch08_a2.json <<'JSON'
+{"user_id":"ch08-accept2","message":"订单 1001 的包裹到哪了?"}
+JSON
+curl -sN --noproxy '*' -X POST http://127.0.0.1:8000/api/chat -H "Content-Type: application/json" \
+  --data-binary @/tmp/ch08_a2.json
+```
+
+预期:`tool(query_logistics) running/done ok:true`,回复含顺丰运单号与轨迹;审计行
+`tool_name=query_logistics, tool_source=mcp, mcp_server=logistics`。停掉物流 Server 再问,
+服务不崩(清单回退上次快照,日志 WARN「清单刷新失败」)。
+
+### 验收 3:Server 加工具只重启该 Server(示例 `query_invoice`)
+
+在 `mcp_servers/after_sales_server.py` 加一个工具(演示用,验收后可不留):
+
+```python
+@mcp.tool()
+async def query_invoice(order_id: str) -> str:
+    """查询订单发票开具状态(是否已开票、发票类型、开票日期)。用户询问「发票开了吗/发票进度」时调用。
+    Args:
+      order_id: 订单号,可选 1001 / 1002 / 1003
+    """
+    data = _AFTER_SALES.get(order_id)
+    if data is None:
+        return _not_found(order_id)
+    return json.dumps({"order_id": order_id, "invoice_issued": True,
+                       "invoice_type": "电子普通发票", "invoice_date": "2026-10-16"},
+                      ensure_ascii=False)
+```
+
+**只重启售后 Server**(重跑 `uv run python -m mcp_servers.after_sales_server`),客服服务
+(uvicorn)保持不动,然后:
+
+```bash
+cat > /tmp/ch08_a3.json <<'JSON'
+{"user_id":"ch08-accept3","message":"我买的订单 1001,能帮我看看发票开了吗?"}
+JSON
+curl -sN --noproxy '*' -X POST http://127.0.0.1:8000/api/chat -H "Content-Type: application/json" \
+  --data-binary @/tmp/ch08_a3.json
+```
+
+预期:不出现在旧清单里的 `tool(query_invoice) running/done ok:true` 当轮即被调用,回复带
+发票类型/开票日期;审计行 `tool_source=mcp, mcp_server=after_sales`。加工具前已起的客服进程
+一行未改——这就是「Server 侧扩展与客服服务解耦」。
+
+### 验收 4:建单确认(预览卡 → resume 确认 → 落库)
+
+```bash
+cat > /tmp/ch08_a4.json <<'JSON'
+{"user_id":"ch08-accept4","message":"帮我建个工单,订单 1001 的耳机右耳有杂音,要求售后处理"}
+JSON
+curl -sN --noproxy '*' -X POST http://127.0.0.1:8000/api/chat -H "Content-Type: application/json" \
+  --data-binary @/tmp/ch08_a4.json
+```
+
+预期:流以 `ticket_preview` 帧结束(无 `delta`、无正文),形状
+`{"type":"ticket_preview","conversation_id":str,"ticket_type":"售后","description":str}`——
+图在 `ticket_confirm` 节点 `interrupt` 挂起,此时**未建单**。带会话 id 续跑确认:
+
+```bash
+cat > /tmp/ch08_a4_resume.json <<'JSON'
+{"conversation_id":"<上一步 meta 里的 id>","user_id":"ch08-accept4","message":"已确认","resume":{"confirmed":true}}
+JSON
+curl -sN --noproxy '*' -X POST http://127.0.0.1:8000/api/chat -H "Content-Type: application/json" \
+  --data-binary @/tmp/ch08_a4_resume.json
+```
+
+预期:续跑回复含工单号(如 `T20261111053`);查库:
+
+```sql
+SELECT tool_name, status, retry_count FROM tool_audit_logs WHERE conversation_id = <cid>;  -- create_ticket 成功 0
+SELECT ticket_no, ticket_type FROM tickets WHERE conversation_id = <cid>;                   -- 一行已落库
+SELECT status FROM conversations WHERE id = <cid>;                                          -- 已转人工
+```
+
+### 验收 5:取消审计(不建单,落「权限拒绝」)
+
+```bash
+cat > /tmp/ch08_a5.json <<'JSON'
+{"user_id":"ch08-accept5","message":"那就帮我建个工单吧,问题描述是订单 1002 物流太慢,请售后跟进"}
+JSON
+curl -sN --noproxy '*' -X POST http://127.0.0.1:8000/api/chat -H "Content-Type: application/json" \
+  --data-binary @/tmp/ch08_a5.json
+# 拿到 ticket_preview 与 cid 后:
+cat > /tmp/ch08_a5_resume.json <<'JSON'
+{"conversation_id":"<cid>","user_id":"ch08-accept5","message":"取消","resume":{"confirmed":false}}
+JSON
+curl -sN --noproxy '*' -X POST http://127.0.0.1:8000/api/chat -H "Content-Type: application/json" \
+  --data-binary @/tmp/ch08_a5_resume.json
+```
+
+预期:回复「本次未创建工单」;`tickets` 该会话 0 行;审计一行
+`create_ticket / status=权限拒绝 / error_message=写操作 create_ticket 需确认后执行…`。
+(挂起中直接发新消息 = 放弃确认,同样补一条「权限拒绝」审计。)
+
+### 验收 6:执行引擎审计演示(两个假工具,不碰模型与 Server)
+
+```bash
+PYTHONIOENCODING=utf-8 uv run python scripts/ch08_demo_audit.py   # 中文状态列防 Windows 控制台乱码
+```
+
+预期(实测输出,`duration_ms` 随机器抖动):
+
+```
+slow_read  ok=False  result={"error": "timeout", "detail": "工具 slow_read 执行超时(0.1s)"}
+slow_write ok=False result={"error": "timeout", "detail": "工具 slow_write 执行超时(0.1s)"}
+tool_call_id=ch08_demo_read / ch08_demo_write
+tool_name   status  retry_count  duration_ms
+slow_read   超时      2            311
+slow_write  超时      0            110
+PASS: slow_read retry_count=2 / slow_write retry_count=0
+```
+
+只读工具按暂时性故障重试满 `max_retries=2`(共 3 次尝试),写工具恒 0 重试(超时未必没执行,
+重复执行比失败更糟);脚本自清理它写下的两行,重复运行不累积;退出码 0=符合预期。
+
+## 审计查询
+
+```sql
+SELECT tool_name, status, retry_count, duration_ms, error_message, created_at
+FROM tool_audit_logs ORDER BY id DESC LIMIT 20;
+```
+
+```bash
+docker exec cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service -e \
+  "SELECT tool_name, tool_source, mcp_server, status, retry_count, duration_ms FROM tool_audit_logs ORDER BY id DESC LIMIT 20;"
+```
+
+- `status` 五态:成功 / 失败 / 超时 / 校验拦下 / 权限拒绝;每次 execute 恰一条终态
+- `tool_source`:内置=`builtin` / MCP=`mcp`;`mcp_server` 只在 MCP 行有值
+- `retry_count` 是**实际重试次数**(首次不算);写操作恒 0
+- `result_summary` 截 500 字、`error_message` 截 512 字;审计写失败只 WARN,绝不影响调用结果
+
+## 测试与评估
+
+```bash
+uv run pytest tests/ -q
+# 实测 761 passed / 0 skipped(MySQL+Milvus 起齐时集成用例实跑;库没起自动 skip)
+# ⚠️ 集成测试会清空知识库(ch03 起惯例):跑完先 build_knowledge --rebuild 恢复演示态
+
+uv run python evals/run_ch08_intent_eval.py   # 建单/投诉请求的意图路由评估(真模型,10 条)
+```
+
+## 本章不做与挂账
+
+- MCP Server 的进程守护/自动重启(本章只演示「加工具仅重启该 Server」的手工流程)
+- 写工具的多步审批/回滚(预览卡只有一次确认,取消即终态)
+- 审计表的归档与保留策略(`tool_audit_logs` 目前只增不删)

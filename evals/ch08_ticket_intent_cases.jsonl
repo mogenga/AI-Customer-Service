@@ -1,0 +1,10 @@
+{"case_id": "ticket-01-explicit-request", "user": "帮我建个工单,耳机坏了", "expect_intent": "订单"}
+{"case_id": "ticket-02-record-issue", "user": "帮我记录一下这个问题", "expect_intent": "订单"}
+{"case_id": "ticket-03-follow-up", "user": "麻烦帮我建个工单,让专人跟进一下", "expect_intent": "订单"}
+{"case_id": "ticket-04-contact-me", "user": "这个问题帮我记录一下,让客服联系我", "expect_intent": "订单"}
+{"case_id": "complaint-01-ticket-plus-complaint", "user": "我要投诉,顺便建个工单", "expect_intent": "投诉"}
+{"case_id": "complaint-02-service-bad", "user": "你们服务太差了,我要投诉!", "expect_intent": "投诉"}
+{"case_id": "policy-01-return-policy", "user": "退货政策是什么?", "expect_intent": "退款退货"}
+{"case_id": "logistics-01-where-is-parcel", "user": "我的包裹到哪了?", "expect_intent": "物流"}
+{"case_id": "product-01-battery-life", "user": "这个耳机续航多久?", "expect_intent": "商品咨询"}
+{"case_id": "chitchat-01-hello", "user": "你好呀", "expect_intent": "闲聊"}

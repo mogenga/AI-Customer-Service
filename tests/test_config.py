@@ -183,3 +183,11 @@ def test_ch07_budget_defaults():
     assert s.safety_margin_tokens == 1800
     assert s.summary_timeout_seconds == 60.0
     assert s.log_file == ""
+
+
+def test_ch08_mcp_defaults():
+    s = Settings(**_base_kwargs())  # 该文件既有封闭构造 helper
+    assert s.mcp_logistics_url == "http://127.0.0.1:8765/mcp"
+    assert s.mcp_after_sales_url == "http://127.0.0.1:8766/mcp"
+    assert s.mcp_tool_list_timeout_seconds == 5.0
+    assert s.mcp_call_timeout_seconds == 10.0

@@ -3,6 +3,11 @@
 trim/model_ctx 留痕/双停止条件/自评闸落池)、tools 节点(suggest_actions 拦截+合法过滤/
 真工具 running-done 事件/超长结果 D11 截断)、route_after_agent 两向路由。
 
+ch08 Task 7:写工具确认流——tools 节点遇到 kind="write" 的 spec 先校验(失败走引擎
+invalid_args 回执与「校验拦下」审计)、合法则暂存 pending_write_tool_call 并给后续调用
+合成 cancelled 回执;ticket_confirm 节点 interrupt 预览卡、resume 确认经引擎
+(confirmed=True)执行、取消经引擎拿「权限拒绝」审计后覆写回执文案。
+
 ch07 契约(Task 10):agent 不再读 messages 键——滑窗源 = 组装产物 model_history
 (层 2 渲染 + 层 1 原文 + 本轮 Human 殿后);本轮 Human 不单独重建,本轮 ReAct 在途
 取 turn_messages[1:](resolve_ctx 追加的首条 Human 剔除);证据/订单数据/梗概从 system
@@ -15,14 +20,18 @@ binds/seen 双观测点——seen 即「实际喂给模型的消息」,拼装顺
 节点并模拟通道合并(messages=add_messages 纯追加、turn_messages=operator.add、其余键
 LastValue 覆盖),不进真图——拓扑连线由组装任务(Task 7)负责。
 """
+import inspect
 import json
 import logging
 from datetime import date
+from typing import Literal
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
+import app.graph.nodes.agent as agent_mod
 from app.core.config import Settings
 from app.core.tokens import count_tokens
 from app.graph.nodes.agent import (
@@ -30,8 +39,10 @@ from app.graph.nodes.agent import (
     _SUGGEST_EMPTY_HINT,
     _SUGGEST_RECORDED,
     make_agent_node,
+    make_ticket_confirm_node,
     make_tools_node,
     route_after_agent,
+    route_after_tools,
     suggest_actions,
 )
 from app.graph.prompts import (
@@ -41,6 +52,7 @@ from app.graph.prompts import (
 )
 from app.graph.state import Toolkit
 from app.services.context_budget import compute_history_budget
+from app.tools.catalog import ToolSpec
 from tests.fakes import ScriptedChatModel
 
 
@@ -554,8 +566,8 @@ async def test_tools_node_emits_running_done_events():
 
 async def test_agent_after_sales_prompt_injects_order_and_evidence():
     """售后路:system = 纯售后人设;订单数据块(单号/状态/商品 qty×title/金额/下单时间/
-    签收日期/今天日期)+ 证据 [n] 块(角标逻辑与知识路同一套)全部进背景块 Human;
-    工具面只绑 suggest_actions——订单已由子流程预取,业务工具即便在 Toolkit 里也不进绑定面。"""
+    签收日期/今天日期)+ 证据 [n] 块(角标逻辑与知识路同一套)全部进背景块 Human。
+    ch08 D16 修订:售后路同样绑全清单 + suggest_actions(只读工具可达),仅超限收敛。"""
     model = ScriptedChatModel(scripted=[AIMessage(content="在 7 天无理由窗口内,可以退 [1]")])
     node = make_agent_node(model, _settings())
     tk = Toolkit([fake_query_order], None, None)
@@ -581,8 +593,8 @@ async def test_agent_after_sales_prompt_injects_order_and_evidence():
     assert date.today().isoformat() in block.content              # spec §5.4:今天日期进注入块
     assert "[1] Q: 七天无理由适用条件" in block.content            # 证据块沿用 [n]=e["n"] 角标
     assert "(score: 0.9)" in block.content
-    # 绑定面恰为单控制工具(业务工具不可达)
-    assert [t.name for t in model.binds[-1]] == [SUGGEST_ACTIONS_NAME]
+    # ch08 D16:售后路绑全清单 + 控制工具(订单/政策证据虽已预取,只读工具仍可达)
+    assert [t.name for t in model.binds[-1]] == ["query_order", SUGGEST_ACTIONS_NAME]
 
 
 async def test_agent_after_sales_unsigned_and_multi_item_rendering():
@@ -704,3 +716,312 @@ async def test_agent_self_check_sinks_on_after_sales_refusal():
     assert reason.startswith("【无法回答】")
     assert cid == "88"
     assert original == "这个能退吗"
+
+
+# ── ch08 Task 7:写工具确认流(tools 节点暂存 / ticket_confirm 节点)──────────────
+
+@tool("create_ticket")
+async def fake_create_ticket(description: str,
+                             ticket_type: Literal["售后", "投诉", "咨询"]) -> str:
+    """创建人工工单(单测假件;kind=write 由 ToolSpec 标)。"""
+    return json.dumps({"ticket_no": "TK-1001", "status": "待处理"}, ensure_ascii=False)
+
+
+@tool("create_ticket_fat")
+async def fake_fat_create_ticket(description: str,
+                                 ticket_type: Literal["售后", "投诉", "咨询"]) -> str:
+    """超长出参的写工具假件(D11 截断测试用;稀疏英文前缀 + 致密中文主体,同 fat_tool)。"""
+    return "word " * 400 + "工单受理记录" * 900
+
+
+def _write_specs() -> dict[str, ToolSpec]:
+    """只读/写两类 spec 的元数据面(business_tools 与之同源同序)。"""
+    return {s.name: s for s in (ToolSpec.make(fake_query_order),
+                                ToolSpec.make(fake_create_ticket, kind="write"))}
+
+
+def make_audit_probe():
+    """审计回调假件(签名 = ToolAuditRepo.log 的关键字参数):记下每次调用。"""
+    calls: list[dict] = []
+
+    async def audit(**kwargs):
+        calls.append(kwargs)
+
+    audit.calls = calls
+    return audit
+
+
+def _patch_interrupt(monkeypatch, resume):
+    """ticket_confirm 的 interrupt 注入口(先例:after_sales 的 _interrupt 间接引用)。"""
+    calls: list = []
+
+    def fake_interrupt(value):
+        calls.append(value)
+        return resume
+
+    monkeypatch.setattr(agent_mod, "_interrupt", fake_interrupt)
+    return calls
+
+
+_PENDING_TICKET = {"name": "create_ticket",
+                   "args": {"description": "耳机坏了,要换新", "ticket_type": "售后"},
+                   "id": "call_2"}
+
+
+async def test_tools_defers_write_and_synthesizes_cancelled_receipts():
+    """Review Focus 2:写工具被暂存,其后的调用合成 cancelled 回执,不进状态丢孤儿。"""
+    tools_node = make_tools_node(_settings())
+    tk = Toolkit([fake_query_order, fake_create_ticket, fake_query_order],
+                 tool_specs=_write_specs())
+    state = {"messages": [AIMessage(content="", tool_calls=[
+        {"name": "query_order", "args": {"order_id": "1001"}, "id": "call_1"},
+        {"name": "create_ticket", "args": {"description": "耳机坏了,要换新",
+                                           "ticket_type": "售后"}, "id": "call_2"},
+        {"name": "query_order", "args": {"order_id": "1002"}, "id": "call_3"}])]}
+    writer: list[dict] = []
+    out = await tools_node(state, _config(tk), writer.append)
+
+    assert out["pending_write_tool_call"]["name"] == "create_ticket"
+    assert out["pending_write_tool_call"]["id"] == "call_2"
+    ids = {m.tool_call_id: m for m in out["messages"]}
+    assert "已转建单确认" in ids["call_3"].content      # 后续调用被合成回执
+    assert json.loads(ids["call_3"].content)["error"] == "cancelled"
+    assert "call_2" not in ids                          # 写工具本身不出回执,等确认节点
+    assert "1001" in ids["call_1"].content              # 之前的只读调用照常执行
+    # 状态帧只覆盖真执行的那一个只读调用;写工具与后续调用零帧(未发生调用)
+    assert writer == [{"type": "tool", "name": "query_order", "status": "running"},
+                      {"type": "tool", "name": "query_order", "status": "done", "ok": True}]
+
+
+async def test_tools_write_defer_then_no_remaining_calls():
+    """写工具是最后一个调用 → 只暂存,无合成回执;pending 落 state,后续路由去确认节点。"""
+    tools_node = make_tools_node(_settings())
+    tk = Toolkit([fake_create_ticket], tool_specs=_write_specs())
+    state = {"messages": [AIMessage(content="", tool_calls=[dict(_PENDING_TICKET)])]}
+    writer: list[dict] = []
+    out = await tools_node(state, _config(tk), writer.append)
+
+    assert out["pending_write_tool_call"] == _PENDING_TICKET
+    assert out["messages"] == [] and out["turn_messages"] == []   # 本次零回执
+    assert writer == []
+    assert route_after_tools(out) == "ticket_confirm"
+    assert route_after_tools({"pending_write_tool_call": None}) == "agent"
+
+
+async def test_tools_invalid_write_args_rejected_without_preview():
+    """写工具参数不合法 → 回 invalid_args,不暂存(不弹卡片)。"""
+    tools_node = make_tools_node(_settings())
+    tk = Toolkit([fake_create_ticket], tool_specs=_write_specs())
+    state = {"messages": [AIMessage(content="", tool_calls=[
+        {"name": "create_ticket", "args": {"description": "耳机坏了", "ticket_type": "退款"},
+         "id": "call_2"}])]}
+    writer: list[dict] = []
+    out = await tools_node(state, _config(tk), writer.append)
+
+    assert out["pending_write_tool_call"] is None       # 不暂存,不弹卡片
+    (tmsg,) = out["messages"]
+    payload = json.loads(tmsg.content)
+    assert payload["error"] == "invalid_args"
+    assert "ticket_type" in payload["detail"]           # 中文逐字段说明(引擎同一口径)
+    assert tmsg.tool_call_id == "call_2"
+    assert writer == []                                 # 工具零调用,不发状态帧
+    assert route_after_tools(out) == "agent"            # 回 agent,不进确认节点
+
+
+async def test_tools_invalid_write_args_audited_as_validation_blocked():
+    """校验失败走引擎路径:审计一条「校验拦下」,工具本体零调用。"""
+    audit = make_audit_probe()
+    tools_node = make_tools_node(_settings(), audit=audit)
+    tk = Toolkit([fake_create_ticket], tool_specs=_write_specs())
+    state = {"messages": [AIMessage(content="", tool_calls=[
+        {"name": "create_ticket", "args": {"description": "耳机坏了", "ticket_type": "退款"},
+         "id": "call_2"}])]}
+    await tools_node(state, _config(tk, cid="7"), [].append)
+
+    (row,) = audit.calls
+    assert row["status"] == "校验拦下"
+    assert row["tool_name"] == "create_ticket" and row["tool_source"] == "builtin"
+    assert row["conversation_id"] == "7" and row["tool_call_id"] == "call_2"
+
+
+async def test_tools_audit_kwargs_forwarded_for_model_calls():
+    """审计接线:模型发起的只读调用经引擎落一条「成功」,kwargs 与 ToolAuditRepo.log
+    逐字对齐(conversation_id 取 thread_id;来源/参数/结果摘要齐全)。"""
+    audit = make_audit_probe()
+    tools_node = make_tools_node(_settings(), audit=audit)
+    tk = Toolkit([fake_query_order], tool_specs=_write_specs())
+    state = {"messages": [AIMessage(content="", tool_calls=[
+        {"name": "query_order", "args": {"order_id": "1001"}, "id": "call_1"}])]}
+    await tools_node(state, _config(tk, cid="7"), [].append)
+
+    (row,) = audit.calls
+    assert set(row) == {"conversation_id", "tool_call_id", "tool_name", "tool_source",
+                        "mcp_server", "arguments", "result_summary", "status",
+                        "error_message", "retry_count", "duration_ms"}
+    assert row["conversation_id"] == "7" and row["tool_call_id"] == "call_1"
+    assert row["tool_source"] == "builtin" and row["mcp_server"] is None
+    assert row["arguments"] == {"order_id": "1001"}
+    assert row["status"] == "成功" and row["retry_count"] == 0
+    assert "已发货" in row["result_summary"] and row["error_message"] is None
+
+
+async def test_tools_mcp_timeout_override_face(monkeypatch):
+    """超时覆盖表:MCP 工具用 mcp_call_timeout_seconds,内置回落 tool_timeout_seconds
+    (query_faq 类长工具不在本节点工具面,不加覆盖)。"""
+    seen: list[dict] = []
+    real_registry = agent_mod.ToolRegistry
+
+    class _SpyRegistry(real_registry):
+        def __init__(self, tools, *args, **kwargs):
+            seen.append({"timeouts": kwargs.get("timeouts"), "specs": kwargs.get("specs"),
+                         "audit": kwargs.get("audit")})
+            super().__init__(tools, *args, **kwargs)
+
+    monkeypatch.setattr(agent_mod, "ToolRegistry", _SpyRegistry)
+    mcp_specs = {**_write_specs(),
+                 "query_logistics": ToolSpec(
+                     name="query_logistics", description="查询物流", parameters={"type": "object"},
+                     kind="read", source="mcp", mcp_server="logistics",
+                     tool=fake_query_order)}
+    settings = _settings(mcp_call_timeout_seconds=12.5)
+    tools_node = make_tools_node(settings, audit="AUDIT")
+    tk = Toolkit([fake_create_ticket], tool_specs=mcp_specs)
+    state = {"messages": [AIMessage(content="", tool_calls=[dict(_PENDING_TICKET)])]}
+    await tools_node(state, _config(tk), [].append)
+
+    (call,) = seen
+    assert call["timeouts"] == {"query_logistics": 12.5}   # 内置工具无覆盖(回落通用超时)
+    assert call["specs"] is tk.tool_specs                   # 元数据面原样透传
+    assert call["audit"] == "AUDIT"
+
+
+async def test_ticket_confirm_executes_on_confirmed(monkeypatch):
+    """resume {"confirmed": True} → 引擎 confirmed=True → ToolMessage 回灌,清空 pending。"""
+    calls = _patch_interrupt(monkeypatch, {"confirmed": True})
+    audit = make_audit_probe()
+    node = make_ticket_confirm_node(_settings(), audit=audit)
+    tk = Toolkit([fake_create_ticket], tool_specs=_write_specs())
+    out = await node({"pending_write_tool_call": dict(_PENDING_TICKET)}, _config(tk, cid="7"))
+
+    assert calls == [{"type": "ticket_preview", "ticket_type": "售后",
+                      "description": "耳机坏了,要换新"}]
+    (tmsg,) = out["messages"]
+    assert tmsg.tool_call_id == "call_2"
+    assert "TK-1001" in tmsg.content                    # 引擎真执行了写工具
+    assert out["turn_messages"] == out["messages"]
+    assert out["pending_write_tool_call"] is None
+    (row,) = audit.calls
+    assert row["status"] == "成功" and row["tool_name"] == "create_ticket"
+
+
+async def test_ticket_confirm_rejects_on_cancel(monkeypatch):
+    """resume {"confirmed": False} / 垃圾 → ToolMessage 取消话术 + 审计「权限拒绝」。"""
+    for resume in ({"confirmed": False}, {"confirmed": "true"}, {}, None, "junk"):
+        _patch_interrupt(monkeypatch, resume)
+        audit = make_audit_probe()
+        node = make_ticket_confirm_node(_settings(), audit=audit)
+        tk = Toolkit([fake_create_ticket], tool_specs=_write_specs())
+        out = await node({"pending_write_tool_call": dict(_PENDING_TICKET)}, _config(tk))
+
+        (tmsg,) = out["messages"]
+        assert tmsg.tool_call_id == "call_2"
+        assert tmsg.content == "用户取消了本次建单,未创建工单"
+        assert out["pending_write_tool_call"] is None
+        assert out["turn_messages"] == out["messages"]
+        (row,) = audit.calls                           # 单一审计路径:引擎写的那一条
+        assert row["status"] == "权限拒绝"
+        assert row["tool_name"] == "create_ticket"
+
+
+async def test_ticket_confirm_truncates_confirmed_result_only(monkeypatch):
+    """D11 同一口径:确认路径的真写工具结果同样入 state 前截断;取消路径是合成短文本,
+    不经截断(阈值压到 5 token,回执仍逐字原样)。"""
+    _patch_interrupt(monkeypatch, {"confirmed": True})
+    node = make_ticket_confirm_node(_settings(tool_result_max_tokens=100))
+    fat_specs = {"create_ticket_fat": ToolSpec.make(fake_fat_create_ticket, kind="write")}
+    tk_fat = Toolkit([fake_fat_create_ticket], tool_specs=fat_specs)
+    pending_fat = {"name": "create_ticket_fat", "args": dict(_PENDING_TICKET["args"]),
+                   "id": "call_fat"}
+    out = await node({"pending_write_tool_call": pending_fat}, _config(tk_fat))
+    (tmsg,) = out["messages"]
+    assert tmsg.content.endswith("…[截断]")
+    assert count_tokens(tmsg.content) <= 100
+
+    # 取消路径不截断:阈值 5 低于取消话术 token 数,回执仍逐字原样
+    _patch_interrupt(monkeypatch, {"confirmed": False})
+    node2 = make_ticket_confirm_node(_settings(tool_result_max_tokens=5))
+    tk = Toolkit([fake_create_ticket], tool_specs=_write_specs())
+    out2 = await node2({"pending_write_tool_call": dict(_PENDING_TICKET)}, _config(tk))
+    assert out2["messages"][0].content == "用户取消了本次建单,未创建工单"
+
+
+async def test_ticket_confirm_no_writer_before_interrupt(monkeypatch):
+    """interrupt 前零 writer(复用 ch06 订单卡片的探针写法):签名无 writer,返回值只含
+    state 键,且事件面一张帧都不发。"""
+    node = make_ticket_confirm_node(_settings())
+    assert list(inspect.signature(node).parameters) == ["state", "config"]
+
+    seen: list = []
+
+    def boom_registry(*args, **kwargs):     # 无 pending 时压根不该建引擎
+        seen.append((args, kwargs))
+        raise AssertionError("pending 为空时不应构造 ToolRegistry")
+
+    monkeypatch.setattr(agent_mod, "ToolRegistry", boom_registry)
+    out = await node({"pending_write_tool_call": None}, _config(Toolkit([], None, None)))
+    assert out == {"pending_write_tool_call": None}
+    assert seen == []
+
+
+@pytest.mark.parametrize("raw_id, expected", [
+    ("call_2", "call_2"), (7, "7"), (7.5, "7.5"), (None, ""), ({"a": 1}, ""), (["x"], ""),
+])
+async def test_ticket_confirm_normalizes_non_scalar_id(monkeypatch, raw_id, expected):
+    """same-shape id 加固(Task 5 复审):非标量 id 不得让 ToolMessage 构造抛穿——
+    str 原样、int/float 强转、其余兜空串。"""
+    _patch_interrupt(monkeypatch, {"confirmed": True})
+    node = make_ticket_confirm_node(_settings())
+    tk = Toolkit([fake_create_ticket], tool_specs=_write_specs())
+    pending = {"name": "create_ticket", "args": dict(_PENDING_TICKET["args"]), "id": raw_id}
+    out = await node({"pending_write_tool_call": pending}, _config(tk))
+    (tmsg,) = out["messages"]
+    assert tmsg.tool_call_id == expected
+
+
+async def test_tools_non_string_name_does_not_crash():
+    """name 非字符串(dict/list 不可哈希)时 spec 查找不抛:按无 spec 当只读交引擎,
+    由引擎的 unknown_tool 兜底回执(永不抛出契约)。"""
+    tools_node = make_tools_node(_settings())
+    tk = Toolkit([fake_query_order], tool_specs=_write_specs())
+    msg = AIMessage.model_construct(content="", tool_calls=[
+        {"name": {"x": 1}, "args": {}, "id": "call_n"}])
+    out = await tools_node({"messages": [msg]}, _config(tk), [].append)
+
+    (tmsg,) = out["messages"]
+    assert json.loads(tmsg.content)["error"] == "unknown_tool"
+    assert out["pending_write_tool_call"] is None
+
+
+@pytest.mark.parametrize("raw_id, expected", [
+    ("call_9", "call_9"), (9, "9"), (9.5, "9.5"), (None, ""), ({"a": 1}, ""),
+])
+async def test_tools_synthetic_receipts_normalize_id(raw_id, expected):
+    """synthetic ToolMessage 的 id 归一:写工具后的 cancelled 回执与 suggest_actions
+    回执都按 str/int/float → str、其余 → "" 的同一口径归一(非标量构造不抛)。"""
+    tools_node = make_tools_node(_settings())
+    tk = Toolkit([fake_create_ticket], tool_specs=_write_specs())
+
+    # cancelled 回执(写工具之后排着的调用)
+    write = {"name": "create_ticket", "args": dict(_PENDING_TICKET["args"]), "id": "call_1"}
+    trailing = {"name": "query_order", "args": {"order_id": "1001"}, "id": raw_id}
+    msg = AIMessage.model_construct(content="", tool_calls=[write, trailing])
+    out = await tools_node({"messages": [msg]}, _config(tk), [].append)
+    (tmsg,) = out["messages"]
+    assert tmsg.tool_call_id == expected
+
+    # suggest_actions 拦截回执
+    suggest = {"name": SUGGEST_ACTIONS_NAME, "args": {"options": ["human"]}, "id": raw_id}
+    msg2 = AIMessage.model_construct(content="", tool_calls=[suggest])
+    out2 = await tools_node({"messages": [msg2]}, _config(Toolkit([], None, None)), [].append)
+    assert out2["messages"][0].tool_call_id == expected
+

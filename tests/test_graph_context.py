@@ -61,7 +61,7 @@ def _squeezed_settings(**over) -> Settings:
 
 
 def _input(message: str) -> dict:
-    """input 显式给全二十三键(ch07 服务层同款;三键初值由 assemble_ctx 图内整键覆盖)。"""
+    """input 显式给全二十四键(ch07 服务层同款;三键初值由 assemble_ctx 图内整键覆盖)。"""
     return {
         "messages": [HumanMessage(message)],
         "user_message": message,
@@ -86,6 +86,7 @@ def _input(message: str) -> dict:
         "ctx_summary": "",
         "model_history": [],
         "ctx_meta": {},
+        "pending_write_tool_call": None,
     }
 
 
@@ -404,7 +405,10 @@ async def test_graph_service_seed_is_untrimmed():
     store = InMemorySessionStore()
     graph = build_graph(llm=agent_model, settings=_settings(), store=store,
                         checkpointer=InMemorySaver(), intent_llm=intent_model)
-    service = GraphChatService(graph, store, _settings(), lambda cid, msg: Toolkit([], None, None))
+    async def _empty_toolkit(cid, msg):
+        return Toolkit([], None, None)
+
+    service = GraphChatService(graph, store, _settings(), _empty_toolkit)
 
     seed: list = []
     for i in range(20):

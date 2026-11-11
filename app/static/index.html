@@ -441,6 +441,48 @@
     border-color: var(--ink-soft);
   }
 
+  /* ── 工单预览卡(ch08):写工具 create_ticket 的前端确认卡 ──
+     Agent 凑齐信息发起建单 → 后端 interrupt 推 ticket_preview 帧 → 本卡挂当前气泡;
+     点「确认提交」才 resume 放行落库,点「取消」不执行、审计记「权限拒绝」。 */
+  .ticket-preview {
+    display: block;
+    width: 100%;
+    margin-top: 10px;
+    padding: 10px 12px;
+    background: var(--white);
+    border: 2px solid var(--orange);
+    box-shadow: 3px 3px 0 var(--orange-soft);
+  }
+  .ticket-preview .tp-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .ticket-preview .tp-label {
+    font-family: var(--mono);
+    font-size: 12px;
+    letter-spacing: 1px;
+    color: var(--orange-deep);
+  }
+  .ticket-preview .tp-type {
+    font-style: normal;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--ink-soft);
+    background: #F4EFE5;
+    border: 1px solid var(--line);
+    padding: 1px 6px;
+  }
+  .ticket-preview .tp-desc {
+    display: block;
+    font-size: 13.5px;
+    font-weight: 700;
+    margin-top: 6px;
+    white-space: pre-wrap;
+  }
+  .ticket-preview .tp-actions { display: flex; gap: 8px; margin-top: 10px; }
+  .ticket-preview .tp-actions .act-btn { flex: 1; margin: 0; }
+  /* 确认/取消后的终态视觉(resolveTicketPreview 加类):已确认高亮,已取消褪色 */
+  .ticket-preview.confirmed { border-color: var(--orange-deep); background: var(--orange-soft); }
+  .ticket-preview.cancelled { opacity: .55; }
+
   /* ── 退款表单(ch06):「申请退款」按钮组下方展开的内联表单 ── */
   .refund-form {
     display: flex;
@@ -1055,7 +1097,93 @@
     pausedAi = null;
     ai.paused = false;
     for (const card of ai.box.querySelectorAll(".order-card")) card.disabled = true;
-    addSysNote("已取消待选订单");
+    for (const btn of ai.box.querySelectorAll(".ticket-preview .act-btn")) btn.disabled = true;
+    addSysNote("已取消待确认的操作");
+  }
+
+  /* ══ ch08:工单预览卡(ticket_preview 帧)══════════════════════════════
+     Agent 明确收到建单请求且信息齐全 → 工具调用被确认节点拦下,interrupt 推
+     ticket_preview(工单类型 + 问题描述)→ 本卡挂当前气泡并暂停;点「确认提交」
+     带 resume {confirmed:true} 续跑(落 tickets 表,回复里带工单号);点「取消」
+     resume {confirmed:false},后端不执行、审计记「权限拒绝」。与订单卡片共用
+     pausedAi 暂停态(同一暂停轮至多一种卡片)。 */
+
+  function mountTicketPreview(ai, ev) {
+    const preview = document.createElement("div");
+    preview.className = "ticket-preview";
+    const top = document.createElement("span");
+    top.className = "tp-top";
+    const label = document.createElement("b");
+    label.className = "tp-label";
+    label.textContent = "工单预览";
+    const type = document.createElement("i");
+    type.className = "tp-type";
+    type.textContent = String(ev.ticket_type ?? "—");
+    top.append(label, type);
+    const desc = document.createElement("span");
+    desc.className = "tp-desc";
+    desc.textContent = String(ev.description ?? "—");
+    const actions = document.createElement("div");
+    actions.className = "tp-actions";
+    const confirmBtn = document.createElement("button");
+    confirmBtn.type = "button";
+    confirmBtn.className = "act-btn";
+    confirmBtn.textContent = "确认提交";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "act-btn";
+    cancelBtn.textContent = "取消";
+    confirmBtn.addEventListener("click", () => resolveTicketPreview(ai, preview, true));
+    cancelBtn.addEventListener("click", () => resolveTicketPreview(ai, preview, false));
+    actions.append(confirmBtn, cancelBtn);
+    preview.append(top, desc, actions);
+    pausedAi = ai;
+    ai.box.appendChild(preview);
+    scrollBottom(false);
+    return true;
+  }
+
+  // 确认/取消共用的 resume 渲染:清正文与收尾残留,带 resume {confirmed:bool} 续跑
+  async function resolveTicketPreview(ai, preview, confirmed) {
+    if (streaming) return;
+    if (!conversationId) { addSysNote("工单确认已失效,请重新发起"); return; }
+
+    pausedAi = null;
+    ai.paused = false;
+    for (const b of preview.querySelectorAll(".act-btn")) b.disabled = true;
+    preview.classList.add(confirmed ? "confirmed" : "cancelled");
+
+    addBubble("user", confirmed ? "确认提交工单" : "取消建单");
+
+    ai.raw = "";
+    ai.body.innerHTML = "";
+    delete ai.body.evidenceMap;
+    ai.lowConf = false;
+    ai.evidence = null;
+    ai.finished = false;
+    ai.errored = false;
+    ai.isResume = true;
+    ai.box.classList.remove("error", "refused");
+    for (const sel of [".cursor", ".fb-group", ".lowconf-note", ".refuse-note", ".refund-form"]) {
+      for (const el of ai.box.querySelectorAll(sel)) el.remove();
+    }
+
+    viewSeq++;
+    streaming = true;
+    sendEl.disabled = true;
+    try {
+      await streamTurn(ai, {
+        conversation_id: conversationId,
+        message: confirmed ? "确认提交工单" : "取消建单",  // 仅前端展示,不入图状态
+        user_id: guestId,
+        resume: { confirmed },
+      });
+    } finally {
+      streaming = false;
+      sendEl.disabled = false;
+      inputEl.focus();
+      scrollBottom(false);
+    }
   }
 
   // order_options.items → .order-list 卡片组(订单号/状态/标题/金额/签收,
@@ -1528,6 +1656,11 @@
               // 流关闭收尾见下方:暂停轮不 finishAiTurn
               received = true;
               if (mountOrderCards(ai, Array.isArray(ev.items) ? ev.items : [])) ai.paused = true;
+            } else if (ev.type === "ticket_preview") {
+              // ch08:写工具被确认节点拦下,图挂起等用户确认建单(工单类型 + 问题描述);
+              // 与订单卡片同款暂停语义,点确认/取消后 resume 续跑
+              received = true;
+              if (mountTicketPreview(ai, ev)) ai.paused = true;
             } else if (ev.type === "low_conf") {
               // G3:检索闸已落池 → 只钉「当前流式气泡」的回合标记(多轮各挂各的),
               // 真正的提示在 finishAiTurn 一次性渲染

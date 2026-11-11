@@ -13,7 +13,9 @@ from app.repositories.tickets import TicketRepo
 def make_create_ticket(session_factory: async_sessionmaker[AsyncSession], conversation_id: int):
     @tool
     async def create_ticket(description: str, ticket_type: Literal["售后", "投诉", "咨询"]) -> str:
-        """创建人工工单(转人工)。用户明确要求人工客服、或你无法处理其诉求时调用。
+        """创建人工工单(转人工)。仅当客户明确要求建工单时调用。
+        description 与 ticket_type 必须齐全,缺哪样就先追问客户补齐,绝不编造;
+        调用后前端会弹工单预览卡,客户确认后才真正提交;客户取消则如实告知本次未建单,不要重复发起。
         Args:
           description: 问题/诉求描述,转述用户原话要点
           ticket_type: 工单类型:售后 / 投诉 / 咨询

@@ -53,10 +53,12 @@ def test_knowledge_prompt_keeps_marker_and_citation_rules():
     assert "一般规则" not in AGENT_KNOWLEDGE_SYSTEM_PROMPT   # ch04 禁令不回潮
 
 
-def test_agent_prompts_declare_suggest_actions_not_create_ticket():
+def test_agent_prompts_expose_create_ticket_and_keep_suggest_actions():
+    # ch05 起「绝不自行建单」;ch08 D8 起 create_ticket 挂回 Agent 工具面(唯一写工具),
+    # 三路 prompt 同时保留 suggest_actions(投诉/建议转人工的建单出口仍走前端按钮老路)
     for p in (AGENT_KNOWLEDGE_SYSTEM_PROMPT, AGENT_BUSINESS_SYSTEM_PROMPT,
               AGENT_AFTER_SALES_SYSTEM_PROMPT):
-        assert "suggest_actions" in p and "create_ticket" not in p
+        assert "suggest_actions" in p and "create_ticket" in p
 
 
 def test_valid_actions_include_refund():
@@ -122,8 +124,9 @@ def test_after_sales_fixed_replies():
     assert ORDER_NOT_FOUND_REPLY.startswith("【无法回答】")
 
 
-def test_state_declares_all_twenty_three_keys():
-    """ch07 起二十三键:原二十键 + assemble_ctx 产 ctx 三键(整键覆盖、无 reducer)。"""
+def test_state_declares_all_twenty_four_keys():
+    """ch08 起二十四键:ch07 的二十三键(原二十键 + assemble_ctx 产 ctx 三键,整键覆盖、
+    无 reducer)+ pending_write_tool_call(写工具确认流暂存,整键覆盖、无 reducer)。"""
     assert set(ChatGraphState.__annotations__) == {
         "messages", "user_message", "resolved_question", "intent", "intent_confidence",
         "route", "evidence", "evidence_ok", "evidence_pooled", "reply_text",
@@ -131,6 +134,7 @@ def test_state_declares_all_twenty_three_keys():
         "after_sales_scope", "order_id", "order_data", "order_lookup_ok",
         "expanded_queries", "after_sales_cancelled",
         "ctx_summary", "model_history", "ctx_meta",
+        "pending_write_tool_call",
     }
 
 
@@ -147,6 +151,7 @@ def test_toolkit_defaults():
     assert kit.low_conf_sink is None
     assert kit.after_sales_retrieve is None     # ch06 尾部追加,缺省 None
     assert kit.order_options is None
+    assert kit.tool_specs is None               # ch08 尾部追加,缺省 None
 
 
 def test_toolkit_positional_call_stays_compatible():

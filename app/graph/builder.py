@@ -25,7 +25,9 @@
                                                                │      │    (订单相关:扩写+多路检索;
                                                                │      │     政策:query_faq 单路)
                                                                │      └─► after_sales_cancel_reply ──► log_turn
-    agent ⇄ tools   ReAct 环:agent ─(有 tool_calls,route_after_agent)→ tools ─(回灌)→ agent ─(收敛)─┘
+    agent ⇄ tools   ReAct 环:agent ─(有 tool_calls,route_after_agent)→ tools ─(只读批,route_after_tools)→ agent
+                    写工具批:tools ─(route_after_tools,暂存待确认)→ ticket_confirm(interrupt 预览卡)→ agent
+                                                                              agent ─(收敛)→ log_turn
     complaint_reply / chitchat_reply / fallback_reply / after_sales_cancel_reply ──────────────► log_turn ──► END
 
 模型装配:指代消解/意图识别/主力 Agent/Query 扩写各自独立注入——intent_llm 缺省取
@@ -52,7 +54,14 @@ from app.graph.nodes.after_sales import (
     route_after_pick,
     route_after_slot,
 )
-from app.graph.nodes.agent import make_agent_node, make_tools_node, route_after_agent
+from app.graph.nodes.agent import (
+    TICKET_CONFIRM_NODE,
+    make_agent_node,
+    make_ticket_confirm_node,
+    make_tools_node,
+    route_after_agent,
+    route_after_tools,
+)
 from app.graph.nodes.context import make_assemble_ctx
 from app.graph.nodes.preprocess import (
     make_classify_intent,
@@ -72,8 +81,11 @@ def build_graph(*, llm: BaseChatModel, settings: Settings, store: SessionStore,
                 resolve_llm: BaseChatModel | None = None,
                 intent_small_llm: BaseChatModel | None = None,
                 expand_llm: BaseChatModel | None = None,
-                ctx_store=None, summarizer=None) -> CompiledStateGraph:
-    """组装并编译整机图(checkpointer 缺省 InMemorySaver:单测/无持久化形态)。"""
+                ctx_store=None, summarizer=None, audit=None) -> CompiledStateGraph:
+    """组装并编译整机图(checkpointer 缺省 InMemorySaver:单测/无持久化形态)。
+
+    audit = 模型发起工具调用的审计回调(签名 = ToolAuditRepo.log 的关键字参数),透传给
+    tools / ticket_confirm 两节点;None = 不审计(单测形态)。"""
     if intent_llm is None:
         intent_llm = llm
     if checkpointer is None:
@@ -95,7 +107,8 @@ def build_graph(*, llm: BaseChatModel, settings: Settings, store: SessionStore,
     builder.add_node("retrieve_knowledge", make_retrieve_knowledge(settings))
     builder.add_node("confidence_gate", confidence_gate)
     builder.add_node("agent", make_agent_node(llm, settings))
-    builder.add_node("tools", make_tools_node(settings))
+    builder.add_node("tools", make_tools_node(settings, audit=audit))
+    builder.add_node(TICKET_CONFIRM_NODE, make_ticket_confirm_node(settings, audit=audit))
     builder.add_node("complaint_reply", complaint_reply)
     builder.add_node("chitchat_reply", chitchat_reply)
     builder.add_node("fallback_reply", fallback_reply)
@@ -118,7 +131,9 @@ def build_graph(*, llm: BaseChatModel, settings: Settings, store: SessionStore,
     builder.add_edge("retrieve_knowledge", "confidence_gate")
     builder.add_conditional_edges("confidence_gate", gate_route)
     builder.add_conditional_edges("agent", route_after_agent)
-    builder.add_edge("tools", "agent")
+    # ch08 D7:写工具暂存 → ticket_confirm 预览卡;只读批 → 回 agent
+    builder.add_conditional_edges("tools", route_after_tools)
+    builder.add_edge(TICKET_CONFIRM_NODE, "agent")
     builder.add_edge("complaint_reply", "log_turn")
     builder.add_edge("chitchat_reply", "log_turn")
     builder.add_edge("fallback_reply", "log_turn")
