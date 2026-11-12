@@ -84,8 +84,14 @@ class GraphChatService:
         return await self.store.get_or_create(cid_hint, user_id)
 
     def _config(self, conversation_id: str, toolkit: Toolkit) -> dict:
-        """每轮 config:thread_id + toolkit + recursion_limit(stream_reply/resume 同款)。"""
+        """每轮 config:thread_id + toolkit + recursion_limit(stream_reply/resume 同款)。
+
+        ch09 观测(D5):run_name="chat-turn" 让每轮在 Langfuse 各成一条 trace;
+        metadata.langfuse_session_id 是 handler 只在根 run 解析的键——同一会话多轮
+        按 session 串起。未挂回调时这两键对 LangGraph 无害。"""
         return {"recursion_limit": _RECURSION_LIMIT,
+                "run_name": "chat-turn",
+                "metadata": {"langfuse_session_id": conversation_id},
                 "configurable": {"thread_id": conversation_id, "toolkit": toolkit}}
 
     async def _discard_pending_interrupt(self, conversation_id: str,

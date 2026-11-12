@@ -67,6 +67,10 @@ ch07 上下文管理装配:
   is_insufficient 时再打 insufficiency_message ERROR——历史连一轮用户原话都装不下
 - 注入语义不变:注入 store 仍全程不碰 DB;注入 chat_model 的单测形态不真外呼,
   且 Summarizer 只在引擎分支构造,测试形态永不建它
+- ch09 观测(装配首段):`build_langfuse(settings)` 三配置齐才构造 client 与 run_inline
+  handler,handler 作为 callbacks 传给 build_graph 编译时挂一次;不齐皆 None——不 import
+  langfuse、不挂回调。lifespan 收尾 `shutdown_langfuse(client)`(flush + shutdown,异常
+  只 WARN,可观测不拦关停)
 """
 import logging
 from collections.abc import Awaitable, Callable
@@ -94,6 +98,7 @@ from app.core.config import Settings, get_settings
 from app.core.jobs import JobRunner, build_default_registry
 from app.core.llm import get_chat_model
 from app.core.logsetup import setup_logging
+from app.core.observability import build_langfuse, shutdown_langfuse
 from app.core.tokens import count_tokens
 from app.db.engine import create_db_engine, create_session_factory
 from app.graph.builder import build_graph
@@ -219,6 +224,11 @@ def create_app(
                 return Toolkit([], None, None)
             toolkit_builder = _empty_toolkit
 
+    # ch09 T10 观测:三配置齐才构造 client + run_inline handler(显式传参,不读 os.environ);
+    # 不齐则皆 None——不 import langfuse、不挂回调,聊天/检索/飞轮完全照常。handler 只在
+    # build_graph 的编译产物上挂一次(与 settings 的 with_config 链式叠加,spec D3)
+    langfuse_client, langfuse_handler = build_langfuse(settings)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         # fail-fast:启动即探活,DB 连不上直接拒启;注入 store 的路径无引擎、自然不 ping
@@ -226,6 +236,8 @@ def create_app(
             async with engine.connect() as conn:
                 await conn.execute(text("SELECT 1"))
         yield
+        # ch09 观测收尾:flush + shutdown(异常只 WARN,可观测是旁路,不拦关停)
+        shutdown_langfuse(langfuse_client)
 
     # ch05 编排:LangGraph 整机图成为 /api/chat 唯一编排(旧 ChatService 手写编排退役)。
     # 图组装零外呼,InMemory 形态也 compile;checkpointer 缺省 InMemorySaver——同进程
@@ -245,6 +257,8 @@ def create_app(
         ctx_store=ctx_store,
         summarizer=summarizer,
         audit=audit_repo.log if audit_repo is not None else None,
+        # ch09 观测:handler 编译时挂一次(逐轮复用);未配置时 None = 不挂
+        callbacks=[langfuse_handler] if langfuse_handler is not None else None,
     )
     # ch08 Task 8:服务层放弃确认补「权限拒绝」审计——与图共用同一个 repo 实例
     chat_service = GraphChatService(graph, store, settings, toolkit_builder,

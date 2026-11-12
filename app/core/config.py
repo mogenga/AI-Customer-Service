@@ -88,6 +88,10 @@ class Settings(BaseSettings):
     # 占位,由 T14 评估集校准回填(校准口径与产物见 spec D10)
     evidence_confidence_threshold: float = 0.5
     flywheel_model: str = ""                 # 飞轮标准化/查重模型;空 → 取 llm_model(spec D13)
+    # Langfuse 自部署观测(T10):三键齐才启用,空 key 一律 disabled(不构造、不挂回调、不 import)
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_base_url: str = "http://localhost:3000"
 
     @property
     def db_url(self) -> URL:

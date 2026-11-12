@@ -546,6 +546,71 @@ async def test_write_tool_cancel_resume_fills_cancel_receipt(monkeypatch):
     assert result["messages"][-1].content.startswith("好的,已取消建单")
 
 
+async def test_build_graph_applies_callbacks_once_and_keeps_state(monkeypatch):
+    """ch09 T10:D3——callbacks 非 None 时编译产物多一次 with_config({"callbacks": [...]})
+    (与 settings 的 with_config 链式叠加,不替换);astream 一轮后 fake handler 至少收到
+    一次 on_chain_start;aget_state 仍返回 StateSnapshot(checkpointer 不受影响)。"""
+    from langchain_core.callbacks import BaseCallbackHandler
+
+    class FakeHandler(BaseCallbackHandler):
+        def __init__(self):
+            self.runs: list[str] = []
+
+        def on_chain_start(self, serialized, inputs, **kwargs):
+            self.runs.append(str((serialized or {}).get("name") or kwargs.get("name")))
+
+    handler = FakeHandler()
+    intent_model = ScriptedChatModel(scripted=[AIMessage(content='{"intent": "闲聊", "confidence": 0.9}')])
+    graph = build_graph(llm=ScriptedChatModel(scripted=[]), settings=_settings(),
+                        store=InMemorySessionStore(), intent_llm=intent_model,
+                        callbacks=[handler])
+    config = _config(Toolkit([], None, None))
+    result = await graph.ainvoke(_input("在吗"), config)
+
+    assert result["intent"] == "闲聊"
+    assert handler.runs                       # 回调真的经编译产物传进图运行
+    snapshot = await graph.aget_state(config)
+    assert snapshot.values["intent"] == "闲聊"  # checkpointer 照常工作(StateSnapshot)
+    assert snapshot.next == ()
+
+
+async def test_graph_without_callbacks_unchanged(monkeypatch):
+    """callbacks=None(缺省):不调 with_config 挂回调——config 里没有 callbacks 键,
+    settings 链照旧在(configurable.settings 仍见);行为与既有拓扑一致。"""
+    from langgraph.pregel import Pregel
+
+    calls: list[dict] = []
+    real_with_config = Pregel.with_config
+
+    def spy_with_config(self, config=None, **kwargs):
+        calls.append(dict(config or {}))
+        return real_with_config(self, config, **kwargs)
+
+    monkeypatch.setattr(Pregel, "with_config", spy_with_config)
+    settings = _settings()
+    graph = build_graph(llm=ScriptedChatModel(scripted=[]), settings=settings,
+                        store=InMemorySessionStore(),
+                        intent_llm=ScriptedChatModel(scripted=[
+                            AIMessage(content='{"intent": "闲聊", "confidence": 0.9}')]))
+
+    assert all("callbacks" not in cfg for cfg in calls)
+    assert calls == [{"configurable": {"settings": settings}}]
+    assert graph.config["configurable"]["settings"] is settings
+
+
+async def test_graph_with_callbacks_chains_settings_config():
+    """callbacks 形态下 settings 仍在编译产物 config 里(两次 with_config 合并,不替换)。"""
+    from langchain_core.callbacks import BaseCallbackHandler
+
+    handler = BaseCallbackHandler()
+    settings = _settings()
+    graph = build_graph(llm=ScriptedChatModel(scripted=[]), settings=settings,
+                        store=InMemorySessionStore(), callbacks=[handler])
+
+    assert graph.config["configurable"]["settings"] is settings
+    assert graph.config["callbacks"] == [handler]
+
+
 async def test_read_tool_round_trip_skips_ticket_confirm(monkeypatch):
     """只读调用不触发确认节点:tools →(route_after_tools)→ agent 直线回灌。"""
     calls = _patch_interrupt(monkeypatch, {"confirmed": True})
