@@ -371,6 +371,11 @@ def create_app(
         """知识库录入页(材料清单/切块预览/手工录入/向量化补 Pending/检索自测)。"""
         return FileResponse(Path(__file__).parent / "static" / "kb.html")
 
+    @app.get("/review", include_in_schema=False)
+    async def review() -> FileResponse:
+        """审核后台(ch09:待审队列/通过驳回/评估趋势/意图成本,数据全走 /api/review/*)。"""
+        return FileResponse(Path(__file__).parent / "static" / "review.html")
+
     # 页面只是静态文件,InMemory 形态也挂;数据接口未挂载时页面容错显示「去跑一次」
     @app.get("/rag-eval", include_in_schema=False)
     async def rag_eval() -> FileResponse:

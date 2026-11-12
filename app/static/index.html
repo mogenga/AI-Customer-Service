@@ -991,8 +991,28 @@
       down.disabled = true;
       note.textContent = "已反馈";
     };
+    // ch09:👎 接后端 POST /api/feedback(落池 + 飞轮);成功才锁定按钮,
+    // 失败保留可重试(不点亮 sel、不禁用),👍 仍是纯前端「已反馈」
+    async function pickDown() {
+      if (up.disabled) return;
+      down.disabled = true;
+      note.textContent = "提交中…";
+      try {
+        const r = await fetch("/api/feedback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ conversation_id: conversationId || "", question: ai.userText || "" }),
+        });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        pick(down);
+        note.textContent = "已反馈,我们会补充知识";
+      } catch (err) {
+        down.disabled = false;            // 允许重点
+        note.textContent = "反馈提交失败,请稍后再试";
+      }
+    }
     up.addEventListener("click", () => pick(up));
-    down.addEventListener("click", () => pick(down));
+    down.addEventListener("click", () => pickDown());
     group.append(up, down, note);
     ai.box.appendChild(group);            // 气泡内左下角(bubble 本就靠左)
   }
