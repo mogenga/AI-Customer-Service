@@ -41,10 +41,12 @@ RAW_FIELDS = {"id", "raw_question", "original_question", "source", "reason",
               "retrieved_chunks", "created_at"}
 
 
-def _settings() -> Settings:
+def _settings(**over) -> Settings:
     """embed_dim=8 与 FakeEmbedder/测试 Milvus 集合对齐;真实 1024 会让向量校验炸。"""
-    return Settings(_env_file=None, llm_base_url="https://x", llm_api_key="k", llm_model="m",
-                    embed_api_key="sk-test", embed_dim=8, embed_batch_size=4)
+    kw = dict(_env_file=None, llm_base_url="https://x", llm_api_key="k", llm_model="m",
+              embed_api_key="sk-test", embed_dim=8, embed_batch_size=4)
+    kw.update(over)
+    return Settings(**kw)
 
 
 def _client(session_factory, vectorize=None) -> httpx.AsyncClient:
@@ -361,3 +363,32 @@ def test_review_router_mounts_only_in_production_form():
     assert "/api/review/queue" not in in_memory.openapi()["paths"]
     assert "/api/review/eval-runs" not in in_memory.openapi()["paths"]
     assert "/api/review/intent-cost" not in in_memory.openapi()["paths"]
+
+
+async def test_langfuse_link_hidden_when_unconfigured():
+    """未配置 Langfuse → configured=false 且不给 url(页面据此隐藏入口)。"""
+    async def _kaboom():  # pragma: no cover — 不应被调用
+        raise AssertionError("db 不应被触")
+    app = FastAPI()
+    app.include_router(create_review_router(_kaboom, _settings()))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://t") as http:
+        body = (await http.get("/api/review/langfuse")).json()
+    assert body == {"configured": False, "url": None}
+
+
+async def test_langfuse_link_exposes_base_url_only():
+    """配置齐 → 给出 base_url;响应里不得出现 secret key。"""
+    settings = _settings(langfuse_public_key="pk-lf-test",
+                         langfuse_secret_key="sk-lf-secret",
+                         langfuse_base_url="http://lf.local:3000")
+
+    async def _kaboom():  # pragma: no cover
+        raise AssertionError("db 不应被触")
+    app = FastAPI()
+    app.include_router(create_review_router(_kaboom, settings))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://t") as http:
+        resp = await http.get("/api/review/langfuse")
+    assert resp.json() == {"configured": True, "url": "http://lf.local:3000"}
+    assert "sk-lf-secret" not in resp.text and "pk-lf-test" not in resp.text

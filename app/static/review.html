@@ -134,6 +134,15 @@
   .msg.err { color: var(--error); }
   .hint { font-size: 11.5px; color: var(--muted); }
   .empty { color: var(--muted); font-size: 12px; padding: 8px 2px; }
+  /* Langfuse 外链:header 里与「刷新」同排,配置了才显示 */
+  .lf-link {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 1px;
+    color: var(--ink); text-decoration: none;
+    border: 2.5px solid var(--ink); background: var(--paper);
+    padding: 5px 10px; box-shadow: 2px 2px 0 var(--ink);
+  }
+  .lf-link:hover { background: var(--fur); }
+  .lf-link:active { transform: translate(2px, 2px); box-shadow: none; }
 
   /* ── 表格 ── */
   table { width: 100%; border-collapse: collapse; font-size: 12.5px; background: var(--paper); }
@@ -255,6 +264,8 @@
     <div class="header-right">
       <div class="live"><span class="dot"></span>REVIEW</div>
       <button class="ghost" id="refresh" style="padding:5px 12px">刷新</button>
+      <a class="lf-link" id="lf-link" href="#" target="_blank" rel="noopener noreferrer"
+         hidden>↗ Langfuse</a>
       <nav class="nav" aria-label="页面导航">
         <a class="back" href="/">对话</a>
         <a class="back" href="/kb">知识库</a>
@@ -304,6 +315,7 @@
       <h2><span class="num">3</span>意图成本 <span class="badge blue">近 7 天</span></h2>
       <div class="desc">
         按意图统计 token 花销(数据取自 Langfuse),tokens 降序——第一行就是最烧钱的意图。
+        要展开看单条请求的完整链路,点右上角「↗ Langfuse」。
       </div>
       <div id="cost-body"><div class="empty">读取中…</div></div>
     </section>
@@ -689,6 +701,19 @@ async function loadIntentCost() {
   }
 }
 
+/* Langfuse 跳转:配置了才显示入口;url 只由后端给 base_url,前端不拼密钥 */
+async function loadLangfuseLink() {
+  const link = $("lf-link");
+  try {
+    const data = await api("/langfuse");
+    if (!data.configured || !data.url) { link.hidden = true; return; }
+    link.href = data.url;
+    link.hidden = false;
+  } catch {
+    link.hidden = true;   // 观测是旁路:取不到入口就静默隐藏,不打扰审核
+  }
+}
+
 function renderCost(data) {
   const box = $("cost-body");
   const items = data.items || [];
@@ -745,7 +770,8 @@ $("queue-tabs").addEventListener("click", ev => {
 $("refresh").addEventListener("click", () => loadAll());
 
 async function loadAll() {
-  await Promise.allSettled([loadStats(), loadQueue(), loadEval(), loadIntentCost()]);
+  await Promise.allSettled([loadStats(), loadQueue(), loadEval(), loadIntentCost(),
+                            loadLangfuseLink()]);
 }
 loadAll();
 </script>

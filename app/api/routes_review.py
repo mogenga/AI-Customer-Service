@@ -227,6 +227,16 @@ def create_review_router(
             rows = await EvalRunRepo(s).list_recent(limit=limit)
         return {"items": _eval_run_items(rows)}
 
+    @router.get("/langfuse")
+    async def langfuse_link() -> dict:
+        """Langfuse UI 跳转信息:未配置时 configured=false 且不给 url(前端隐藏入口)。
+
+        只透出 base_url,不带任何密钥——页面拿它拼外链,新窗口打开观测界面。
+        """
+        configured = langfuse_enabled(settings)
+        return {"configured": configured,
+                "url": settings.langfuse_base_url if configured else None}
+
     @router.get("/intent-cost")
     async def intent_cost(days: int = 7) -> dict:
         """按意图的 token 账(近 days 天,夹紧 1..30);机制见 intent_cost 模块 docstring。"""
