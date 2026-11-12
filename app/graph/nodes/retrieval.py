@@ -124,9 +124,9 @@ async def confidence_gate(state: ChatGraphState, config: RunnableConfig) -> dict
        raw_question 取检索问法(消解后才有上下文,与工具闸的 keyword 同栏),
        original_question 取用户原话,retrieved_chunks 取按排名 n 升序的 Top5 快照;
        conversation_id 取 config 注入的 thread_id。
-       返回 evidence_pooled=True;没 sink(sink None)或落池抛错则 False——两种情况都
-       照常拒答,绝不因旁路失败放行。注意 True 的准确语义是「sink 正常返回」:生产
-       sink 是 best-effort、插库异常被其自己吞掉,故 True 不保证库里确有一行。
+       返回 evidence_pooled=True 仅当 sink 回报行确已入库(sink 返回 True);没 sink
+       (sink None)、sink 返回 False(其 best-effort 吞掉了插入失败)或调用抛错都
+       记 False——以上情况都照常拒答,绝不因旁路失败放行,也绝不向用户谎报「已入池」。
 
     阈值取 config 里的 Settings(build_graph 编译时经 .with_config 注入,单测封闭不读
     .env);直接单测闸时 config 无 settings → 落回 get_settings()。
@@ -154,11 +154,11 @@ async def confidence_gate(state: ChatGraphState, config: RunnableConfig) -> dict
         # 标准化/查重有据可依;用户原话另经 original_question 落栏
         raw_question = state.get("resolved_question") or state.get("user_message") or ""
         try:
-            await sink(raw_question, "retrieval_low_conf", reason,
-                       configurable.get("thread_id"),
-                       original_question=state.get("user_message"),
-                       retrieved_chunks=snapshot_evidence(evidence))
-            pooled = True
+            # sink 返回 bool(I1):True 才代表行确已入库;best-effort 吞掉的失败是 False
+            pooled = bool(await sink(raw_question, "retrieval_low_conf", reason,
+                                     configurable.get("thread_id"),
+                                     original_question=state.get("user_message"),
+                                     retrieved_chunks=snapshot_evidence(evidence)))
         except Exception:   # noqa: BLE001 — 落池是旁路,失败只降 flag 不拦拒答
             logger.warning("[node:confidence_gate] 落池失败(不影响拒答) thread_id=%s",
                            configurable.get("thread_id"), exc_info=True)

@@ -26,12 +26,13 @@ from langchain_core.tools import BaseTool
 from langgraph.graph.message import add_messages
 
 # 低置信度落池通道(沿 ch04 落池通道签名;Callable 表达不了
-# keyword-only 增参,用 Protocol 钉全签名)
+# keyword-only 增参,用 Protocol 钉全签名)。返回 bool:True = 行已入库,
+# False = best-effort 吞掉的插入失败——消费方据此决定能否说「已入池」。
 class LowConfSink(Protocol):
     async def __call__(self, raw_question: str, source: str, reason: str,
                        conversation_id: int | str | None = None,
                        *, original_question: str | None = None,
-                       retrieved_chunks: list[dict] | None = None) -> None: ...
+                       retrieved_chunks: list[dict] | None = None) -> bool: ...
 
 
 class ChatGraphState(TypedDict):

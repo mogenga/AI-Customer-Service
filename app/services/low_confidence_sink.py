@@ -8,6 +8,8 @@ original_question(ch04 G4)为 keyword-only 且默认 None:原 4 位置参调用�
 检索闸传用户原话、自评闸可不传(其 raw_question 本就是原话)。
 retrieved_chunks(ch09)同为 keyword-only:落池当轮召回片段快照,没走检索的入口不传 → NULL。
 on_new(ch09)是构造期可选回调:插库成功后收到新行主键(飞轮据此触发),自身异常同样只 warn。
+返回值(终审修复 I1):True = 行确已入库,False = 插入异常被吞——调用方可据此决定
+是否对用户宣称「已入池」;吞错只 warn 的 best-effort 契约不变。
 """
 import logging
 from collections.abc import Callable
@@ -26,7 +28,7 @@ def make_low_conf_sink(session_factory: async_sessionmaker[AsyncSession],
     async def sink(raw_question: str, source: str, reason: str,
                    conversation_id: int | str | None = None,
                    *, original_question: str | None = None,
-                   retrieved_chunks: list[dict] | None = None) -> None:
+                   retrieved_chunks: list[dict] | None = None) -> bool:
         try:
             cid: int | None = None
             if isinstance(conversation_id, int):
@@ -42,11 +44,12 @@ def make_low_conf_sink(session_factory: async_sessionmaker[AsyncSession],
                 )
         except Exception as exc:    # noqa: BLE001 — best-effort 契约,见模块 docstring
             logger.warning("低置信度问题入池失败(不影响主流程) source=%s: %s", source, exc, exc_info=True)
-            return
+            return False
         if on_new is not None:      # 行已入库;回调是旁路,失败只 warn,不能反噬调用方
             try:
                 on_new(rid)
             except Exception as exc:    # noqa: BLE001 — 同 best-effort 契约
                 logger.warning("低置信度入池回调失败(不影响主流程) row_id=%s: %s", rid, exc, exc_info=True)
+        return True
 
     return sink

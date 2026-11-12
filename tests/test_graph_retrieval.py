@@ -19,7 +19,9 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
 from app.core.config import Settings
+from app.graph.nodes.replies import fallback_reply
 from app.graph.nodes.retrieval import confidence_gate, gate_route, make_retrieve_knowledge
+from app.graph.prompts import FALLBACK_REPLY
 from app.graph.state import Toolkit
 from app.services.evidence_confidence import compute_evidence_confidence
 from app.tools.knowledge import _HINT_DRIFT, _HINT_GATE, _HINT_MISS
@@ -76,17 +78,20 @@ def _gate_config(toolkit: Toolkit, cid: str = "c-1") -> RunnableConfig:
 
 
 class RecordingSink:
-    """low_conf_sink 记录器:签名同 make_low_conf_sink 产物(Task 3),只记调用。"""
+    """low_conf_sink 记录器:签名同 make_low_conf_sink 产物(Task 3 + I1 返回 bool),只记调用;
+    默认回报 True(行已入库),模拟「吞掉的插入失败」的子类见 FailSink。"""
 
-    def __init__(self) -> None:
+    def __init__(self, inserted: bool = True) -> None:
+        self.inserted = inserted
         self.calls: list[dict] = []
 
     async def __call__(self, raw_question, source, reason, conversation_id=None, *,
-                       original_question=None, retrieved_chunks=None) -> None:
+                       original_question=None, retrieved_chunks=None) -> bool:
         self.calls.append({"raw_question": raw_question, "source": source, "reason": reason,
                            "conversation_id": conversation_id,
                            "original_question": original_question,
                            "retrieved_chunks": retrieved_chunks})
+        return self.inserted
 
 
 async def test_retrieve_emits_sources_and_evidence():
@@ -373,3 +378,19 @@ async def test_gate_sink_failure_does_not_block_refusal():
 
     assert out == {"evidence_ok": False, "evidence_pooled": False,
                    "evidence_confidence": pytest.approx(0.125)}
+
+
+async def test_gate_sink_reports_false_yields_no_low_conf_frame():
+    """I1:生产 sink 是 best-effort——插入异常被它自己吞掉、返回 False。闸必须据此把
+    evidence_pooled 记 False,fallback_reply 才不会对用户谎报「本题已记入待补知识池」。"""
+    sink = RecordingSink(inserted=False)      # 模拟 make_low_conf_sink 吞掉插入失败
+    state = {"evidence": _LOW_EVIDENCE, "user_message": "代写论文能做吗"}
+    out = await confidence_gate(state, _gate_config(Toolkit([], None, sink)))
+
+    assert out == {"evidence_ok": False, "evidence_pooled": False,
+                   "evidence_confidence": pytest.approx(0.125)}
+    assert len(sink.calls) == 1               # sink 确实被调了(只是没写成)
+
+    writer: list = []
+    await fallback_reply({**state, **out}, _config(Toolkit(), cid="c-9"), writer.append)
+    assert writer == [{"type": "reply", "text": FALLBACK_REPLY, "kind": "fallback"}]  # 无 low_conf 帧

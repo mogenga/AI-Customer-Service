@@ -192,6 +192,26 @@ async def test_feedback_overlong_numeric_cid_pools_as_null(fb_db):
     assert row.conversation_id is None
 
 
+# ── 空问题(I3) ──
+
+
+@pytest.mark.integration
+async def test_feedback_rejects_blank_question(fb_db):
+    """空串/纯空白问题 → 422,且不写任何落池行(否则飞轮永远「原话为空」跳过 = 毒行)。"""
+    graph = _FakeGraph({"user_message": "", "evidence": None})
+    async with _client(fb_db, graph) as http:
+        empty = await http.post("/api/feedback", json={
+            "conversation_id": "c-inmem", "question": ""})
+        blanks = [await http.post("/api/feedback", json={
+            "conversation_id": "c-inmem", "question": q}) for q in ("   ", "\n\t ", " 　 ")]
+
+    assert empty.status_code == 422
+    assert all(r.status_code == 422 for r in blanks)
+    assert "question 不能为空" in blanks[0].json()["detail"]
+    assert await _rows(fb_db) == []
+    assert graph.calls == []          # 校验在回捞之前,不值得为毒行读 checkpoint
+
+
 # ── DB 失败 / on_new ──
 
 

@@ -185,8 +185,37 @@ async def test_approve_writes_chunk_and_flips_status(clean_review_tables, milvus
 
 
 @pytest.mark.integration
-async def test_approve_vectorize_failure_rolls_back(clean_review_tables):
-    """向量化失败 → 502;本次插入的 pending chunk 被删,缺口仍「待审」、答案未落。"""
+async def test_approve_is_idempotent_when_chunk_already_exists(clean_review_tables):
+    """I2:502 重试时上次的块可能仍在(回滚与状态翻转之间崩溃/回滚失败)——同归一化三元组
+    已存在就不再插第二份,向量化照跑(此处 no-op),状态照常翻「通过」。"""
+    factory = clean_review_tables
+    rid = await _seed_queue(factory, question="猫砂盆怎么退")
+    async with factory() as s:
+        [existing_id] = await KnowledgeChunkRepo(s).insert_chunks([
+            KnowledgeChunkORM(category="待补知识", questions="猫砂盆怎么退",
+                              answer="签收后 7 天内可退", section_path="人工审核补充",
+                              content_type="faq", is_key_clause=0, vectorize_status="done")])
+
+    async def ok_vectorize() -> int:
+        return 1
+
+    async with _client(factory, ok_vectorize) as http:
+        r = await http.post(f"/api/review/queue/{rid}/approve",
+                            json={"approved_answer": "  签收后 7 天内可退  "})
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "chunk_ids": []}         # 没插新块
+
+    chunks = await _chunks(factory)
+    assert [c.id for c in chunks] == [existing_id]           # 仍只有原来那一份
+    async with factory() as s:
+        row = await ReviewQueueRepo(s).get(rid)
+    assert (row.review_status, row.approved_answer) == ("通过", "签收后 7 天内可退")
+
+
+@pytest.mark.integration
+async def test_approve_vectorize_failure_rolls_back(clean_review_tables, caplog):
+    """向量化失败 → 502;本次插入的 pending chunk 被删,缺口仍「待审」、答案未落;
+    服务端留下带原始异常栈的 WARNING(M-a:502 本身不带 traceback,排查靠这条日志)。"""
     factory = clean_review_tables
 
     async def failing_vectorize() -> int:
@@ -202,6 +231,11 @@ async def test_approve_vectorize_failure_rolls_back(clean_review_tables):
     async with factory() as s:
         row = await ReviewQueueRepo(s).get(rid)
     assert (row.review_status, row.approved_answer) == ("待审", None)
+
+    warnings = [rec for rec in caplog.records
+                if rec.levelname == "WARNING" and "审核通过向量化失败" in rec.getMessage()]
+    assert warnings and warnings[0].exc_info is not None      # 带原始异常栈
+    assert str(rid) in warnings[0].getMessage()
 
 
 @pytest.mark.integration

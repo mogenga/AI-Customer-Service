@@ -42,7 +42,7 @@ async def test_insert_returns_id_and_persists(clean_lc_tables):
 @pytest.mark.integration
 async def test_sink_writes_via_repo(clean_lc_tables):
     sink = make_low_conf_sink(clean_lc_tables)
-    await sink("你们公司注册在哪", "retrieval_low_conf", "零召回", "c-1")
+    assert await sink("你们公司注册在哪", "retrieval_low_conf", "零召回", "c-1") is True
     async with clean_lc_tables() as s:
         rows = (await s.execute(sa.select(LowConfidenceQuestionORM))).scalars().all()
     assert len(rows) == 1
@@ -115,8 +115,8 @@ async def test_sink_passes_snapshot_and_calls_on_new(monkeypatch):
     monkeypatch.setattr("app.services.low_confidence_sink.LowConfidenceRepo.insert", fake_insert)
     snapshot = [{"n": 1, "chunk_id": 7, "section_path": "退换货", "question": "怎么退",
                  "answer": "七天无理由", "score": 0.42}]
-    await sink("怎么退", "retrieval_low_conf", "零召回", "c-1",
-               original_question="我想退货怎么操作", retrieved_chunks=snapshot)
+    assert await sink("怎么退", "retrieval_low_conf", "零召回", "c-1",
+                      original_question="我想退货怎么操作", retrieved_chunks=snapshot) is True
     assert captured["retrieved_chunks"] == snapshot
     assert new_ids == [42]
 
@@ -124,7 +124,7 @@ async def test_sink_passes_snapshot_and_calls_on_new(monkeypatch):
         raise RuntimeError("db down")
 
     monkeypatch.setattr("app.services.low_confidence_sink.LowConfidenceRepo.insert", boom)
-    await sink("q", "self_check", "r")             # best-effort:不抛
+    assert await sink("q", "self_check", "r") is False   # I1:吞掉的失败要回报 False
     assert new_ids == [42]                         # 插库失败 → on_new 不调用
 
 
@@ -164,5 +164,6 @@ async def test_sink_swallows_errors(caplog, monkeypatch):
     sink = make_low_conf_sink(dummy_factory)
     monkeypatch.setattr("app.services.low_confidence_sink.LowConfidenceRepo.insert", boom)
     with caplog.at_level(logging.WARNING):
-        await sink("q", "self_check", "r")     # 不抛
+        ok = await sink("q", "self_check", "r")    # 不抛
+    assert ok is False                              # I1:失败要能被调用方看见
     assert any("入池失败" in r.getMessage() and "db down" in r.getMessage() for r in caplog.records)

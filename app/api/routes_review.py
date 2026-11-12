@@ -6,6 +6,8 @@
 **两步都成功才置「通过」**。任何一步失败都不能假装通过——没向量化就检索不到,验收 3
 (点通过后同问能答对)会落空。向量化失败删掉本次插入的 pending 块再 502,状态保持
 「待审」可原样重试;回滚本身失败只记 ERROR 带 chunk id 提示人工清理,对外仍是 502。
+重试幂等(I2):插块前按归一化三元组查重,已存在则跳过插入、向量化与置通过照跑——
+502 后重试不会落第二份同内容知识块。向量化「未插块」时传空列表,回滚即 no-op。
 
 详情页要能对着召回片段判断,`retrieved_chunks` 从落池快照原样带出(可能为 NULL)。
 
@@ -28,6 +30,7 @@ from app.db.models import KnowledgeChunkORM
 from app.jobs.vectorize import VectorizeDeps, run_phase_b
 from app.knowledge.embeddings import get_embedder
 from app.knowledge.milvus_store import KnowledgeVectorStore
+from app.knowledge.texts import normalize_text
 from app.repositories.knowledge_chunks import KnowledgeChunkRepo
 from app.repositories.low_confidence import LowConfidenceRepo
 from app.repositories.review_queue import EvalRunRepo, ReviewQueueRepo
@@ -159,17 +162,29 @@ def create_review_router(
         if not answer:
             raise HTTPException(422, "approved_answer 不能为空")
 
+        # I2:重试幂等——502 重试时上次的 pending 块可能仍在(回滚与状态翻转之间崩溃,
+        # 或回滚本身失败)。同三元组已存在就不再插第二份;向量化照跑(已 done 是 no-op)。
+        triple = (normalize_text("待补知识"), normalize_text(row.normalized_question),
+                  normalize_text(answer))
         async with session_factory() as s:
-            chunk_ids = await KnowledgeChunkRepo(s).insert_chunks([
-                KnowledgeChunkORM(
-                    category="待补知识", questions=row.normalized_question, answer=answer,
-                    section_path="人工审核补充", content_type="faq",
-                    is_key_clause=0, vectorize_status="pending",
-                )
-            ])
+            existing = await KnowledgeChunkRepo(s).load_all_triples()
+            if triple in existing:
+                logger.info("[review] 审核通过命中既有知识块(重试幂等),跳过插入 review=%s",
+                            review_id)
+                chunk_ids: list[int] = []
+            else:
+                chunk_ids = await KnowledgeChunkRepo(s).insert_chunks([
+                    KnowledgeChunkORM(
+                        category="待补知识", questions=row.normalized_question, answer=answer,
+                        section_path="人工审核补充", content_type="faq",
+                        is_key_clause=0, vectorize_status="pending",
+                    )
+                ])
         try:
             await run_vectorize()
         except Exception as exc:
+            logger.warning("[review] 审核通过向量化失败 review=%s chunk_ids=%s",
+                           review_id, chunk_ids, exc_info=True)
             try:
                 async with session_factory() as s:
                     await KnowledgeChunkRepo(s).delete_by_ids(chunk_ids)
@@ -218,11 +233,13 @@ def create_review_router(
         days = max(1, min(days, 30))
         if not langfuse_enabled(settings):
             raise HTTPException(503, "Langfuse 未配置(.env 三键),无意图成本可查")
-        client = intent_cost_client
-        if client is None:
-            from langfuse import get_client
-            client = get_client()
         try:
+            # get_client() 也在 try 内:client 构造失败(密钥坏/SDK 不可用)同为观测旁路
+            # 故障,应按文档给 503 而不是裸 500
+            client = intent_cost_client
+            if client is None:
+                from langfuse import get_client
+                client = get_client()
             items = await fetch_intent_cost(client, days=days)
         except Exception as exc:  # noqa: BLE001 —— 观测是旁路,不能变成 500
             logger.warning("[api:review] 意图成本查询失败", exc_info=True)

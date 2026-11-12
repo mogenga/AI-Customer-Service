@@ -741,6 +741,8 @@ env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY PYTHONIOENCODING=u
 > Milvus 原生 BM25(chinese analyzer)+ dense 双路 Top-50 → RRF 融合 → bge-reranker-v2-m3 精排 Top-10;
 > 回答带 [n] 引用角标可点回原文;检索/自评双闸拒答落低置信度问题池;
 > 60 题评估集 × 四策略对比 → `/rag-eval` 报告页(只读产物,不重算)。
+>
+> (注:ch09 于 2026-11-12 追加 D_oob_hard 15 条校准专用题后共 75 题;ch04 报告口径仍取原 50 可答题 + 10 应拒题)
 
 ## 启动前置(必读:一次 schema 迁移)
 
@@ -775,6 +777,7 @@ NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python evals/run_rag_eva
   E 多跳 20;E_multi 为扩集桶,结构校验下限 10),每题标 expect_section +
   expect_points(E_multi 标 expect_sections_all);结构校验:
   `uv run python evals/validate_rag_eval_set.py`(要点逐字在库/判松警告/退出码 0/1)
+  (ch09 于 2026-11-12 追加 D_oob_hard 15 条校准专用题后共 75 题;ch04 报告口径仍取原 50 可答题 + 10 应拒题)
 - 失败语义:单调用超时重试一次,仍失败记「未评上」(不记 0 分);上游全挂时整段 `generation=null` 落半份,
   检索段照常,页面生成区标「本次未完成」,补跑即齐
 - 模型可换:`.env` 的 `LLM_MODEL`(生成/改写)与 `JUDGE_MODEL`(裁判,留空取 LLM_MODEL)

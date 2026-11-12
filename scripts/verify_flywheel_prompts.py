@@ -25,8 +25,9 @@ MAX_QUESTION_CHARS = 200
 PASS_RATIO_MIN = 7          # 标准化 8 条至少过 7 条
 # 口语/情绪词:标准 FAQ 问题里不该出现(prompt 约束「不含口语、语气词或情绪表达」)
 COLLOQUIAL = ("咋", "啥", "呀", "啊", "呗", "啦", "气死", "烦死", "这破", "那个")
-# 句末终止符多于 1 个 = 多句(prompt 要求单句)
-TERMINATORS = ("。", "!", "?", "!", "?", "~")
+# 句末终止符多于 1 个 = 多句(prompt 要求单句);全半角都要认,否则模型吐「！」「？」
+# 时判定器漏判。计数走 set(TERMINATORS) 去重,同一字符不会因表里重复而数两次
+TERMINATORS = ("。", "！", "？", "!", "?", "~")
 
 # (原始口语问题, 核心词同义组:每组至少命中一个才算保义)
 NORMALIZE_SAMPLES = [
@@ -69,7 +70,7 @@ def judge_normalized(raw: str, normalized: str, required: list[list[str]]) -> tu
     hits = [w for w in COLLOQUIAL if w in normalized]
     if hits:
         problems.append(f"含口语情绪词 {hits}")
-    if sum(normalized.count(t) for t in TERMINATORS) > 1:
+    if sum(normalized.count(t) for t in set(TERMINATORS)) > 1:
         problems.append("非单句(多个句末终止符)")
     if normalized == raw:
         problems.append("与原话相同(未标准化)")

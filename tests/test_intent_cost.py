@@ -264,3 +264,19 @@ async def test_endpoint_503_when_query_fails():
         resp = await http.get("/api/review/intent-cost")
     assert resp.status_code == 503
     assert "查询失败" in resp.json()["detail"]
+
+
+async def test_endpoint_503_when_client_construction_fails(monkeypatch):
+    """M-b:get_client() 在 try 外会让构造失败裸奔成 500;已配置但构造失败同样按文档 503。"""
+    import langfuse
+
+    def _boom(*a, **kw):
+        raise RuntimeError("sdk misconfigured")
+
+    monkeypatch.setattr(langfuse, "get_client", _boom)
+    async with _review_client(None, settings=_settings(
+            langfuse_public_key="pk", langfuse_secret_key="sk",
+            langfuse_base_url="http://lf")) as http:
+        resp = await http.get("/api/review/intent-cost")
+    assert resp.status_code == 503
+    assert "查询失败" in resp.json()["detail"]

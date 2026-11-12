@@ -11,6 +11,9 @@
   只 WARN,不影响响应)。
 - 行字段:source=user_feedback、raw_question=original_question=question、
   conversation_id 数字串才转 int(其余 NULL,口径同 sink/ConversationRepo)。
+- question 空串/纯空白 → 422(I3):空问题落库是毒行(飞轮永远「原话为空」跳过),
+  pydantic min_length=1 拦空串、submit 里 strip 后再拦纯空白;conversation_id 空串
+  照旧落 NULL(不崩)。
 - 响应 `{"ok": True, "pooled": True}`;DB 不可用 → 503 统一中文文案(FastAPI 的
   JSONResponse 默认 ensure_ascii=False,中文原样)。
 """
@@ -18,7 +21,7 @@ import logging
 from collections.abc import Callable
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.repositories.low_confidence import LowConfidenceRepo
 from app.services.evidence_confidence import snapshot_evidence
@@ -40,7 +43,9 @@ def create_feedback_router(session_factory, graph, *,
 
     class FeedbackIn(BaseModel):
         conversation_id: str
-        question: str
+        # I3:空串/纯空白是毒行——落库后 _process_one_locked 永远「原话为空」跳过,
+        # 飞轮无从处理。min_length 拦空串,strip 后再拦纯空白(见 submit)。
+        question: str = Field(min_length=1)
 
     async def _recover_snapshot(conversation_id: str, question: str) -> list[dict] | None:
         """尽力回捞当轮召回快照;取不到(无 checkpoint/已换轮/异常)一律 None 照常落池。"""
@@ -59,7 +64,9 @@ def create_feedback_router(session_factory, graph, *,
 
     @router.post("")
     async def submit(body: FeedbackIn) -> dict:
-        """点踩:回捞快照 → 落池 → 触发飞轮;DB 不可用 503。"""
+        """点踩:回捞快照 → 落池 → 触发飞轮;DB 不可用 503。空/纯空白问题 422。"""
+        if not body.question.strip():
+            raise HTTPException(422, "question 不能为空")
         retrieved_chunks = await _recover_snapshot(body.conversation_id, body.question)
         # isdecimal 而非 isdigit:上标数字("²")过 isdigit 却过不了 int()(同 sink 口径);
         # 长度上限同列宽 BIGINT unsigned(20 位):更长的纯数字串会撞 CPython 3.11+ int()
