@@ -741,6 +741,8 @@ env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY PYTHONIOENCODING=u
 > Milvus 原生 BM25(chinese analyzer)+ dense 双路 Top-50 → RRF 融合 → bge-reranker-v2-m3 精排 Top-10;
 > 回答带 [n] 引用角标可点回原文;检索/自评双闸拒答落低置信度问题池;
 > 60 题评估集 × 四策略对比 → `/rag-eval` 报告页(只读产物,不重算)。
+>
+> (注:ch09 于 2026-11-12 追加 D_oob_hard 15 条校准专用题后共 75 题;ch04 报告口径仍取原 50 可答题 + 10 应拒题)
 
 ## 启动前置(必读:一次 schema 迁移)
 
@@ -775,6 +777,7 @@ NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python evals/run_rag_eva
   E 多跳 20;E_multi 为扩集桶,结构校验下限 10),每题标 expect_section +
   expect_points(E_multi 标 expect_sections_all);结构校验:
   `uv run python evals/validate_rag_eval_set.py`(要点逐字在库/判松警告/退出码 0/1)
+  (ch09 于 2026-11-12 追加 D_oob_hard 15 条校准专用题后共 75 题;ch04 报告口径仍取原 50 可答题 + 10 应拒题)
 - 失败语义:单调用超时重试一次,仍失败记「未评上」(不记 0 分);上游全挂时整段 `generation=null` 落半份,
   检索段照常,页面生成区标「本次未完成」,补跑即齐
 - 模型可换:`.env` 的 `LLM_MODEL`(生成/改写)与 `JUDGE_MODEL`(裁判,留空取 LLM_MODEL)
@@ -1069,3 +1072,263 @@ uv run python evals/run_ch08_intent_eval.py   # 建单/投诉请求的意图路�
 - MCP Server 的进程守护/自动重启(本章只演示「加工具仅重启该 Server」的手工流程)
 - 写工具的多步审批/回滚(预览卡只有一次确认,取消即终态)
 - 审计表的归档与保留策略(`tool_audit_logs` 目前只增不删)
+
+---
+
+# ch09 可观测性 + 数据飞轮(Langfuse 全链路 trace + 证据置信闸 + 待审队列 + 评估趋势)
+
+> ch09 给客服系统装上眼睛,再把答不上的问题变成改进燃料:自部署 Langfuse 接 LangGraph
+> 编译产物(回调只挂一次),每轮请求可展开完整 trace;ch05 的「证据非空即过」升级为图级
+> 证据置信闸;三个落池入口经飞轮进待审队列,人工通过即回写知识库;评估流水线按轮落表、
+> 页面连成趋势。后台页 `/review` 承载队列审核、评估趋势与意图成本三块。
+
+- **观测**:自部署 Langfuse(独立 compose)+ 编译期只挂一次 `CallbackHandler`;每轮 = 一条
+  `chat-turn` trace,节点 span、`ChatOpenAI` generation(token/耗时)、`query_faq` 工具 span、
+  `intent-tagged` 事件(意图标签)全在同一棵树里;意图经 `propagate_attributes` 打成
+  `intent:<分类>` 标签,按意图汇总 token(`/review` 第 3 块 + CLI 脚本)。
+- **飞轮**:三个入口(检索低置信 / 自检拒答 / 👎)统一落 `low_confidence_questions`(带
+  当轮 Top5 召回快照)→ 落池即触发后台标准化 + 查重(`flywheel-process` 作业兜底)→
+  `review_queue` 待审;通过 = 写知识块 + 向量化,驳回 = 终审不复活;查重命中只累加出现次数。
+- **评估趋势**:`eval-trend` 作业复用 ch04 指标(hybrid_rerank × 可答四桶的 Recall@5 / MRR /
+  Faithfulness),每轮写 `eval_runs`;`/review` 第 2 块按轮次画 spark + delta,下滑标红。
+
+```
+聊天请求 ─► LangGraph(compile 时挂 CallbackHandler,run_name=chat-turn)
+              ├─ 节点 span(assemble_ctx / resolve_ctx / classify_intent / …)
+              ├─ classify_intent ─► tag_intent:intent:<分类>(event 观测,零成本)
+              ├─ query_faq(TOOL span)─► 检索闸(top1<0.11 落池)→ 图级置信闸(τ=0.5)
+              │        └─ 拦下 ─► fallback_reply + low_conf 帧 + 落池
+              └─ agent(GENERATION,usage/tokens)
+
+三个落池入口 ─► low_confidence_questions(source=retrieval_low_conf/self_check/user_feedback)
+   └─ 飞轮(落池即触发 + flywheel-process 作业兜底):标准化 → 查重 → review_queue
+        └─ /review 审核:通过 = insert_chunks + run_phase_b 向量化 → 知识库可检索
+```
+
+## 启动与建库
+
+```bash
+cp .env.example .env   # 若已配置 .env 则跳过
+uv sync
+docker compose up -d                 # MySQL 8.4 @3307 + Milvus standalone @19530
+docker compose -f docker-compose.langfuse.yml up -d   # Langfuse 观测栈(独立 compose 项目 cs-langfuse)
+docker compose -f docker-compose.langfuse.yml ps      # 六个容器 healthy/up 才算起好
+
+# ch09 建表 DDL(一次性;compose 的 initdb 只挂 ch02/ch03 两个文件,ch09 不在首建自动执行之列)
+docker exec -i cs-ch02-mysql mysql -uroot -pcs_root_2026 --default-character-set=utf8mb4 ai_customer_service < sql/ch09.sql
+
+# 客服服务(中文日志;NO_PROXY 前缀防本机注册表系统代理被 httpx 拾取)
+NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run uvicorn app.main:app --port 8000
+```
+
+- Langfuse 首次启动要跑 Prisma / ClickHouse 迁移,约 **2–3 分钟**才 healthy;界面在
+  **http://localhost:3000**,无头初始化已建好组织 `ch09` / 项目 `ch09-observability` /
+  管理员 **admin@local.dev / ch09localpass**,免手工注册。宿主只发布 3000,postgres/
+  clickhouse/redis/minio 一律不发布(5432/6379 被本机其它服务占用,排查用
+  `docker compose -f docker-compose.langfuse.yml exec <svc> ...` 进容器)。
+- 镜像全走 `docker.m.daocloud.io/` 前缀(本机直连 Docker Hub 不通);换回官方源只需删掉
+  每个 `image:` 的前缀。`down -v` 可清空观测数据卷。
+- 停栈:`docker compose -f docker-compose.langfuse.yml down`(不删卷)。
+- **DB 变更**:新建 `review_queue`(待审队列)与 `eval_runs`(评估轮次)两张表,并给
+  `low_confidence_questions` 加 `retrieved_chunks`(召回快照 JSON)与 `matched_review_id`
+  (归并落点,外键)。DDL 未 apply 时审核/趋势接口 500(表不存在),飞轮落池照常。
+
+ch09 新增配置(均可不配,走缺省):
+
+| 配置项 | 缺省 | 含义 |
+|---|---|---|
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | 空(观测整体关闭) | 三键齐才启用;空 key 时不构造 client、不挂回调、不 import SDK,聊天/检索/飞轮照常 |
+| `LANGFUSE_BASE_URL` | `http://localhost:3000` | 自部署 Langfuse 地址 |
+| `EVIDENCE_CONFIDENCE_THRESHOLD` | `0.5` | 图级证据置信闸 τ:低于此分拦截并落池。**2026-11-12 校准未达标**:75 题评估集上推荐 τ=0.47,但库外误放 5/15=0.333 > 0.10、可答误拒 9/40=0.225 > 0.02,两目标互斥(可答最低分 0.102 低于库外最高分 0.790,该一维信号无可分阈值);故维持 0.5 占位。产物 `data/evidence_confidence_calibration.json` |
+| `FLYWHEEL_MODEL` | 空(取 `LLM_MODEL`) | 飞轮标准化/查重模型;两次 LLM 各一次外呼,temperature=0 |
+| `EVAL_INTERVAL_HOURS` | `0`(关) | 评估趋势定时器;>0 时生产形态每隔 N 小时经 `eval-trend` 作业跑一轮(与手动共用全局串行锁) |
+
+`.env.example` 的 LANGFUSE 三键值与 compose 的 `LANGFUSE_INIT_*` 完全一致
+(`pk-lf-ch09-local` / `sk-lf-ch09-local` / `http://localhost:3000`),起栈后直接可用。
+
+## 六条验收(命令 + 预期)
+
+curl 的 Windows Git Bash 注意见 ch02 段(中文 body 走文件、`--noproxy '*'`)。以下命令在
+2026-11-12 的真栈(演示知识库 43 块 / Milvus 43,验收 3 通过后 44:44;Langfuse 4.78)上逐条
+跑过,输出为实测。验收用到的行号/会话 id 是那一次的现场值,重跑时按自己的输出替换。
+
+### 验收 1:Langfuse 全链路 trace(节点 / LLM / 工具 / 证据 / token / 耗时)
+
+```bash
+printf '{"user_id":"ch09-acc1","message":"你们的退货政策是什么"}' > a1.json
+curl -sN --noproxy '*' -X POST http://127.0.0.1:8000/api/chat -H "Content-Type: application/json" --data-binary @a1.json
+```
+
+预期 SSE:`meta`(cid)→ `sources`(5 条证据)→ 60 帧 `delta` → `done`。然后打开
+**http://localhost:3000** → 左侧 **Tracing → Traces**,按名字找 trace **`chat-turn`**(每轮
+一条,session = conversation_id),展开可见(实测 trace `809fc3e1…`,18 个观测,总耗时 23.9s):
+
+| 观测 | 类型 | 内容 |
+|---|---|---|
+| `chat-turn` | CHAIN | 根 span,run_name 生效 |
+| `assemble_ctx` / `resolve_ctx` / `route_by_intent` / `after_sales_slot` / `route_after_slot` / `confidence_gate` / `gate_route` / `log_turn` | CHAIN | 节点 span |
+| `classify_intent` / `agent`(内嵌 `ChatOpenAI`) | CHAIN / AGENT | generation 带 model=hy3、input/output token |
+| `query_faq` | TOOL | 检索工具调用(10s 预算内)|
+| `intent-tagged` | EVENT | tags=`["intent:退款退货"]`、metadata=`{intent, intent_confidence}` |
+
+LLM 侧 3 条 GENERATION 合计 2,941 token(model `hy3`)。**CLI 兜底取证**(不起页面也能证
+「trace 与标签都在」):
+
+```bash
+uv run python scripts/langfuse_intent_cost.py --days 1
+# 能列出 intent 分堆行即证明 trace + intent 标签已落库(见验收 5 实测表)
+```
+
+> Langfuse 4.78 是 events-only 模式:`/api/public/traces` 与 `/api/public/observations` 返回
+> 404,页面走内部 events 表;对外核对用 Metrics API(`GET /api/public/v2/metrics` +
+> `query={"view":"observations","dimensions":[{"field":"traceId"}],...}`)或 ClickHouse 直查。
+
+### 验收 2:库外问题 → 兜底话术 + 待审队列(原话 + 召回快照)
+
+```bash
+printf '{"user_id":"ch09-acc2","message":"你们支持以旧换新吗"}' > a2.json
+curl -sN --noproxy '*' -X POST http://127.0.0.1:8000/api/chat -H "Content-Type: application/json" --data-binary @a2.json
+
+# 落池后台已自动触发飞轮;补跑作业兜底(重复触发是安全的)
+printf '{"name":"flywheel-process"}' > job.json
+curl -s --noproxy '*' -X POST http://127.0.0.1:8000/api/jobs -H "Content-Type: application/json" --data-binary @job.json
+curl -s --noproxy '*' http://127.0.0.1:8000/api/jobs/job-5   # → status done, [return] {'processed': 1, ...}
+
+# 待审队列(中文状态须 percent-encode;Git Bash 直接写中文会被 shell 转成 GBK → 400)
+curl -s --noproxy '*' "http://localhost:8000/api/review/queue?status=%E5%BE%85%E5%AE%A1"
+curl -s --noproxy '*' http://localhost:8000/api/review/queue/706    # 详情
+```
+
+预期 SSE:`meta` → `reply`(`kind=fallback`,正文「【无法回答】这个问题我暂时没有找到可依据
+的知识…」)→ `low_conf`(source=`retrieval_low_conf`)→ `done`。队列出现一行
+**706「平台是否支持以旧换新」待审**;详情 `raws[0]` = 原话「你们支持以旧换新吗」、source
+`retrieval_low_conf`、reason「重排 top1 分数 0.025 低于阈值 0.11」、`retrieved_chunks`
+**5 条召回快照**(top1 = 换货流程怎么走 0.0248)。浏览器打开 **http://localhost:8000/review**
+点该行,详情内联展开原话 + 5 张召回卡 + 预填答案的 textarea + 通过/驳回两钮。
+
+### 验收 3:审核通过 → 同问再答对
+
+```bash
+printf '{"approved_answer":"支持,旧机折价后抵扣新机款项,以旧换新订单不支持七天无理由"}' > ap.json
+curl -s --noproxy '*' -X POST http://127.0.0.1:8000/api/review/queue/706/approve \
+  -H "Content-Type: application/json" --data-binary @ap.json
+# → {"ok":true,"chunk_ids":[51920]}(写 knowledge_chunks + 向量化都成功才置「通过」)
+
+# 同问再问
+printf '{"user_id":"ch09-acc3","message":"你们支持以旧换新吗"}' > a3.json
+curl -sN --noproxy '*' -X POST http://127.0.0.1:8000/api/chat -H "Content-Type: application/json" --data-binary @a3.json
+```
+
+预期:回复不再兜底,`sources` 的 **top1 = chunk 51920「人工审核补充 > 平台是否支持以旧换新」
+score 0.9655**,正文按证据作答(实测:「我们支持以旧换新哦～旧机折价后可抵扣新机款项,但
+以旧换新订单不支持七天无理由退货 [1]」)。向量化失败(嵌入上游/Milvus 挂)时接口 **502**
+「写回知识库失败…状态未变可重试」,回滚本次插入的 pending 块,可原样重试。
+
+### 验收 4:👎 → 问题池 `user_feedback` → 待审队列
+
+聊天页点 AI 气泡下方的 **👎**(T15 已接后端):成功文案「已反馈,我们会补充知识」、双钮
+锁定;失败(网络/非 2xx)提示「反馈提交失败,请稍后再试」且可重点。API 等价(同一轮
+`question` 要与会话最新一轮一致,才能回捞到当轮召回快照):
+
+```bash
+printf '{"conversation_id":"4675","question":"你们支持以旧换新吗"}' > fb.json
+curl -s --noproxy '*' -X POST http://127.0.0.1:8000/api/feedback -H "Content-Type: application/json" --data-binary @fb.json
+# → {"ok":true,"pooled":true}
+
+printf '{"name":"flywheel-process"}' > job.json
+curl -s --noproxy '*' -X POST http://127.0.0.1:8000/api/jobs -H "Content-Type: application/json" --data-binary @job.json
+```
+
+预期:`low_confidence_questions` 新增 `source=user_feedback`、`reason=用户反馈未解决`、
+`retrieved_chunks` 5 条(问题与当轮一致时;不一致/无 checkpoint → NULL,「尽力」边界)。
+实测两次:① 对已通过的 706 同问点踩 → 查重命中 **不复活**,706 `occurrence_count` 1→2、
+原话 1148 归并到 706;② 对「你们的退货政策是什么」(cid 4673)点踩 → 飞轮新建
+**707「退货政策的具体内容是什么」待审**(原话「你们的退货政策是什么」,快照 5 条)——
+`/review` 页待审页签可见。
+
+### 验收 5:意图 token 汇总(页面 + 脚本)
+
+`/review` 页第 3 块「意图成本 · 近 7 天」按 tokens 降序列表(首行标「← 最烧钱」;未配置
+模型单价时成本列整体不摆 `$0.000000`,改一行「未配置单价」)。CLI 等价:
+
+```bash
+uv run python scripts/langfuse_intent_cost.py --days 1
+# === 按意图 token 花销(近 1 天,数据源 Langfuse)===
+# 意图          请求数    总tokens           成本
+# 商品咨询          5     19,679     0.000000  ← 最烧钱
+# 退款退货          5     13,327     0.000000
+# 其他              2      7,745     0.000000
+# 物流              1      3,927     0.000000
+# JSON: {"days": 1, "items": [...]}
+```
+
+接口版:`curl -s --noproxy '*' "http://127.0.0.1:8000/api/review/intent-cost?days=1"` →
+`{"days":1,"items":[...],"configured":true}`;未配置三键 → 503「Langfuse 未配置」。口径:
+tags 只落在零成本的 `intent-tagged` EVENT 行,故实现是两条 Metrics 查询按 traceId join
+(归属取 tags 行、token/cost 取同 trace 汇总行),单条查询会得到「每意图 0 token」的假账。
+
+### 验收 6:评估流水线跑两轮 → 趋势可见
+
+```bash
+printf '{"name":"eval-trend"}' > trend.json
+curl -s --noproxy '*' -X POST http://127.0.0.1:8000/api/jobs -H "Content-Type: application/json" --data-binary @trend.json
+# → {"job_id":"job-8"};轮询 GET /api/jobs/job-8 直到 status=done(单轮 6–7 分钟,真模型)
+
+# 第一轮 done 后再起第二轮
+curl -s --noproxy '*' -X POST http://127.0.0.1:8000/api/jobs -H "Content-Type: application/json" --data-binary @trend.json
+# → {"job_id":"job-9"};同样轮询
+
+curl -s --noproxy '*' "http://127.0.0.1:8000/api/review/eval-runs?limit=5"
+```
+
+预期:每次 `POST` 都调真模型、跑 50 道可答题(hybrid_rerank 检索 + 忠实度裁判),耗时
+分钟级;`eval_runs` 落两行,`/api/review/eval-runs` 新→旧返回,最新一行带 `delta`(相对
+更旧一轮)与 `declining`;**http://localhost:8000/review** 第 2 块「评估趋势」每指标一行
+CSS 柱状 spark(左旧右新、最新橙色),最新值与 delta(绿 ▲ / 红 ▼),下滑标红「下滑」。
+实测两轮(2026-11-12):
+
+```
+#131 手动 50 题 recall_at_k=0.96 mrr=0.869 faithfulness=0.98  delta={} declining=[]
+#132 手动 50 题 recall_at_k=0.96 mrr=0.869 faithfulness=0.94  delta={"recall_at_k":0.0,"mrr":0.0,"faithfulness":-0.04}
+                                                             declining=["faithfulness"]
+```
+
+页面渲染后:`最近 2 轮` 徽标、Faithfulness 行 0.940 + 红 ▼ 0.040 + 「下滑」、两轮 spark。
+兜底语义:检索与生成全失败、或集合在但全空 → 作业 failed、不写表,绝不落一片 0.00。
+
+## 测试与评估
+
+```bash
+uv run pytest -q
+# 实测 902 passed(MySQL+Milvus 起齐时集成用例实跑;库没起自动 skip)
+# ⚠️ 集成测试会清空知识库(ch03 起惯例)与 ch09 三表(low_confidence / review_queue /
+#    eval_runs):跑完先 `uv run python -m app.jobs.build_knowledge --rebuild` 恢复 43 块演示态,
+#    再重做任何演示/验收
+
+# 证据置信度阈值校准(分钟级,真检索 + 真模型;产物 data/evidence_confidence_calibration.json)
+uv run python evals/_calibrate_evidence_confidence.py
+# 2026-11-12 实测:推荐 τ=0.47 但验收目标未达标(库外误放 0.333 / 可答误拒 0.225),
+# 退出码 2 = 未产出推荐;阈值维持 0.5。退出码 0 = 达标,1 = 索引漂移/数据错
+
+uv run python evals/validate_rag_eval_set.py   # 评估集结构自检(75 题:五桶 + D_oob_hard 15)
+```
+
+## 本章不做与挂账
+
+- 低置信度问题按主题归类的微调分类器(下一步)
+- Langfuse 的告警、评分回写、数据集实验;评估趋势不替代 ch04 的四策略对比报告
+- 多租户 / 鉴权(课程形态)
+- 已通过审核的问题再次落池的「检索漏检」归因(只累加 `occurrence_count`,不复活、不新建)
+- **τ 仍未校准**:D_oob_hard 扩集后 τ 可识别但两目标互斥——根因是 `compute_evidence_confidence`
+  这一维信号判别力不足;下一步是引入第二证据信号(如 top1 与 topK 均值差 / 按 category
+  分桶阈值),需 spec 变更后重跑校准
+- `/review` 统计条「今日入池」走前端翻页拉全量(队列接口无日期过滤);队列无分页 UI
+  (接口已支持 `page/page_size`)
+- 意图成本归属查询 `row_limit=1000` 截断:维度含高基数 traceId 时极端量级下会先丢部分行
+  (被截掉的 trace 可能表现为 count+1/tokens 0,课程规模不可达)
+- 审核通过向量化「upsert 之后、backfill 之前」失败时,Milvus 可能留孤儿向量(读取路径缺行
+  即滤,不进检索结果;清理需 store 加 delete 接口,另开任务)
+- 检索工具闸(`query_faq` / `after_sales_retrieve` 内的 `_pool`)仍忽略落池返回的成败布尔,
+  图节点按工具 `hint` 推断「已入池」:极端情况下(检索成功、同一请求内的入池 INSERT 失败)
+  页面会显示「已记入待补知识池」而实际没写。图级闸已改为按真实返回值判定;工具闸这一路
+  待下一章顺手统一

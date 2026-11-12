@@ -83,6 +83,23 @@ class Settings(BaseSettings):
     mcp_tool_list_timeout_seconds: float = 5.0                 # 清单刷新预算:超时按刷新失败处理
     mcp_call_timeout_seconds: float = 10.0                     # MCP 工具调用超时;内置沿用 tool_timeout_seconds
 
+    # ── ch09:可观测性与数据飞轮 ──
+    # 图级证据置信闸(confidence_gate)阈值:compute_evidence_confidence 总分的放行线。
+    # 2026-11-12 由 evals/_calibrate_evidence_confidence.py 在 ch04 评估集(扩 D_oob_hard 后
+    # 75 题)上校准,产物 data/evidence_confidence_calibration.json:推荐 τ=0.47 但未达标
+    # (库外误放 5/15=0.333 > 0.10、可答误拒 9/40=0.225 > 0.02),两条验收目标互斥——
+    # 可答最低分 0.102 低于库外最高分 0.790,该一维信号无可分阈值。故维持 0.5 占位,
+    # 待引入更强的证据充分性信号后重校准。
+    evidence_confidence_threshold: float = 0.5
+    flywheel_model: str = ""                 # 飞轮标准化/查重模型;空 → 取 llm_model(spec D13)
+    # Langfuse 自部署观测(T10):三键齐才启用,空 key 一律 disabled(不构造、不挂回调、不 import)
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_base_url: str = "http://localhost:3000"
+    # 评估趋势定时器(T12):小时;0 = 关闭(默认关,不建后台任务)。>0 且生产形态时
+    # lifespan 起一个循环任务,按间隔经 JobRunner 触发 eval-trend(全局串行,忙则跳过)
+    eval_interval_hours: float = 0.0
+
     @property
     def db_url(self) -> URL:
         # URL.create 而非字符串拼接:密码含 @ / : 等特殊字符时不会被截断错位

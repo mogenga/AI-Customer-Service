@@ -124,12 +124,13 @@ def test_after_sales_fixed_replies():
     assert ORDER_NOT_FOUND_REPLY.startswith("【无法回答】")
 
 
-def test_state_declares_all_twenty_four_keys():
-    """ch08 起二十四键:ch07 的二十三键(原二十键 + assemble_ctx 产 ctx 三键,整键覆盖、
-    无 reducer)+ pending_write_tool_call(写工具确认流暂存,整键覆盖、无 reducer)。"""
+def test_state_declares_all_twenty_five_keys():
+    """ch09 起二十五键:ch08 的二十四键 + evidence_confidence(图级置信闸裁决分,整键覆盖、
+    无 reducer;空证据/未走知识路为 None)。"""
     assert set(ChatGraphState.__annotations__) == {
         "messages", "user_message", "resolved_question", "intent", "intent_confidence",
-        "route", "evidence", "evidence_ok", "evidence_pooled", "reply_text",
+        "route", "evidence", "evidence_ok", "evidence_pooled", "evidence_confidence",
+        "reply_text",
         "agent_steps", "agent_tokens", "suggested_actions", "turn_messages",
         "after_sales_scope", "order_id", "order_data", "order_lookup_ok",
         "expanded_queries", "after_sales_cancelled",

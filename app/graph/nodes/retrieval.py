@@ -2,14 +2,22 @@
 """知识路两件:检索节点 retrieve_knowledge(工厂 make_retrieve_knowledge)、置信度闸
 confidence_gate(附条件边路由 gate_route)。复用 ch04 检索器与检索闸,本章零检索逻辑
 重写——节点只是程序化调用 query_faq 工具本体(ch04 make_query_faq 产物),改写/检索/
-落池全在工具内继承;闸做最简判定(证据非空即过),零召回/低分在 ch04 工具内已落池,
-这里只看空不空,拦截交给 fallback_reply 节点回固定兜底话术,不进 Agent。
+落池全在工具内继承。
+
+ch09 起闸从「证据非空即过」升级为证据置信度判定(spec D10,闸位不动:检索之后、
+进 Agent 之前):证据空仍交给 ch04 工具内已做的落池,闸不重复落;非空则按
+compute_evidence_confidence 算 0-1 分,低于 Settings.evidence_confidence_threshold
+即调 low_conf_sink 落池(source=retrieval_low_conf,带分数/阈值/信号明细/召回快照),
+拦截仍由 fallback_reply 回固定兜底话术,不进 Agent。
 
 依赖取用沿全章约定:config: RunnableConfig 由 LangGraph 注入,configurable 里拿
 Toolkit 与 thread_id;writer: StreamWriter 由 LangGraph 注入(单参 callable),
 单测直接传 list.append 收集。Settings 经工厂闭包注入(make_agent_node/make_tools_node
 同款闭包模式)——faq_tool_timeout_seconds 是 query_faq 整段外呼预算(改写 LLM+embed+
 hybrid+rerank 多次外呼),asyncio.wait_for 到点即降级,上游抖动不再挂死整轮。
+confidence_gate 直挂为图节点、无工厂闭包,阈值经 config 里的 Settings 取(build_graph
+编译时 `.with_config({"configurable": {"settings": settings}})` 注入,单测注入即封闭、
+不读 .env;直调闸的单测 config 无 settings 时落回 get_settings())。
 """
 import asyncio
 import json
@@ -18,8 +26,9 @@ import logging
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import StreamWriter
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.graph.state import ChatGraphState
+from app.services.evidence_confidence import compute_evidence_confidence, snapshot_evidence
 from app.tools.knowledge import _HINT_GATE
 
 logger = logging.getLogger(__name__)
@@ -72,7 +81,9 @@ def make_retrieve_knowledge(settings: Settings):
         if query_faq is not None:
             try:
                 raw = await asyncio.wait_for(   # 整段外呼预算,到点 TimeoutError 走下面降级
-                    query_faq.ainvoke({"keyword": state["resolved_question"], "category": ""}),
+                    # config 透传(LangChain 回调记 tool span);无 callbacks 时语义 no-op
+                    query_faq.ainvoke({"keyword": state["resolved_question"], "category": ""},
+                                      config=config),
                     settings.faq_tool_timeout_seconds)
                 payload = json.loads(raw)
                 results = payload.get("results") or []
@@ -100,10 +111,60 @@ def make_retrieve_knowledge(settings: Settings):
     return retrieve_knowledge
 
 
-async def confidence_gate(state: ChatGraphState) -> dict:
-    """置信度闸(最简):证据非空即过。零召回/低分在 ch04 query_faq 内已落池并回
-    空结果,这里只看空不空;evidence 为 None(未检索)同样拦,宁拒答不乱答。"""
-    return {"evidence_ok": bool(state["evidence"])}
+async def confidence_gate(state: ChatGraphState, config: RunnableConfig) -> dict:
+    """证据置信度闸(ch09,spec D10):三分支裁决,闸位不动(检索之后、进 Agent 之前)。
+
+    1. evidence 空/None:工具级闸(ch04 query_faq 内)已对零召回/低分落过池,这里
+       **不重复落**——evidence_pooled 原样沿用检索节点从 hint 解析的结论(本项目里
+       它只表示「这一路确实落过池」,fallback_reply 的 low_conf 帧靠它);evidence_confidence
+       置 None(没算分)。
+    2. confidence ≥ 阈值:放行 {"evidence_ok": True, "evidence_pooled": False}。
+    3. confidence < 阈值:落池后拒答。source=retrieval_low_conf(reason 写
+       `evidence_confidence=<score> < <τ>` + 信号明细 JSON,ensure_ascii=False),
+       raw_question 取检索问法(消解后才有上下文,与工具闸的 keyword 同栏),
+       original_question 取用户原话,retrieved_chunks 取按排名 n 升序的 Top5 快照;
+       conversation_id 取 config 注入的 thread_id。
+       返回 evidence_pooled=True 仅当 sink 回报行确已入库(sink 返回 True);没 sink
+       (sink None)、sink 返回 False(其 best-effort 吞掉了插入失败)或调用抛错都
+       记 False——以上情况都照常拒答,绝不因旁路失败放行,也绝不向用户谎报「已入池」。
+
+    阈值取 config 里的 Settings(build_graph 编译时经 .with_config 注入,单测封闭不读
+    .env);直接单测闸时 config 无 settings → 落回 get_settings()。
+    """
+    evidence = state.get("evidence")
+    if not evidence:   # 空证据:工具内已落池,闸不再落(evidence_pooled 沿用检索节点结论)
+        return {"evidence_ok": False, "evidence_pooled": state.get("evidence_pooled"),
+                "evidence_confidence": None}
+
+    configurable = config.get("configurable") or {}
+    score, signals = compute_evidence_confidence(evidence)
+    threshold = (configurable.get("settings") or get_settings()).evidence_confidence_threshold
+    if score >= threshold:
+        logger.info("[node:confidence_gate] pass confidence=%.3f >= %.3f n=%s",
+                    score, threshold, len(evidence))
+        return {"evidence_ok": True, "evidence_pooled": False, "evidence_confidence": score}
+
+    pooled = False
+    toolkit = configurable.get("toolkit")
+    sink = getattr(toolkit, "low_conf_sink", None)
+    if sink is not None:
+        reason = (f"evidence_confidence={score:.3f} < {threshold} "
+                  f"signals={json.dumps(signals, ensure_ascii=False)}")
+        # raw_question 用检索问法(工具闸同栏是 keyword);消解后的问法才有上下文,
+        # 标准化/查重有据可依;用户原话另经 original_question 落栏
+        raw_question = state.get("resolved_question") or state.get("user_message") or ""
+        try:
+            # sink 返回 bool(I1):True 才代表行确已入库;best-effort 吞掉的失败是 False
+            pooled = bool(await sink(raw_question, "retrieval_low_conf", reason,
+                                     configurable.get("thread_id"),
+                                     original_question=state.get("user_message"),
+                                     retrieved_chunks=snapshot_evidence(evidence)))
+        except Exception:   # noqa: BLE001 — 落池是旁路,失败只降 flag 不拦拒答
+            logger.warning("[node:confidence_gate] 落池失败(不影响拒答) thread_id=%s",
+                           configurable.get("thread_id"), exc_info=True)
+    logger.info("[node:confidence_gate] blocked confidence=%.3f < %.3f pooled=%s n=%s",
+                score, threshold, pooled, len(evidence))
+    return {"evidence_ok": False, "evidence_pooled": pooled, "evidence_confidence": score}
 
 
 def gate_route(state: ChatGraphState) -> str:

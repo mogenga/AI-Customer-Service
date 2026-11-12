@@ -1,0 +1,171 @@
+# =============================================================================
+# ch09 · Langfuse 自部署观测栈(独立于主 docker-compose.yml,不与 MySQL/Milvus 绑在一起)
+#   - 起停:docker compose -f docker-compose.langfuse.yml up -d / down;界面 http://localhost:3000
+#   - 镜像来源:本机直连 Docker Hub 不通(registry-1.docker.io 超时),全部镜像走
+#     docker.m.daocloud.io 镜像站前缀。换回官方源只需删掉每个 image 的该前缀。
+#   - 端口:宿主只发布 langfuse-web 的 3000。postgres/redis/clickhouse/minio 一律不发布
+#     ——宿主 5432 与 6379 已被本机其它服务占用(且 Langfuse 内部只经容器网络互访,
+#     本机排查用 `docker compose -f docker-compose.langfuse.yml exec <svc>` 进容器)。
+#   - 无头初始化(headless LANGFUSE_INIT_*):首次启动即建好组织/项目/固定 API key,
+#     免手工注册;key 与 .env.example 里的三键一致。数据卷独立(langfuse_*),down -v 可清空。
+#   - 密钥是本机教学环境的默认值(CHANGEME 处),对外部署前必须全部换掉。
+#   - 环境变量与官方 langfuse/langfuse:4 的 docker-compose.yml 对齐(精简单机必需项)。
+#   - 末尾 `name: cs-langfuse`:独立 compose 项目名。两份 compose 若同名(默认取目录名
+#     ai-customer-service),Langfuse 栈的 minio/postgres/redis/clickhouse 会与主 compose
+#     的 minio 服务同名互顶——主栈 Milvus 拿去的是 Langfuse 的 minio 凭据,启动即崩。
+# =============================================================================
+name: cs-langfuse
+services:
+  langfuse-worker:
+    image: docker.m.daocloud.io/langfuse/langfuse-worker:4
+    restart: always
+    depends_on: &langfuse-depends-on
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    healthcheck:
+      # Langfuse 镜像只监听容器网卡地址(不是 127.0.0.1),故探容器自身主机名
+      # (官方 127.0.0.1 写法在本镜像上实测 Connection refused;镜像 sh 未设 $HOSTNAME,
+      # 从 /etc/hostname 取);镜像无 curl,用 wget。
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://$(cat /etc/hostname):3030/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    environment: &langfuse-worker-env
+      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/postgres} # CHANGEME
+      SALT: ${SALT:-ch09-langfuse-salt} # CHANGEME
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-7a1c5e9f0b2d4a6c8e1f3b5d7a9c0e2f4b6d8a0c2e4f6b8d0a2c4e6f8b0d2a4c} # CHANGEME: openssl rand -hex 32
+      TELEMETRY_ENABLED: "false"          # 本章立场「数据不出门」,遥测关掉
+      CLICKHOUSE_MIGRATION_URL: ${CLICKHOUSE_MIGRATION_URL:-clickhouse://clickhouse:9000}
+      CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse:8123}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse} # CHANGEME
+      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      LANGFUSE_USE_AZURE_BLOB: "false"
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: ${LANGFUSE_S3_EVENT_UPLOAD_BUCKET:-langfuse}
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: ${LANGFUSE_S3_EVENT_UPLOAD_REGION:-auto}
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID:-minio}
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY:-miniosecret} # CHANGEME
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: ${LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT:-http://minio:9000}
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_EVENT_UPLOAD_PREFIX: ${LANGFUSE_S3_EVENT_UPLOAD_PREFIX:-events/}
+      LANGFUSE_S3_BATCH_EXPORT_ENABLED: "false"
+      REDIS_HOST: ${REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_AUTH: ${REDIS_AUTH:-ch09redispass} # CHANGEME
+      EMAIL_FROM_ADDRESS: ${EMAIL_FROM_ADDRESS:-}
+      SMTP_CONNECTION_URL: ${SMTP_CONNECTION_URL:-}
+
+  langfuse-web:
+    image: docker.m.daocloud.io/langfuse/langfuse:4
+    restart: always
+    depends_on: *langfuse-depends-on
+    ports:
+      - 3000:3000
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://$(cat /etc/hostname):3000/api/public/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    environment:
+      <<: *langfuse-worker-env
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-ch09-nextauth-secret} # CHANGEME
+      # 无头初始化:首次启动即建组织/项目/固定 key/管理员用户,免手工点界面
+      LANGFUSE_INIT_ORG_ID: ch09
+      LANGFUSE_INIT_ORG_NAME: ch09
+      LANGFUSE_INIT_PROJECT_ID: ch09-observability
+      LANGFUSE_INIT_PROJECT_NAME: ch09-observability
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: pk-lf-ch09-local
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: sk-lf-ch09-local
+      LANGFUSE_INIT_USER_EMAIL: admin@local.dev
+      LANGFUSE_INIT_USER_NAME: admin
+      LANGFUSE_INIT_USER_PASSWORD: ch09localpass
+
+  clickhouse:
+    # Langfuse v4 要求 ClickHouse >= 25.12(26.4 recommended);24.8 会因 CREATE TABLE ...
+    # events_full 的 skip index 语法失败、迁移留 dirty version,web 反复重启。
+    image: docker.m.daocloud.io/clickhouse/clickhouse-server:26.3.62.3
+    restart: always
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse} # CHANGEME
+    volumes:
+      - langfuse_clickhouse_data:/var/lib/clickhouse
+      - langfuse_clickhouse_logs:/var/log/clickhouse-server
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8123/ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 1s
+
+  minio:
+    image: docker.m.daocloud.io/minio/minio:RELEASE.2024-05-28T17-19-04Z
+    restart: always
+    entrypoint: sh
+    # 起服务前先建好 langfuse bucket(Langfuse 不会自建桶)
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-miniosecret} # CHANGEME
+    volumes:
+      - langfuse_minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+      start_period: 1s
+
+  redis:
+    image: docker.m.daocloud.io/redis:7
+    restart: always
+    command: >
+      --requirepass ${REDIS_AUTH:-ch09redispass}
+      --maxmemory-policy noeviction
+    volumes:
+      - langfuse_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_AUTH:-ch09redispass}", "ping"]
+      interval: 3s
+      timeout: 10s
+      retries: 10
+
+  postgres:
+    image: docker.m.daocloud.io/postgres:16
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres} # CHANGEME
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      TZ: UTC
+      PGTZ: UTC
+    volumes:
+      - langfuse_postgres_data:/var/lib/postgresql/data
+
+volumes:
+  langfuse_postgres_data:
+    driver: local
+  langfuse_clickhouse_data:
+    driver: local
+  langfuse_clickhouse_logs:
+    driver: local
+  langfuse_minio_data:
+    driver: local
+  langfuse_redis_data:
+    driver: local

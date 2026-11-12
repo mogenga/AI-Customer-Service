@@ -69,16 +69,17 @@ class QueryReranker:
 
 
 class FakeSink:
-    """make_low_conf_sink 产物同签名;只记录。"""
+    """make_low_conf_sink 产物同签名(*, original_question=None, retrieved_chunks=None);只记录。"""
 
     def __init__(self):
         self.calls = []
 
     async def __call__(self, raw_question, source, reason, conversation_id=None,
-                       *, original_question=None):
+                       *, original_question=None, retrieved_chunks=None):
         self.calls.append({"raw_question": raw_question, "source": source,
                            "reason": reason, "conversation_id": conversation_id,
-                           "original_question": original_question})
+                           "original_question": original_question,
+                           "retrieved_chunks": retrieved_chunks})
 
 
 class FakeSessionFactory:
@@ -218,7 +219,8 @@ async def test_zero_recall_pools_and_returns_gate_hint(fake_stack, monkeypatch):
     (call,) = fake_stack.sink.calls
     assert call == {"raw_question": "退货条件 / 运费承担方",
                     "source": "retrieval_low_conf", "reason": "检索零召回",
-                    "conversation_id": "c-1", "original_question": "订单 1001 能退吗"}
+                    "conversation_id": "c-1", "original_question": "订单 1001 能退吗",
+                    "retrieved_chunks": None}      # 零召回 → NULL,不写 []
     assert fake_stack.reranker.calls == []
 
 
@@ -234,6 +236,27 @@ async def test_drift_does_not_pool(fake_stack, monkeypatch, caplog):
     assert fake_stack.reranker.calls == []               # 全缺行,不白跑重排
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert any("索引漂移" in r.getMessage() for r in errors)
+
+
+async def test_after_sales_gate_pool_includes_snapshot(fake_stack, monkeypatch):
+    """低分落池时 sink 收到合并后的召回快照:按排名 n 升序、只留六字段;
+    多查询合并去重后的排名序即快照序。"""
+    _patch_repo(monkeypatch, ROWS)
+    fake_stack.store = QueryStore({"退货条件": [(11, 0.05), (12, 0.04)],
+                                   "运费承担方": [(13, 0.03)]})
+    fake_stack.reranker = QueryReranker({"退货条件": [(0, 0.3), (1, 0.2)],
+                                         "运费承担方": [(0, 0.1)]})
+    out = json.loads(await fake_stack.tool().ainvoke({"queries": ["退货条件", "运费承担方"]}))
+    assert out == {"results": [], "hint": HINT_GATE}              # top1 0.3 < 0.5 落池
+    (call,) = fake_stack.sink.calls
+    assert call["retrieved_chunks"] == [
+        {"n": 1, "chunk_id": 11, "section_path": "退货政策/条件",
+         "question": "问题A", "answer": "答案A", "score": 0.3},
+        {"n": 2, "chunk_id": 12, "section_path": "退货政策/运费",
+         "question": "问题B", "answer": "答案B", "score": 0.2},
+        {"n": 3, "chunk_id": 13, "section_path": "退货政策/例外",
+         "question": "问题C", "answer": "答案C", "score": 0.1},
+    ]
 
 
 async def test_low_top1_score_pools_with_gate_hint(fake_stack, monkeypatch):

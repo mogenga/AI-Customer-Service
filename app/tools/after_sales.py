@@ -29,7 +29,9 @@ from app.knowledge.reranker import get_reranker
 from app.knowledge.retriever import rerank_candidates
 from app.knowledge.texts import build_vector_text
 from app.repositories.knowledge_chunks import KnowledgeChunkRepo
-from app.tools.knowledge import _HINT_DRIFT, _HINT_GATE, _HINT_MISS, _format_results, _gate_reason
+from app.services.evidence_confidence import snapshot_evidence
+from app.tools.knowledge import (_HINT_DRIFT, _HINT_GATE, _HINT_MISS, _format_results, _gate_reason,
+                                 _ranked_items)
 
 __all__ = ["make_after_sales_retrieve"]
 
@@ -51,7 +53,8 @@ def make_after_sales_retrieve(
 
     low_conf_sink / conversation_id / user_message 语义与 make_query_faq 逐字一致:
     闸拦时 sink 收到 raw_question(本次查询串)、source="retrieval_low_conf"、reason,
-    conversation_id 由本工厂闭包绑定,用户原话经 original_question 落栏;None = 不落池。
+    conversation_id 由本工厂闭包绑定,用户原话经 original_question 落栏,
+    召回快照经 retrieved_chunks 落栏(零召回 → None);None = 不落池。
     """
     settings = settings or get_settings()
     state: dict = {"embedder": embedder, "store": store, "reranker": reranker}
@@ -68,10 +71,13 @@ def make_after_sales_retrieve(
             state["reranker"] = get_reranker(settings)
         return state["embedder"], state["store"], state["reranker"]
 
-    async def _pool(raw_question: str, reason: str) -> None:
+    async def _pool(raw_question: str, reason: str,
+                    ranked: list[tuple[int, float]], row_by_id: dict) -> None:
         if low_conf_sink is not None:   # sink 本体 best-effort 不抛,闸主流程不受旁路写库影响
             await low_conf_sink(raw_question, "retrieval_low_conf", reason, conversation_id,
-                                original_question=user_message)
+                                original_question=user_message,
+                                retrieved_chunks=snapshot_evidence(
+                                    _ranked_items(ranked, row_by_id)))
 
     @tool
     async def after_sales_retrieve(queries: list[str]) -> str:
@@ -111,7 +117,7 @@ def make_after_sales_retrieve(
         reason = _gate_reason(ranked, settings.rerank_refusal_threshold)  # 零召回/低分落池
         if reason is not None:
             # raw_question 记整轮查询串:补知识时能看到扩写把问题拆成了哪些角度
-            await _pool(" / ".join(cleaned), reason)
+            await _pool(" / ".join(cleaned), reason, ranked, {r.id: r for r in rows})
             return json.dumps({"results": [], "hint": _HINT_GATE}, ensure_ascii=False)
 
         return json.dumps({"results": _format_results(ranked, {r.id: r for r in rows})},

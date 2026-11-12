@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>审核后台</title>
+<style>
+  /* ── 参考系令牌(与 kb.html 同一套:奶油纸底 + 墨线硬阴影 + 等宽字)── */
+  :root {
+    --ink: #2b2632; --fur: #ff9f57; --coral: #ff7a59; --cream: #fff6e6; --paper: #fffaf0;
+    --muted: #9b8f86; --error: #d6455a; --online: #5fcf6a; --sky: #7fc4e8; --violet: #b7a6ff;
+    --shadow: 4px 4px 0 var(--ink); --shadow-sm: 3px 3px 0 var(--ink); --shadow-lg: 8px 8px 0 var(--ink);
+    --orange: var(--fur); --orange-bright: #ffb37a; --orange-deep: var(--ink);
+    --orange-soft: #ffe3c7; --orange-mist: #fff1de;
+    --ink-soft: var(--muted); --line: #e8dcc8; --white: var(--paper);
+    --ok: #2f8f3c; --ok-bg: #eaf7ec; --info: #3d7ea6; --info-bg: #e6f3fa;
+    --warn: #b96b1f; --bad: var(--error); --bad-bg: #ffe9ec;
+    --shadow-card: var(--shadow-sm); --shadow-btn: var(--shadow-sm);
+    --font: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+    --mono: var(--font);
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: var(--font); color: var(--ink); min-height: 100vh;
+    background-color: #f7d9a8;
+    background-image:
+      linear-gradient(rgba(43,38,50,0.05) 2px, transparent 2px),
+      linear-gradient(90deg, rgba(43,38,50,0.05) 2px, transparent 2px);
+    background-size: 24px 24px;
+    padding: 24px 16px;
+  }
+  .console { max-width: 1180px; margin: 0 auto; animation: pop 0.25s steps(4) both; }
+  @keyframes blink { 50% { opacity: 0; } }
+  @keyframes pop {
+    from { transform: translateY(8px); opacity: 0; }
+    to   { transform: translateY(0);   opacity: 1; }
+  }
+
+  header {
+    background: var(--cream); border: 4px solid var(--ink); box-shadow: var(--shadow-lg);
+    color: var(--ink); padding: 14px 18px; display: flex; align-items: center; gap: 14px;
+  }
+  .sprite { width: 40px; height: 40px; flex-shrink: 0; display: grid; place-items: center;
+            background: var(--paper); border: 2.5px solid var(--ink); font-size: 20px; }
+  .title-block { line-height: 1.2; }
+  .title-block h1 { font-size: 18px; font-weight: 700; letter-spacing: 1px; color: var(--ink); }
+  .title-block .sub { font-family: var(--mono); font-size: 10px; letter-spacing: 2px;
+                      color: var(--muted); margin-top: 3px; }
+  .header-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+  .live { display: flex; align-items: center; gap: 6px;
+          font-family: var(--mono); font-size: 10px; letter-spacing: 1px;
+          color: var(--ink); border: 2.5px solid var(--ink); background: var(--paper); padding: 4px 8px; }
+  .live .dot { width: 8px; height: 8px; background: var(--online); border: 1.5px solid var(--ink);
+               animation: blink 1s steps(2) infinite; }
+  .back { font-family: var(--mono); font-size: 11px; letter-spacing: 1px; color: var(--ink);
+          text-decoration: none; border: 2.5px solid var(--ink); background: var(--paper);
+          padding: 5px 10px; box-shadow: 2px 2px 0 var(--ink); }
+  .back:hover { background: var(--fur); }
+  .back:active { transform: translate(2px, 2px); box-shadow: none; }
+
+  main { padding: 18px 0 0; display: grid; gap: 16px; }
+
+  /* ── 统计卡行 ── */
+  .stats { display: flex; gap: 12px; flex-wrap: wrap; }
+  .stat {
+    background: var(--paper); border: 3px solid var(--ink); box-shadow: var(--shadow-sm);
+    padding: 10px 16px; min-width: 130px;
+  }
+  .stat .v { font-size: 24px; font-weight: 700; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .stat .k { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .stat .v.ok { color: #2f8f3c; }
+  .stat .v.warn { color: var(--coral); }
+  .stat.wide { flex: 1; }
+
+  /* ── 区块面板 ── */
+  section {
+    background: var(--cream); border: 4px solid var(--ink); box-shadow: var(--shadow);
+    padding: 14px 18px 18px;
+    animation: pop 0.18s steps(3) both;
+  }
+  section:nth-child(2) { animation-delay: 0.04s; }
+  section:nth-child(3) { animation-delay: 0.08s; }
+  section:nth-child(4) { animation-delay: 0.12s; }
+  section > h2 {
+    font-size: 14.5px; margin-bottom: 6px;
+    display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+  }
+  .num {
+    font-family: var(--mono); font-size: 13px; font-weight: 700;
+    color: var(--ink); background: var(--fur); border: 2.5px solid var(--ink);
+    padding: 1px 10px; letter-spacing: 1px; flex-shrink: 0;
+  }
+  section > .desc { font-size: 12.5px; color: #6d6478; line-height: 1.75; margin-bottom: 12px; }
+
+  /* ── 药丸 ── */
+  .badge { display: inline-block; font-family: var(--mono); font-size: 11px; font-weight: 700;
+           padding: 1px 8px; border: 2.5px solid var(--ink); background: var(--paper); letter-spacing: 1px; }
+  .badge.blue   { background: var(--sky); }
+  .badge.green  { background: var(--online); }
+  .badge.red    { background: var(--error); color: #fff; }
+  .badge.orange { background: var(--fur); }
+  .badge.gray   { color: var(--muted); border-color: var(--muted); }
+
+  /* ── 表单/按钮 ── */
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+  input, textarea, select {
+    font-family: var(--font); font-size: 13px; color: var(--ink);
+    border: 2.5px solid var(--ink); padding: 7px 10px; background: var(--paper);
+  }
+  input:focus, textarea:focus, select:focus { outline: none; box-shadow: var(--shadow-sm); }
+  button {
+    font-family: var(--font); font-size: 13px; font-weight: 700; color: var(--ink);
+    background: var(--fur); border: 3px solid var(--ink); padding: 6px 14px; cursor: pointer;
+    box-shadow: var(--shadow-sm); letter-spacing: 1px;
+  }
+  button:hover { background: #ffb37a; }
+  button:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.ghost { background: var(--paper); }
+  button.ghost:hover { background: var(--cream); }
+  .msg { font-size: 12px; font-family: var(--mono); white-space: pre-wrap; margin-top: 10px; min-height: 15px; }
+  .msg.ok { color: #2f8f3c; }
+  .msg.err { color: var(--error); }
+  .hint { font-size: 11.5px; color: var(--muted); }
+  .empty { color: var(--muted); font-size: 12px; padding: 8px 2px; }
+
+  /* ── 表格 ── */
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; background: var(--paper); }
+  th, td { border: 2px solid var(--ink); padding: 5px 8px; text-align: left; vertical-align: top; }
+  thead th {
+    background: var(--fur); color: var(--ink); font-family: var(--mono);
+    font-size: 11px; letter-spacing: 1px; white-space: nowrap;
+  }
+  td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  td .mono { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+
+  /* ── 队列页签 ── */
+  .tabs { display: flex; gap: 8px; margin: 2px 0 12px; flex-wrap: wrap; }
+  .tab { font-size: 12.5px; padding: 4px 16px; background: var(--paper); box-shadow: 2px 2px 0 var(--ink); }
+  .tab.cur { background: var(--fur); }
+
+  /* ── 队列行 + 手风琴详情 ── */
+  tr.q-row { cursor: pointer; }
+  tr.q-row:hover td { background: var(--orange-mist); }
+  tr.q-row.open td { background: var(--orange-mist); }
+  tr.q-row td.excerpt { color: #6d6478; }
+  tr.q-row.open td:first-child { box-shadow: inset 4px 0 0 var(--coral); }
+  tr.detail-tr > td { padding: 0; background: var(--orange-mist); }
+  .detail-panel { padding: 12px 14px; background: var(--paper); border-top: 3px solid var(--ink); }
+  .d-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .d-head .mono { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .raw { border: 2.5px solid var(--ink); background: var(--cream); padding: 8px 10px; margin-bottom: 8px; }
+  .raw-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .raw-q { font-weight: 700; font-size: 12.5px; }
+  .raw-time { margin-left: auto; font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+  .raw-reason { font-size: 11.5px; color: #6d6478; margin-top: 4px; white-space: pre-wrap; }
+  .no-recall { font-size: 11.5px; color: var(--muted); margin-top: 6px; font-style: italic; }
+  .recalls { margin-top: 4px; }
+
+  /* ── 召回片段卡(同 kb.html 的 .hit)── */
+  .hit {
+    background: var(--paper); border: 3px solid var(--ink);
+    box-shadow: var(--shadow-sm); padding: 10px 12px; margin-top: 8px;
+    animation: pop 0.15s steps(3) both;
+  }
+  .hit .head { display: flex; align-items: center; gap: 8px; }
+  .hit .rank { font-family: var(--mono); font-size: 11px; color: var(--ink);
+               background: var(--sky); border: 2px solid var(--ink); padding: 0 6px; flex-shrink: 0; }
+  .hit .q { font-weight: 700; font-size: 13px; }
+  .hit .score { margin-left: auto; font-family: var(--mono); font-size: 11px;
+                color: var(--ink); border: 2px solid var(--ink); background: var(--paper);
+                padding: 0 7px; flex-shrink: 0; }
+  .hit .a { font-size: 12px; color: #6d6478; margin-top: 6px; white-space: pre-wrap; }
+  .hit .meta { font-size: 11px; color: var(--muted); font-family: var(--mono); margin-top: 6px; }
+
+  /* ── 审核答案框 ── */
+  .answer-box {
+    border: 3px solid var(--ink); background: var(--paper); box-shadow: var(--shadow-sm);
+    padding: 10px 12px; margin-top: 10px;
+  }
+  .answer-box .alabel { font-family: var(--mono); font-size: 11px; letter-spacing: 1px;
+                        color: var(--muted); margin-bottom: 6px; }
+  textarea.answer { width: 100%; min-height: 100px; font-size: 12.5px; line-height: 1.7; }
+  .approved { font-size: 12.5px; white-space: pre-wrap; line-height: 1.7; }
+  .action-msg { font-size: 12px; font-family: var(--mono); align-self: center; }
+  .action-msg.err { color: var(--error); }
+  .action-msg.ok { color: #2f8f3c; }
+
+  /* ── 评估趋势 ── */
+  .trend { display: flex; flex-direction: column; gap: 10px; }
+  .metric-row {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    background: var(--paper); border: 3px solid var(--ink); box-shadow: var(--shadow-sm);
+    padding: 8px 12px;
+  }
+  .metric-name { width: 96px; font-weight: 700; font-size: 12.5px; flex-shrink: 0; }
+  .metric-hint { flex: 1; min-width: 80px; font-size: 10.5px; color: var(--muted);
+                 font-family: var(--mono); text-align: right; }
+  .spark {
+    display: flex; align-items: flex-end; gap: 3px; height: 34px;
+    padding: 3px 6px; border: 2px solid var(--ink); background: var(--paper);
+    flex: 0 1 auto; min-width: 0;
+  }
+  .spark .bar { width: 13px; flex-shrink: 0; background: var(--sky);
+                border: 1.5px solid var(--ink); border-bottom: none; }
+  .spark .bar.last { background: var(--coral); }
+  .spark .bar.null {
+    height: 4px; border-style: dotted; border-bottom: none;
+    background: repeating-linear-gradient(45deg, var(--muted), var(--muted) 2px, transparent 2px, transparent 4px);
+  }
+  .metric-latest { font-family: var(--mono); font-size: 15px; font-weight: 700;
+                   min-width: 66px; text-align: right; font-variant-numeric: tabular-nums; }
+  .metric-delta { font-family: var(--mono); font-size: 12px; min-width: 78px; text-align: right;
+                  font-variant-numeric: tabular-nums; }
+  .metric-delta.up { color: #2f8f3c; }
+  .metric-delta.down { color: var(--error); }
+  .metric-delta.flat { color: var(--muted); }
+
+  /* ── 意图成本 ── */
+  .burn { color: var(--coral); font-weight: 700; font-size: 11.5px; margin-left: 8px; }
+
+  /* ── 提示条 ── */
+  .toast {
+    position: fixed; left: 50%; bottom: 26px; z-index: 50;
+    transform: translateX(-50%) translateY(12px); opacity: 0; pointer-events: none;
+    background: var(--ink); color: var(--cream); font-size: 12.5px; letter-spacing: 1px;
+    padding: 8px 18px; border: 2.5px solid var(--cream); box-shadow: var(--shadow-sm);
+    transition: opacity .18s, transform .18s;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  .foot { margin-top: 16px; text-align: center; font-family: var(--mono);
+          font-size: 11px; color: var(--muted); letter-spacing: .5px; }
+</style>
+</head>
+<body>
+<div class="console">
+  <header>
+    <div class="sprite">🗂️</div>
+    <div class="title-block">
+      <h1>审核后台</h1>
+      <div class="sub">REVIEW CONSOLE · 待审队列 → 通过写库 → 评估趋势与意图成本</div>
+    </div>
+    <div class="header-right">
+      <div class="live"><span class="dot"></span>REVIEW</div>
+      <button class="ghost" id="refresh" style="padding:5px 12px">刷新</button>
+      <a class="back" href="/">← 对话页</a>
+    </div>
+  </header>
+
+  <main>
+
+    <div class="stats">
+      <div class="stat"><div class="v warn" id="st-pending">-</div><div class="k">待审数</div></div>
+      <div class="stat"><div class="v" id="st-today">-</div><div class="k">今日入池</div></div>
+      <div class="stat wide"><div class="v" id="st-eval" style="font-size:15px">-</div>
+        <div class="k">最近评估(日期 · Recall@5 / MRR)</div></div>
+    </div>
+
+    <section>
+      <h2><span class="num">1</span>待审队列 <span class="badge blue">出现次数降序</span></h2>
+      <div class="desc">
+        点击任意一行展开详情:用户原话(带来源角标)、当轮召回片段与审核答案。
+        <b>通过</b>会把 textarea 里的答案写入知识库并向量化;<b>驳回</b>不动知识库,仅改状态。
+        409/422/502 的错误原文显示在详情内,不发生跳转。
+      </div>
+      <div class="tabs" id="queue-tabs">
+        <button type="button" class="tab cur" data-tab="待审">待审</button>
+        <button type="button" class="tab" data-tab="通过">通过</button>
+        <button type="button" class="tab" data-tab="驳回">驳回</button>
+      </div>
+      <table id="queue-table">
+        <thead><tr><th>标准问题</th><th class="num">出现次数</th><th>示例答案</th><th>首次入队时间</th></tr></thead>
+        <tbody id="queue-body"><tr><td colspan="4" class="empty">读取中…</td></tr></tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2><span class="num">2</span>评估趋势 <span class="badge" id="trend-badge">按轮次</span></h2>
+      <div class="desc">
+        每根柱子是一轮评估(左旧 → 右新,最新一轮橙色);右侧是最近一轮的值与相对上一轮的 delta。
+        最近一轮里下滑的指标会标红「下滑」。
+      </div>
+      <div id="trend-body"><div class="empty">读取中…</div></div>
+    </section>
+
+    <section>
+      <h2><span class="num">3</span>意图成本 <span class="badge blue">近 7 天</span></h2>
+      <div class="desc">
+        按意图统计 token 花销(数据取自 Langfuse),tokens 降序——第一行就是最烧钱的意图。
+      </div>
+      <div id="cost-body"><div class="empty">读取中…</div></div>
+    </section>
+
+  </main>
+
+  <div class="foot">数据源:/api/review/*;空态时先让聊天页产生几轮问答</div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const API = "/api/review";
+const METRIC_DEFS = [
+  ["recall_at_k", "Recall@5"],
+  ["mrr", "MRR"],
+  ["faithfulness", "Faithfulness"],
+];
+const SOURCE_BADGE = {
+  retrieval_low_conf: ["orange", "检索低置信"],
+  self_check: ["blue", "自检拒答"],
+  user_feedback: ["green", "用户反馈"],
+};
+const state = { tab: "待审", openId: null, runs: [] };
+let busy = false;       // 审核动作在途:防重复提交
+let toastTimer = null;
+
+function escapeHtml(s) {
+  const d = document.createElement("div");
+  d.textContent = s == null ? "" : String(s);
+  return d.innerHTML;
+}
+function fmtDate(iso) {
+  if (!iso) return "-";
+  return String(iso).replace("T", " ").slice(0, 19);
+}
+function fmtDay(iso) {
+  return iso ? String(iso).slice(0, 10) : "-";
+}
+function truncate(s, n) {
+  s = s == null ? "" : String(s);
+  return s.length > n ? s.slice(0, n) + "…" : s;
+}
+function fmtScore(v) {
+  const x = Number(v);
+  return Number.isFinite(x) ? x.toFixed(4) : "-";
+}
+function fmtMetric(v) {
+  if (v === null || v === undefined) return "未评上";
+  const x = Number(v);
+  return Number.isFinite(x) ? x.toFixed(3) : "未评上";
+}
+function todayStr() {
+  const d = new Date();
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+function detailText(data, fallback) {
+  const d = data && data.detail;
+  if (typeof d === "string" && d) return d;
+  if (d) return JSON.stringify(d);
+  return fallback;
+}
+
+/* 统一 API 封装:非 2xx 抛带 .status 的 Error(detail 原文给页面内联展示) */
+async function api(path, opts = {}) {
+  const r = await fetch(API + path, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const err = new Error(detailText(data, r.statusText || `HTTP ${r.status}`));
+    err.status = r.status;
+    throw err;
+  }
+  return data;
+}
+
+function toast(text) {
+  const el = $("toast");
+  el.textContent = text;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
+}
+
+/* ── 统计条 ── */
+async function loadStats() {
+  const pend = $("st-pending"), today = $("st-today");
+  try {
+    const data = await api(`/queue?status=${encodeURIComponent("待审")}&page=1&page_size=1`);
+    pend.textContent = data.total;
+    pend.title = "";
+  } catch (e) {
+    pend.textContent = "!";
+    pend.title = e.message;
+  }
+  try {
+    // 队列没有「今日」过滤参数:翻页取全量(detail 行有 created_at)数今天的入池量
+    const t = todayStr();
+    let page = 1, items = [], total = Infinity;
+    while (items.length < total && page <= 50) {
+      const data = await api(`/queue?page=${page}&page_size=50`);
+      total = data.total;
+      items = items.concat(data.items || []);
+      if (!(data.items || []).length) break;
+      page += 1;
+    }
+    today.textContent = items.filter(
+      it => String(it.created_at || "").slice(0, 10) === t).length;
+    today.title = "";
+  } catch (e) {
+    today.textContent = "!";
+    today.title = e.message;
+  }
+}
+
+/* ── ① 待审队列 ── */
+async function loadQueue() {
+  closeDetail();
+  const body = $("queue-body");
+  body.innerHTML = `<tr><td colspan="4" class="empty">读取中…</td></tr>`;
+  try {
+    const data = await api(`/queue?status=${encodeURIComponent(state.tab)}&page=1&page_size=20`);
+    renderQueue(data.items || []);
+  } catch (e) {
+    body.innerHTML = `<tr><td colspan="4"><div class="msg err">队列读取失败:${escapeHtml(e.message)}</div></td></tr>`;
+  }
+}
+
+function renderQueue(items) {
+  const body = $("queue-body");
+  if (!items.length) {
+    const text = state.tab === "待审"
+      ? "待审队列是空的——先去聊天页问几个答不上的问题,或提交几条点踩反馈"
+      : `没有「${state.tab}」的条目`;
+    body.innerHTML = `<tr><td colspan="4"><div class="empty">${escapeHtml(text)}</div></td></tr>`;
+    return;
+  }
+  body.innerHTML = items.map(it => {
+    const sample = it.ai_suggested_answer || it.approved_answer || "-";
+    return `<tr class="q-row" data-id="${it.id}" title="点击展开详情">
+      <td><b>${escapeHtml(it.normalized_question)}</b></td>
+      <td class="num">${it.occurrence_count}</td>
+      <td class="excerpt">${escapeHtml(truncate(sample, 40))}</td>
+      <td class="mono">${escapeHtml(fmtDate(it.created_at))}</td>
+    </tr>`;
+  }).join("");
+}
+
+function closeDetail() {
+  state.openId = null;
+  document.querySelectorAll("tr.q-row.open").forEach(tr => tr.classList.remove("open"));
+  document.querySelectorAll("tr.detail-tr").forEach(tr => tr.remove());
+}
+
+async function toggleDetail(id) {
+  const row = document.querySelector(`tr.q-row[data-id="${id}"]`);
+  if (!row) return;
+  if (state.openId === id) { closeDetail(); return; }
+  closeDetail();
+  state.openId = id;
+  row.classList.add("open");
+  const tr = document.createElement("tr");
+  tr.className = "detail-tr";
+  tr.dataset.detailFor = String(id);
+  tr.innerHTML = `<td colspan="4"><div class="detail-panel"><span class="empty">读取中…</span></div></td>`;
+  row.after(tr);
+  try {
+    const data = await api(`/queue/${id}`);
+    if (state.openId !== id) return;     // 等待期间被收起/切走
+    tr.querySelector("td").innerHTML = renderDetail(data);
+  } catch (e) {
+    if (state.openId !== id) return;
+    tr.querySelector("td").innerHTML =
+      `<div class="detail-panel"><div class="msg err">详情读取失败:${escapeHtml(e.message)}</div></div>`;
+  }
+}
+
+function renderDetail(d) {
+  const raws = d.raws || [];
+  const statusKind = d.review_status === "通过" ? "green"
+                   : d.review_status === "驳回" ? "red" : "orange";
+  const head = `<div class="d-head">
+    <span class="badge ${statusKind}">${escapeHtml(d.review_status)}</span>
+    <span class="badge blue">用户原话 ${raws.length} 条</span>
+    <span class="mono">入队 ${escapeHtml(fmtDate(d.created_at))} · 更新 ${escapeHtml(fmtDate(d.updated_at))}</span>
+  </div>`;
+  const rawsHtml = raws.length
+    ? raws.map(renderRaw).join("")
+    : `<div class="empty">没有关联的用户原话</div>`;
+  const actions = d.review_status === "待审" ? `
+    <div class="answer-box">
+      <div class="alabel">审核答案 —— 通过即写入知识库并向量化</div>
+      <textarea class="answer" id="answer-${d.id}" spellcheck="false">${escapeHtml(d.ai_suggested_answer || "")}</textarea>
+      <div class="row" style="margin-top:8px">
+        <button data-act="approve" data-id="${d.id}">通过</button>
+        <button class="ghost" data-act="reject" data-id="${d.id}">驳回</button>
+        <span class="action-msg" id="action-msg-${d.id}"></span>
+      </div>
+    </div>` : `
+    <div class="answer-box">
+      <div class="alabel">审核答案(只读)</div>
+      <div class="approved">${d.approved_answer
+        ? escapeHtml(d.approved_answer)
+        : '<span class="empty">无——该条未通过</span>'}</div>
+    </div>`;
+  return `<div class="detail-panel">${head}${rawsHtml}${actions}</div>`;
+}
+
+function renderRaw(r) {
+  const [kind, label] = SOURCE_BADGE[r.source] || ["gray", r.source || "未知来源"];
+  const q = r.original_question || r.raw_question || "-";
+  return `<div class="raw">
+    <div class="raw-head">
+      <span class="badge ${kind}">${escapeHtml(label)}</span>
+      <span class="raw-q">${escapeHtml(q)}</span>
+      <span class="raw-time">${escapeHtml(fmtDate(r.created_at))}</span>
+    </div>
+    ${r.reason ? `<div class="raw-reason">${escapeHtml(r.reason)}</div>` : ""}
+    ${renderChunks(r.retrieved_chunks)}
+  </div>`;
+}
+
+function renderChunks(chunks) {
+  if (!Array.isArray(chunks) || !chunks.length) {
+    return `<div class="no-recall">无检索快照(该轮未走检索)</div>`;
+  }
+  return `<div class="recalls">` + chunks.map(c => `
+    <div class="hit">
+      <div class="head">
+        <span class="rank">[${escapeHtml(c.n == null ? "-" : c.n)}]</span>
+        <span class="q">${escapeHtml(c.question || "-")}</span>
+        <span class="score">score ${fmtScore(c.score)}</span>
+      </div>
+      <div class="meta">${escapeHtml(c.section_path || "-")}</div>
+      <div class="a">${escapeHtml(c.answer || "")}</div>
+    </div>`).join("") + `</div>`;
+}
+
+async function runAction(btn) {
+  if (busy) return;
+  const id = Number(btn.dataset.id);
+  const act = btn.dataset.act;
+  const msg = document.getElementById(`action-msg-${id}`);
+  const showErr = text => { if (msg) { msg.textContent = text; msg.className = "action-msg err"; } };
+  const label = btn.textContent;
+
+  if (act === "approve") {
+    const ta = document.getElementById(`answer-${id}`);
+    const answer = ta ? ta.value.trim() : "";
+    if (!answer) { showErr("答案不能为空"); return; }
+    busy = true;
+    btn.disabled = true;
+    btn.textContent = "写入中…";
+    try {
+      await api(`/queue/${id}/approve`, { method: "POST", body: { approved_answer: answer } });
+      closeDetail();
+      toast("已写入知识库");
+      await loadQueue();
+      await loadStats();
+    } catch (e) {
+      // 409/422/502:错误原文留在详情内,行不收起、可改答案重试
+      btn.disabled = false;
+      btn.textContent = label;
+      showErr(e.message);
+    } finally {
+      busy = false;
+    }
+  } else if (act === "reject") {
+    busy = true;
+    btn.disabled = true;
+    btn.textContent = "提交中…";
+    try {
+      await api(`/queue/${id}/reject`, { method: "POST" });
+      closeDetail();
+      await loadQueue();
+      await loadStats();
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = label;
+      showErr(e.message);
+    } finally {
+      busy = false;
+    }
+  }
+}
+
+/* ── ② 评估趋势 ── */
+async function loadEval() {
+  try {
+    const data = await api("/eval-runs?limit=20");
+    state.runs = data.items || [];
+  } catch (e) {
+    state.runs = [];
+    $("st-eval").textContent = "读取失败";
+    $("st-eval").title = e.message;
+    $("trend-body").innerHTML = `<div class="empty">评估轮次读取失败:${escapeHtml(e.message)}</div>`;
+    return;
+  }
+  renderEvalStat();
+  renderTrend();
+}
+
+function renderEvalStat() {
+  const el = $("st-eval");
+  if (!state.runs.length) {
+    el.textContent = "还没有评估轮次";
+    el.title = "";
+    return;
+  }
+  const r = state.runs[0];
+  const m = r.metrics || {};
+  el.textContent = `${fmtDay(r.created_at)} · R@5 ${fmtMetric(m.recall_at_k)} / MRR ${fmtMetric(m.mrr)}`;
+  el.title = `Faithfulness ${fmtMetric(m.faithfulness)} · 数据集 ${r.dataset_size} 题 · 触发 ${r.triggered_by}`;
+}
+
+function renderTrend() {
+  const box = $("trend-body");
+  const badge = $("trend-badge");
+  if (!state.runs.length) {
+    badge.textContent = "暂无轮次";
+    badge.className = "badge gray";
+    box.innerHTML = `<div class="empty">还没有评估轮次,跑一次 eval-trend 作业(作业名 <b>eval-trend</b>,或等定时器触发)</div>`;
+    return;
+  }
+  badge.textContent = `最近 ${state.runs.length} 轮`;
+  badge.className = "badge blue";
+  const latest = state.runs[0] || {};
+  const delta = latest.delta || {};
+  const declining = latest.declining || [];
+  box.innerHTML = `<div class="trend">` + METRIC_DEFS.map(([key, name]) => {
+    const v = (latest.metrics || {})[key];
+    const dlt = delta[key];
+    let deltaCls = "flat", deltaText = "—";
+    if (typeof dlt === "number" && Number.isFinite(dlt) && Math.abs(dlt) > 1e-9) {
+      deltaCls = dlt > 0 ? "up" : "down";
+      deltaText = `${dlt > 0 ? "▲" : "▼"} ${Math.abs(dlt).toFixed(3)}`;
+    }
+    const down = declining.includes(key) ? `<span class="badge red">下滑</span>` : "";
+    return `<div class="metric-row">
+      <div class="metric-name">${name}</div>
+      ${sparkline(key)}
+      <div class="metric-hint">左旧 → 右新 · ${state.runs.length} 轮</div>
+      <div class="metric-latest">${fmtMetric(v)}</div>
+      <div class="metric-delta ${deltaCls}">${deltaText}</div>
+      ${down}
+    </div>`;
+  }).join("") + `</div>`;
+}
+
+function sparkline(key) {
+  const vals = state.runs.slice().reverse().map(r => {
+    const v = (r.metrics || {})[key];
+    return (typeof v === "number" && Number.isFinite(v)) ? v : null;
+  });
+  return `<div class="spark">` + vals.map((v, i) => {
+    const last = i === vals.length - 1;
+    if (v === null) return `<div class="bar null" title="未评上"></div>`;
+    const h = Math.max(3, Math.round(Math.max(0, Math.min(1, v)) * 28));
+    return `<div class="bar${last ? " last" : ""}" style="height:${h}px" title="${v.toFixed(3)}"></div>`;
+  }).join("") + `</div>`;
+}
+
+/* ── ③ 意图成本 ── */
+async function loadIntentCost() {
+  const box = $("cost-body");
+  box.innerHTML = `<div class="empty">读取中…</div>`;
+  try {
+    const data = await api("/intent-cost?days=7");
+    renderCost(data);
+  } catch (e) {
+    if (e.status === 503) {
+      // 区块内 dim 文案,不弹全局错误;未配置与查询失败分开说
+      const text = e.message.includes("未配置") ? "Langfuse 未配置" : `意图成本暂不可用:${e.message}`;
+      box.innerHTML = `<div class="empty">${escapeHtml(text)}</div>`;
+      return;
+    }
+    box.innerHTML = `<div class="empty">意图成本读取失败:${escapeHtml(e.message)}</div>`;
+  }
+}
+
+function renderCost(data) {
+  const box = $("cost-body");
+  const items = data.items || [];
+  if (!items.length) {
+    box.innerHTML = `<div class="empty">近 ${data.days} 天没有意图数据(先让聊天页产生几轮问答)</div>`;
+    return;
+  }
+  const total = items.reduce((a, it) => a + (Number(it.tokens) || 0), 0);
+  // 全为 0 时不摆 $0.000000 列,只留一句 dim 说明(未配置模型单价)
+  const hasCost = items.some(it => typeof it.cost === "number" && it.cost > 0);
+  const rows = items.map((it, i) => {
+    const tokens = Number(it.tokens) || 0;
+    const share = total > 0 ? ((tokens / total) * 100).toFixed(1) + "%" : "-";
+    const burn = i === 0 ? `<span class="burn">← 最烧钱</span>` : "";
+    const cost = hasCost
+      ? `<td class="num">$${(typeof it.cost === "number" ? it.cost : 0).toFixed(6)}</td>`
+      : "";
+    return `<tr>
+      <td>${escapeHtml(it.intent)}${burn}</td>
+      <td class="num">${it.count}</td>
+      <td class="num">${tokens.toLocaleString("en-US")}</td>
+      <td class="num">${share}</td>
+      ${cost}
+    </tr>`;
+  }).join("");
+  const head = hasCost ? "<th class=\"num\">成本</th>" : "";
+  const note = hasCost ? ""
+    : `<div class="hint" style="margin-top:8px">成本:未配置单价(Langfuse 中未给模型配置价格)</div>`;
+  box.innerHTML = `<table>
+    <thead><tr><th>意图</th><th class="num">请求数</th><th class="num">token</th>
+      <th class="num">占比</th>${head}</tr></thead>
+    <tbody>${rows}</tbody>
+  </table>${note}`;
+}
+
+/* ── 交互绑定 ── */
+$("queue-table").addEventListener("click", ev => {
+  const actBtn = ev.target.closest("[data-act]");
+  if (actBtn) { runAction(actBtn); return; }
+  const row = ev.target.closest("tr.q-row");
+  if (!row) return;
+  toggleDetail(Number(row.dataset.id));
+});
+
+$("queue-tabs").addEventListener("click", ev => {
+  const tab = ev.target.closest("[data-tab]");
+  if (!tab) return;
+  state.tab = tab.dataset.tab;
+  document.querySelectorAll("#queue-tabs .tab").forEach(
+    b => b.classList.toggle("cur", b === tab));
+  loadQueue();
+});
+
+$("refresh").addEventListener("click", () => loadAll());
+
+async function loadAll() {
+  await Promise.allSettled([loadStats(), loadQueue(), loadEval(), loadIntentCost()]);
+}
+loadAll();
+</script>
+</body>
+</html>

@@ -17,7 +17,8 @@ classify_intent——LLM 出八类 JSON(强制 {"intent", "confidence"} 双字�
 (整串 loads 失败再抽首个平衡 {...} 块)。可选小模型先判:置信度达到阈值才采用,
 否则/异常/解析失败升级大模型重判;大模型也失败(含缺 confidence)则兜底「其他」+
 confidence 0.0 走知识路——知识路有证据闸,答不上会拒答,宁多检索不乱路由,
-绝不向图抛异常;
+绝不向图抛异常;判出意图后调 observability.tag_intent 打 trace 标签(ch09,未配置
+Langfuse 时纯 no-op,异常只 WARN 不入图);
 route_by_intent——查 ROUTE_NODES 定下一站,缺路由兜底知识路。
 """
 import asyncio
@@ -28,6 +29,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 
+from app.core.observability import tag_intent
 from app.graph.prompts import INTENT_SYSTEM_PROMPT, RESOLVE_SYSTEM_PROMPT
 from app.graph.state import INTENT_ROUTES, ROUTE_NODES, ChatGraphState
 
@@ -118,6 +120,8 @@ def make_classify_intent(llm: BaseChatModel, *, small_llm: BaseChatModel | None 
         route = INTENT_ROUTES[intent]
         logger.info("[node:classify_intent] intent=%s confidence=%s route=%s escalated=%s",
                     intent, confidence, route, escalated)
+        # ch09:意图进当前 trace 的 metadata+tag(Cost Control 按意图分堆);未配置时纯 no-op
+        tag_intent(intent, confidence)
         return {"intent": intent, "route": route, "intent_confidence": confidence}
 
     return classify_intent

@@ -17,6 +17,13 @@
   行为。GraphChatService 以 (conversation_id, 用户原话) 两个位置参调用 toolkit_builder
   ——ch08 起 builder 是协程(工具清单含 MCP 每轮现拉),注入实现也必须是 async。
   low_conf_sink 同款规则:仅生产形态构造(检索闸 + 自评闸共用落池通道,经 Toolkit 流进图)
+- ch09 飞轮(ch09 装配位):生产形态先建一份 FlywheelProcessor(session_factory, 低温模型,
+  settings),再建 low_conf_sink 并把 on_new 绑到它的 on_new——落池即后台触发;
+  处理器构造零外呼(模型对象只建不用),同一实例挂 app.state.flywheel 供诊断,
+  并作为 `flywheel=` 注入 build_default_registry(flywheel-process 作业复用同实例与单飞锁)。
+  InMemory 单测形态 flywheel 与 sink 皆 None(既不落池也不建处理器,既有行为不变);
+  ch09 点踩接口(/api/feedback)同生产分支挂载,on_new 绑同一处理器的 on_new,
+  回捞用服务层同一张编译图的 aget_state
 - ch08 生产形态构造一份 AppPluginRuntime(settings, session_factory) 与
   MCPToolSource(settings)(物流/售后两 Server 的清单源),原样喂给 make_toolkit_builder
   ——运行时只此一份(builder 内不再自建启动快照),同时挂 app.state.plugin_runtime /
@@ -42,8 +49,12 @@ toolkit_builder(async)。仅注入 session_factory 时 store 缺省,会另建引
 是这个新引擎,而非注入 factory 所绑的那个(该路径当前无调用方,仅留作扩展)。
 job_runner 的组合语义(设计决定):显式注入 → 无论引擎形态都挂 /api/jobs(单测可在
 InMemory 形态打 API);缺省时仅生产形态(自建引擎)构造
-JobRunner(build_default_registry(session_factory, settings))(四个 kb 作业,T12;
-懒构造依赖,装配期零外呼),InMemory 单测形态不挂。runner 同时挂 app.state.jobs。
+JobRunner(build_default_registry(session_factory, settings, flywheel=flywheel))(七个作业:
+四个 kb + eval-rag + ch09 飞轮兜底 + ch09 T12 的 eval-trend;懒构造依赖,装配期零外呼),
+InMemory 单测形态不挂。飞轮作业用注入的同一份处理器实例(spec D12 单例),runner 同时挂
+app.state.jobs。评估趋势定时器(ch09 T12)只在生产形态且 settings.eval_interval_hours > 0
+(默认 0 = 关)时由 lifespan 起一个循环任务:按间隔经同一 runner 触发 eval-trend,
+JobBusyError 记 INFO 跳过,任务挂 app.state.eval_timer 并在关停时取消。
 
 ch07 上下文管理装配:
 - 首行 setup_logging(settings.log_file):LOG_FILE 非空即给 root 挂轮转文件
@@ -59,7 +70,13 @@ ch07 上下文管理装配:
   is_insufficient 时再打 insufficiency_message ERROR——历史连一轮用户原话都装不下
 - 注入语义不变:注入 store 仍全程不碰 DB;注入 chat_model 的单测形态不真外呼,
   且 Summarizer 只在引擎分支构造,测试形态永不建它
+- ch09 观测(装配首段):`build_langfuse(settings)` 三配置齐才构造 client 与 run_inline
+  handler,handler 作为 callbacks 传给 build_graph 编译时挂一次;不齐皆 None——不 import
+  langfuse、不挂回调。lifespan 收尾 `shutdown_langfuse(client)`(flush + shutdown,异常
+  只 WARN,可观测不拦关停)
 """
+import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -75,15 +92,18 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.routes_chat import create_chat_router
 from app.api.routes_conversations import create_conversations_router
 from app.api.routes_extract import create_extract_router
+from app.api.routes_feedback import create_feedback_router
 from app.api.routes_jobs import create_jobs_router
 from app.api.routes_kb import create_kb_router
 from app.api.routes_rag_eval import create_rag_eval_router
 from app.api.routes_refunds import create_refunds_router
+from app.api.routes_review import create_review_router
 from app.api.routes_tickets import create_tickets_router
 from app.core.config import Settings, get_settings
 from app.core.jobs import JobRunner, build_default_registry
 from app.core.llm import get_chat_model
 from app.core.logsetup import setup_logging
+from app.core.observability import build_langfuse, shutdown_langfuse
 from app.core.tokens import count_tokens
 from app.db.engine import create_db_engine, create_session_factory
 from app.graph.builder import build_graph
@@ -93,9 +113,11 @@ from app.graph.prompts import (
     AGENT_KNOWLEDGE_SYSTEM_PROMPT,
 )
 from app.graph.state import Toolkit
+from app.jobs.eval_trend import run_eval_trend_timer
 from app.services.context_budget import budget_report, insufficiency_message, is_insufficient
 from app.services.context_store_mysql import MysqlContextStore
 from app.services.extraction_service import ExtractionService
+from app.services.flywheel import FlywheelProcessor
 from app.services.graph_service import GraphChatService
 from app.services.low_confidence_sink import make_low_conf_sink
 from app.services.session_store import SessionStore
@@ -176,7 +198,17 @@ def create_app(
 
     # ch04 拒答双闸共用的落池通道:生产形态(自建引擎)构造,经 Toolkit 同时喂检索闸
     # (query_faq 工具内)与自评闸(agent 节点);InMemory 单测形态 None(不落池,ch01 行为)
-    low_conf_sink = make_low_conf_sink(session_factory) if engine is not None else None
+    # ch09 飞轮:生产形态先建处理器、再建 sink 并把 on_new 绑上去(落池即后台触发);
+    # 处理器构造零外呼(模型对象只建不用),sink 的 on_new 引用同一处理器实例,
+    # 该实例同时挂 app.state.flywheel 供诊断。InMemory 单测形态两者 None(不落池、不建处理器)
+    flywheel = None
+    low_conf_sink = None
+    if engine is not None:
+        flywheel = FlywheelProcessor(
+            session_factory,
+            get_chat_model(settings, temperature=0, model=settings.flywheel_model or None),
+            settings)
+        low_conf_sink = make_low_conf_sink(session_factory, on_new=flywheel.on_new)
 
     # ch08 生产形态只建一份插件运行时与 MCP 清单源:bundle 原样喂给 builder(闭包内不再
     # 自建启动快照),同时挂 app.state 供诊断。MCPToolSource 构造零外呼(客户端对象,
@@ -198,13 +230,32 @@ def create_app(
                 return Toolkit([], None, None)
             toolkit_builder = _empty_toolkit
 
+    # ch09 T10 观测:三配置齐才构造 client + run_inline handler(显式传参,不读 os.environ);
+    # 不齐则皆 None——不 import langfuse、不挂回调,聊天/检索/飞轮完全照常。handler 只在
+    # build_graph 的编译产物上挂一次(与 settings 的 with_config 链式叠加,spec D3)
+    langfuse_client, langfuse_handler = build_langfuse(settings)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         # fail-fast:启动即探活,DB 连不上直接拒启;注入 store 的路径无引擎、自然不 ping
         if engine is not None:
             async with engine.connect() as conn:
                 await conn.execute(text("SELECT 1"))
+        # ch09 T12 评估趋势定时器:仅生产形态且 eval_interval_hours > 0(默认 0 = 关)。
+        # 作业注册表在本函数末尾已装配完(app.state.jobs),lifespan 启动时才取;
+        # 循环体自吞单轮异常,忙时 JobBusyError 只 INFO——定时器永远不拦启动/关停
+        timer = None
+        if engine is not None and settings.eval_interval_hours > 0:
+            timer = asyncio.create_task(
+                run_eval_trend_timer(app.state.jobs, settings.eval_interval_hours))
+            app.state.eval_timer = timer   # 强引用(app.state 持有),防被 GC 提前回收
         yield
+        if timer is not None:              # 关停:取消 + 吞 CancelledError,不让定时器拦退出
+            timer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await timer
+        # ch09 观测收尾:flush + shutdown(异常只 WARN,可观测是旁路,不拦关停)
+        shutdown_langfuse(langfuse_client)
 
     # ch05 编排:LangGraph 整机图成为 /api/chat 唯一编排(旧 ChatService 手写编排退役)。
     # 图组装零外呼,InMemory 形态也 compile;checkpointer 缺省 InMemorySaver——同进程
@@ -224,6 +275,8 @@ def create_app(
         ctx_store=ctx_store,
         summarizer=summarizer,
         audit=audit_repo.log if audit_repo is not None else None,
+        # ch09 观测:handler 编译时挂一次(逐轮复用);未配置时 None = 不挂
+        callbacks=[langfuse_handler] if langfuse_handler is not None else None,
     )
     # ch08 Task 8:服务层放弃确认补「权限拒绝」审计——与图共用同一个 repo 实例
     chat_service = GraphChatService(graph, store, settings, toolkit_builder,
@@ -239,6 +292,11 @@ def create_app(
 
     app = FastAPI(title="AI 客服", lifespan=lifespan)
     app.state.store = store
+    # ch09 诊断:飞轮处理器(T7 生产形态唯一实例,落池触发与 flywheel-process 作业共用)
+    app.state.flywheel = flywheel
+    # ch09 T12:定时器未起时也显式置 None(lifespan 只在生产形态 + 间隔 > 0 时替换成任务,
+    # 诊断读它不会被 AttributeError 挡住)
+    app.state.eval_timer = None
     # ch08 诊断:只反映真正接进默认 builder 的实例;InMemory/注入 toolkit_builder 形态为 None
     app.state.plugin_runtime = plugin_runtime
     app.state.mcp_source = wired_mcp_source
@@ -283,13 +341,22 @@ def create_app(
         app.include_router(create_refunds_router(session_factory))
         # ch07 D16 多会话只读接口(/api/conversations):侧栏列表 + 历史回载,同款条件
         app.include_router(create_conversations_router(session_factory, settings))
+        # ch09 T8 审核后台(/api/review/queue):队列/详情/通过(写库+向量化)/驳回;
+        # embedder/store 懒构造,装配期零外呼
+        app.include_router(create_review_router(session_factory, settings))
+        # ch09 T9 点踩接口(/api/feedback):生产形态挂载并把 on_new 绑到飞轮单例
+        # (spec D12 落池即触发);graph 是服务层同一张编译图,回捞当轮 checkpoint
+        app.include_router(create_feedback_router(session_factory, graph,
+                                                  on_new=flywheel.on_new))
 
     # ch04 作业运行器(白名单见 app/core/jobs.py):显式注入(测试 fake registry)→ 无论引擎
     # 形态都挂(设计决定:显式注入即强制挂载);缺省仅生产形态构造 build_default_registry
-    # 四作业注册表(/kb 五 POST 直调端点已随之删除,spec §7「不留第二入口」);
+    # 七作业注册表(/kb 五 POST 直调端点已随之删除,spec §7「不留第二入口」);
     # InMemory 单测形态不挂(无作业可跑)
     if job_runner is None and engine is not None:
-        job_runner = JobRunner(build_default_registry(session_factory, settings))
+        # 飞轮注入同一份单例(spec D12):作业兜底与落池触发共用一把单飞锁
+        job_runner = JobRunner(build_default_registry(session_factory, settings,
+                                                      flywheel=flywheel))
     if job_runner is not None:
         app.state.jobs = job_runner  # 页面/诊断取用(T12 定名)
         app.include_router(create_jobs_router(job_runner))
@@ -303,6 +370,11 @@ def create_app(
     async def kb() -> FileResponse:
         """知识库录入页(材料清单/切块预览/手工录入/向量化补 Pending/检索自测)。"""
         return FileResponse(Path(__file__).parent / "static" / "kb.html")
+
+    @app.get("/review", include_in_schema=False)
+    async def review() -> FileResponse:
+        """审核后台(ch09:待审队列/通过驳回/评估趋势/意图成本,数据全走 /api/review/*)。"""
+        return FileResponse(Path(__file__).parent / "static" / "review.html")
 
     # 页面只是静态文件,InMemory 形态也挂;数据接口未挂载时页面容错显示「去跑一次」
     @app.get("/rag-eval", include_in_schema=False)

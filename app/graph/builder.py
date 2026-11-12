@@ -38,6 +38,12 @@ llm(生产侧意图用 temperature=0 的独立实例);resolve_llm None → resol
 ch07 起拓扑首站是 assemble_ctx(ctx_store/summarizer 缺省 None = InMemory 单测形态:
 全空 snapshot 全量层 1、不触发摘要;生产装配归 Task 12)。
 recursion_limit 不在此配——归服务层每调用 config 携带。
+Settings 随编译产物走 config:`.with_config({"configurable": {"settings": settings}})`,
+直挂节点(confidence_gate)经 config 取阈值——单测注入 Settings 即封闭,不读 .env;
+每轮服务层 config 与其合并(configurable 键不冲突,实测 thread_id/toolkit/settings 并存)。
+ch09 观测:`callbacks` 非 None 时再叠一次 `.with_config({"callbacks": callbacks})`——
+Pregel.with_config 走 merge_configs,两次调用合并、不替换,settings 链与回调共存;
+None(未配置/单测)完全不挂,图行为不变(spec D3)。
 """
 from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.checkpoint.memory import InMemorySaver
@@ -81,11 +87,13 @@ def build_graph(*, llm: BaseChatModel, settings: Settings, store: SessionStore,
                 resolve_llm: BaseChatModel | None = None,
                 intent_small_llm: BaseChatModel | None = None,
                 expand_llm: BaseChatModel | None = None,
-                ctx_store=None, summarizer=None, audit=None) -> CompiledStateGraph:
+                ctx_store=None, summarizer=None, audit=None,
+                callbacks: list | None = None) -> CompiledStateGraph:
     """组装并编译整机图(checkpointer 缺省 InMemorySaver:单测/无持久化形态)。
 
     audit = 模型发起工具调用的审计回调(签名 = ToolAuditRepo.log 的关键字参数),透传给
-    tools / ticket_confirm 两节点;None = 不审计(单测形态)。"""
+    tools / ticket_confirm 两节点;None = 不审计(单测形态)。
+    callbacks = 编译时挂一次的回调清单(ch09 Langfuse handler);None = 不挂(spec D3)。"""
     if intent_llm is None:
         intent_llm = llm
     if checkpointer is None:
@@ -140,4 +148,9 @@ def build_graph(*, llm: BaseChatModel, settings: Settings, store: SessionStore,
     builder.add_edge("after_sales_cancel_reply", "log_turn")
     builder.add_edge("log_turn", END)
 
-    return builder.compile(checkpointer=checkpointer)
+    compiled = builder.compile(checkpointer=checkpointer).with_config(
+        {"configurable": {"settings": settings}})
+    if callbacks is not None:
+        # ch09:第二次 with_config 走 merge_configs,与 settings 链合并而非替换(spec D3)
+        compiled = compiled.with_config({"callbacks": callbacks})
+    return compiled

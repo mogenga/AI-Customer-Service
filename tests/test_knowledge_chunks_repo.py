@@ -80,6 +80,17 @@ async def test_link_neighbors(session_factory):
         assert got[2].prev_chunk_id == ids[1] and got[2].next_chunk_id is None
 
 
+async def test_delete_by_ids_removes_only_given(session_factory):
+    """按 id 删精确命中(审核回滚用);空列表 no-op 不报错。"""
+    async with session_factory() as s:
+        repo = KnowledgeChunkRepo(s)
+        ids = await repo.insert_chunks([row(answer="A。"), row(answer="B。"), row(answer="C。")])
+        await repo.delete_by_ids([ids[0], ids[2]])
+        remaining = await repo.list_all()
+        await repo.delete_by_ids([])                          # no-op
+    assert [r.id for r in remaining] == [ids[1]]
+
+
 async def test_delete_all_for_rebuild(session_factory):
     async with session_factory() as s:
         repo = KnowledgeChunkRepo(s)

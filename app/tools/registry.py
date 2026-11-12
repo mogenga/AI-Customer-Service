@@ -24,6 +24,7 @@ from collections.abc import Awaitable, Callable, Sequence
 import httpx
 import jsonschema
 from langchain_core.messages import ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from pydantic import ValidationError
 
@@ -99,7 +100,8 @@ class ToolRegistry:
         return list(self._tools)
 
     async def execute(self, tool_call: dict, *, conversation_id: str | None = None,
-                      confirmed: bool = False) -> tuple[ToolMessage, bool]:
+                      confirmed: bool = False,
+                      trace_config: RunnableConfig | None = None) -> tuple[ToolMessage, bool]:
         started = time.monotonic()
         name = tool_call.get("name") or ""
         if not isinstance(name, str):
@@ -158,7 +160,13 @@ class ToolRegistry:
         attempt = 0
         for attempt in range(retries + 1):
             try:
-                result = await asyncio.wait_for(tool.ainvoke(args), timeout=timeout)
+                # ch09 T11:trace_config 在场才带 config——LangChain 回调把工具调用记成
+                # 当前 trace 里的 tool span;None 走原调用路径(零行为变化)
+                if trace_config is None:
+                    result = await asyncio.wait_for(tool.ainvoke(args), timeout=timeout)
+                else:
+                    result = await asyncio.wait_for(tool.ainvoke(args, config=trace_config),
+                                                    timeout=timeout)
                 content = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
                 # 先构造 ToolMessage 再审计:构造若失败,下面各 except 记的是同一行终态,
                 # 不会留下「成功」审计后再补记一条的重复行(每次 execute 恰一条审计)

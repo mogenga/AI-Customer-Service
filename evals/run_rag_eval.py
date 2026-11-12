@@ -16,6 +16,9 @@
 一条都评不上时该桶记 None(页面显示「未评上」);生成段全部失败(上游不可用)时整段
 generation=null 落半份,不把一片 0.00 当结果。并发 GEN/RETR=5,给上游限流留余量。
 产物:data/rag_eval.json(原子写);页面只读本产物,不重算。
+
+趋势流水线(ch09 T12):run_trend 只跑生产策略 hybrid_rerank × 四个可答桶,取
+Recall@K / MRR / Faithfulness 三指标——分钟级、可定时;四策略对比报告仍归本脚本主流程。
 跑:NO_PROXY='*' no_proxy='*' PYTHONUNBUFFERED=1 uv run python -u evals/run_rag_eval.py
     --skip-gen 只跑确定性两段(不碰生成/裁判),生成段按「本次未完成」落半份,退出码 0。
     前置防漂移守卫:Milvus 与 MySQL 条数漂移时 exit 1 且不写产物(垃圾索引跑不出可信数字)。
@@ -81,6 +84,14 @@ _errs: list[str] = []
 
 
 def load_cases() -> list[dict]:
+    """评估集全量。桶口径:GRADED_BUCKETS 为四策略/趋势人口,D_oob 为库外拒答人口。
+
+    2026-11-12 扩集新增 `D_oob_hard`(工具闸放行、证据不足以作答的邻域问题,
+    should_refuse=true)——**只服务 ch09 T14 证据置信度校准**,本模块的四策略报告
+    (`_deterministic` 只取 GRADED_BUCKETS)与趋势流水线(`run_trend` 同上、D_oob 不参)
+    都不读它,故新增该桶不改变 ch04 任何既有指标的可比性。校准脚本在
+    `evals/_calibrate_evidence_confidence.py`(absent 人群 = D_oob ∪ D_oob_hard)。
+    """
     return [json.loads(ln) for ln in open(EVAL_PATH, encoding="utf-8")]
 
 
@@ -440,6 +451,116 @@ async def _generation(cases, hits_by, *, store, reranker, embedder, session_fact
                         "refused": refused_n, "grounded": grounded_n,
                         "cases": miss_cases, "skipped_ids": refusal_skipped},
             "skipped": len(_errs)}
+
+
+# ── 趋势流水线(ch09 T12):只跑生产策略的轻量轮次 ──
+
+async def _faith_one(case: dict, hits: list[dict], *, llm, judge) -> bool | None:
+    """一题忠实度:生成一条答案 → 裁判判是否守据;任一步失败返回 None(未评上,不记 0)。
+
+    生成并发与 ch04 生成段同用 _gen_sem(趋势同样打真上游,不能一口气放 50 条)。
+    """
+    async with _gen_sem:
+        answer = await _try(lambda: _generate_answer(llm, case["query"], hits),
+                            f"trend-gen:{case['id']}")
+        if answer is None:
+            return None
+        verdict = await _try(lambda: judge_answer(judge, case["query"], hits, answer),
+                             f"trend-faith:{case['id']}")
+    return None if verdict is None else verdict.get("verdict") == "faithful"
+
+
+def _trend_deps() -> dict:
+    """生产形态依赖:与 main() 同款构造(引擎由调用方给 session_factory)。
+
+    store 最后建:前面任一构造失败时不会留下一个没人关的 Milvus 客户端。
+    """
+    settings = get_settings()
+    reranker, embedder = get_reranker(settings), get_embedder(settings)
+    llm = get_chat_model(settings, temperature=0)
+    judge = get_chat_model(settings, temperature=0,
+                           model=settings.judge_model or settings.llm_model)
+    store = KnowledgeVectorStore(AsyncMilvusClient(settings.milvus_uri),
+                                 settings.milvus_collection, settings.embed_dim)
+    return {"store": store, "reranker": reranker, "embedder": embedder,
+            "llm": llm, "judge": judge, "cases": load_cases(), "settings": settings}
+
+
+async def run_trend(session_factory, *, deps: dict | None = None) -> dict:
+    """趋势评估一轮:hybrid_rerank × 可答桶的 Recall@K / MRR + Faithfulness。
+
+    口径与 ch04 逐字一致(直接复用 ranks_per_group/recall_at/rr/mean):跨文档题按证据组
+    给部分分,均值只覆盖评上了的题;检索失败与生成/裁判失败都记 skipped、不进分母。
+    deps 注入 {"store","reranker","embedder","llm","judge","cases","settings"} 供测试换假件;
+    缺省走生产构造(与 main() 同款),store 自建由本函数收尾关闭。
+
+    无可评分样本时抛 RuntimeError,绝不落一片 0.00 冒充「指标真的掉到零」。两种形态都算:
+    - 检索全失败(None)且生成全失败;
+    - 所有检索成功但**全空**:Milvus 集合在却一条都召不回来(rebuild 半途、索引未建)
+      不是质量信号,同样不该写成 0 分趋势行——这条在生成段之前就拦,省掉白花的裁判调用。
+    部分题空结果是正常的:有题召回到证据就照常出真指标。
+
+    记账隔离:本轮用私有 `_errs` 列表(spec D16「重置模块级 `_errs`」),结束后把调用方
+    原来的列表原样放回。`_try` 的失败因此不会漏进同进程 eval-rag 的「全轮 N 次失败」统计,
+    模块列表也不会跨轮无界增长。作业路径两者共用全局串行 JobRunner(不会并发);直接 CLI
+    是独立进程——换表窗口内没有第二个写入方。
+    """
+    global _errs
+    own_store = deps is None
+    d = deps if deps is not None else _trend_deps()
+    store, cases, settings = d["store"], d["cases"], d["settings"]
+    graded = [c for c in cases if c["bucket"] in GRADED_BUCKETS]
+    saved_errs, _errs = _errs, []
+    try:
+        hits_list = await asyncio.gather(*(
+            _search("hybrid_rerank", c, store=store, reranker=d["reranker"],
+                    embedder=d["embedder"], session_factory=session_factory,
+                    settings=settings) for c in graded))
+        by_id = {c["id"]: h for c, h in zip(graded, hits_list) if h is not None}
+        if by_id and all(not hits for hits in by_id.values()):
+            raise RuntimeError("趋势评估无可评分样本")   # 集合在但全空:不是 0 分,是没东西可评
+        evaluated = [c for c in graded if c["id"] in by_id]
+        faiths = await asyncio.gather(*(_faith_one(c, by_id[c["id"]], llm=d["llm"],
+                                                   judge=d["judge"]) for c in evaluated))
+        faith_by_id = {c["id"]: f for c, f in zip(evaluated, faiths) if f is not None}
+
+        detail: dict = {}
+        all_rec, all_rr, all_f = [], [], []
+        for b in GRADED_BUCKETS:
+            recs, rrs, fs = [], [], []
+            for c in evaluated:
+                if c["bucket"] != b:
+                    continue
+                ranks = ranks_per_group(by_id[c["id"]], c)
+                recs.append(recall_at(ranks, RECALL_K))
+                rrs.append(rr(ranks))
+                if c["id"] in faith_by_id:
+                    fs.append(1.0 if faith_by_id[c["id"]] else 0.0)
+            detail[b] = {
+                "recall_at_k": _round(mean(recs)) if recs else None,
+                "mrr": _round(mean(rrs)) if rrs else None,
+                "faithfulness": _round(mean(fs)) if fs else None,
+                "n": len(recs),
+            }
+            all_rec += recs
+            all_rr += rrs
+            all_f += fs
+
+        if not all_rec and not all_f:
+            raise RuntimeError("趋势评估无可评分样本")
+    finally:
+        _errs = saved_errs        # 归还调用方的记账列表(本轮失败只进私有列表,不外泄)
+        if own_store:
+            await store.client.close()
+
+    return {
+        "recall_at_k": _round(mean(all_rec)) if all_rec else None,
+        "mrr": _round(mean(all_rr)) if all_rr else None,
+        "faithfulness": _round(mean(all_f)) if all_f else None,
+        "detail": detail,
+        "dataset_size": len(evaluated),
+        "skipped": (len(graded) - len(evaluated)) + (len(evaluated) - len(faith_by_id)),
+    }
 
 
 # ── 产物与主流程 ──

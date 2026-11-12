@@ -33,6 +33,7 @@ from app.knowledge.reranker import get_reranker
 from app.knowledge.retriever import interleave_first_last, retrieve_with_rerank
 from app.knowledge.texts import build_vector_text
 from app.repositories.knowledge_chunks import KnowledgeChunkRepo
+from app.services.evidence_confidence import snapshot_evidence
 
 # 三条 hint 都不得含「一般规则」(ch04 全串禁令,ch03 兜底文案已废)
 _HINT_MISS = "未检索到相关知识,请告知用户暂无法回答该问题,不要编造"   # 空 keyword(没得检索)
@@ -56,18 +57,23 @@ def _gate_reason(ranked: list[tuple[int, float]], threshold: float) -> str | Non
     return None
 
 
-def _format_results(ranked: list[tuple[int, float]], row_by_id: dict) -> list[dict]:
-    """[(chunk_id, score)] 降序 → 出参 items(n=1..k 随条目走,数组按 interleave 首尾放置)。
+def _ranked_items(ranked: list[tuple[int, float]], row_by_id: dict) -> list[dict]:
+    """[(chunk_id, score)] 降序 → n 序 items(n=1..k,含 category;出参与落池快照共用)。
 
     ranked 的 id 必在 row_by_id(检索器已跳过缺行候选);row 字段 missing 会 KeyError,
     这是契约违反而非可容忍输入,宁可炸也不出半条证据。
     """
-    ranked_items = [
+    return [
         {"n": n, "chunk_id": cid, "section_path": row_by_id[cid].section_path,
          "question": row_by_id[cid].questions, "answer": row_by_id[cid].answer,
          "category": row_by_id[cid].category, "score": round(score, 4)}
         for n, (cid, score) in enumerate(ranked, start=1)
     ]
+
+
+def _format_results(ranked: list[tuple[int, float]], row_by_id: dict) -> list[dict]:
+    """出参:数组按 interleave_first_last 首尾放置(lost-in-the-middle),n 随条目走。"""
+    ranked_items = _ranked_items(ranked, row_by_id)
     return [ranked_items[i - 1] for i in interleave_first_last(len(ranked_items))]
 
 
@@ -89,10 +95,12 @@ def make_query_faq(
     与 ExtractionService.override_runnable 同款注入面,测试注入 fake(返回固定 JSON 的
     RunnableLambda),否则单测会真外呼改写模型。
     low_conf_sink:make_low_conf_sink 产物,签名 (raw_question, source, reason, conversation_id,
-    *, original_question=None)——conversation_id 由本工厂闭包绑定(make_toolkit_builder 传入);
-    None = 不落池(ch01/单测形态)。
+    *, original_question=None, retrieved_chunks=None)——conversation_id 由本工厂闭包绑定
+    (make_toolkit_builder 传入);None = 不落池(ch01/单测形态)。
     user_message(ch04 G4):用户原话,落池时经 original_question 传下去——落池行的
     raw_question 是模型蒸馏出的工具 keyword,补知识要看用户原话;None = 不写该栏(旧调用兼容)。
+    retrieved_chunks(ch09):闸拦时带按排名 n 升序的 Top5 召回快照(字段见 snapshot_evidence),
+    审核页据此区分「知识真缺失」与「有知识没检到」;零召回 → None(落库 NULL,不是空数组)。
     """
     settings = settings or get_settings()
     state: dict = {"embedder": embedder, "store": store,
@@ -112,11 +120,14 @@ def make_query_faq(
             state["rewriter"] = get_chat_model(settings, temperature=0)
         return state["embedder"], state["store"], state["reranker"], state["rewriter"]
 
-    async def _pool(raw_question: str, reason: str) -> None:
+    async def _pool(raw_question: str, reason: str,
+                    ranked: list[tuple[int, float]], row_by_id: dict) -> None:
         if low_conf_sink is not None:   # sink 本体 best-effort 不抛,闸主流程不受旁路写库影响
             # raw_question 是模型 keyword(蒸馏关键词),用户原话另经 original_question 落栏
             await low_conf_sink(raw_question, "retrieval_low_conf", reason, conversation_id,
-                                original_question=user_message)
+                                original_question=user_message,
+                                retrieved_chunks=snapshot_evidence(
+                                    _ranked_items(ranked, row_by_id)))
 
     @tool
     async def query_faq(keyword: str, category: str = "") -> str:
@@ -155,7 +166,7 @@ def make_query_faq(
             candidates=settings.hybrid_candidates)   # [(chunk_id, 分数)] 已降序
         reason = _gate_reason(ranked, settings.rerank_refusal_threshold)  # 零召回/低分落池
         if reason is not None:
-            await _pool(keyword, reason)
+            await _pool(keyword, reason, ranked, {r.id: r for r in rows})
             return json.dumps({"results": [], "hint": _HINT_GATE}, ensure_ascii=False)
 
         return json.dumps({"results": _format_results(ranked, {r.id: r for r in rows})},

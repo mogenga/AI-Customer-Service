@@ -4,7 +4,8 @@ import asyncio
 
 import pytest
 
-from app.core.jobs import JobBusyError, JobNotFound, JobRunner
+from app.core.config import Settings
+from app.core.jobs import JobBusyError, JobNotFound, JobRunner, build_default_registry
 
 
 async def wait_done(runner: JobRunner, job_id: str, timeout: float = 2.0) -> dict:
@@ -194,3 +195,88 @@ async def test_list_jobs_recent_first_and_limit():
     assert [j["id"] for j in runner.list_jobs(limit=2)] == ids[::-1][:2]
     assert runner.list_jobs(limit=0) == []
     assert runner.get("job-404") is None
+
+
+# ── 默认注册表(ch09):飞轮兜底作业 ────────────────────────────────
+
+
+def _stub_settings(**over) -> Settings:
+    kwargs = {"_env_file": None,  # 封闭化:防仓库 .env 串味
+              "llm_base_url": "https://x", "llm_api_key": "k", "llm_model": "m"}
+    kwargs.update(over)
+    return Settings(**kwargs)
+
+
+async def test_registry_includes_flywheel_process(monkeypatch):
+    """注册表含 flywheel-process:fake 会话/模型跑一次 → limit 透传、返回统计 dict。
+
+    闭包内自建 FlywheelProcessor(作业单飞实例),所以按 test_flywheel 同款打桩:
+    get_chat_model 换假模型(空表零外呼)、flywheel 模块的 LowConfidenceRepo 换假仓储。
+    """
+    from app.core import jobs as jobs_mod
+
+    seen: dict = {}
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class FakeLowConfRepo:
+        def __init__(self, session):
+            pass
+
+        async def list_unmatched(self, limit=50):
+            seen["limit"] = limit
+            return []
+
+    llm_calls: list[dict] = []
+
+    def fake_get_chat_model(settings, temperature=None, model=None):
+        llm_calls.append({"temperature": temperature, "model": model})
+        return object()
+
+    monkeypatch.setattr("app.services.flywheel.LowConfidenceRepo", FakeLowConfRepo)
+    monkeypatch.setattr(jobs_mod, "get_chat_model", fake_get_chat_model)
+
+    registry = build_default_registry(lambda: FakeSession(),
+                                      _stub_settings(flywheel_model="fly-model"))
+    job = registry["flywheel-process"]                   # 白名单在席(未知作业 404 的依据)
+    assert llm_calls == []                               # 装配期零构造:模型只在作业运行时建(兜底路径)
+
+    stats = await job({"limit": 7})
+    assert stats == {"processed": 0, "merged": 0, "created": 0, "skipped": 0}
+    assert seen["limit"] == 7                            # params["limit"] 原样进 process_pending
+    assert llm_calls == [{"temperature": 0, "model": "fly-model"}]  # 作业内自建低温模型
+
+    await job({})                                        # 缺省 limit=20
+    assert seen["limit"] == 20
+
+
+async def test_registry_reuses_injected_flywheel_instance(monkeypatch):
+    """生产装配注入的单例处理器被作业直接复用(spec D12:触发与作业同实例、同一把单飞锁)。
+
+    注入后作业路径不得再构造兜底实例(模型构造零调用),process_pending 转发到注入件。
+    """
+    from app.core import jobs as jobs_mod
+
+    class InjectedProcessor:
+        def __init__(self):
+            self.limits: list[int] = []
+
+        async def process_pending(self, limit=20):
+            self.limits.append(limit)
+            return {"processed": 0, "merged": 0, "created": 0, "skipped": 0}
+
+    def boom_get_chat_model(*args, **kwargs):
+        raise AssertionError("注入单例后不应再构造飞轮模型")
+
+    monkeypatch.setattr(jobs_mod, "get_chat_model", boom_get_chat_model)
+    injected = InjectedProcessor()
+    registry = build_default_registry(object(), _stub_settings(), flywheel=injected)
+
+    assert await registry["flywheel-process"]({"limit": 3}) == {
+        "processed": 0, "merged": 0, "created": 0, "skipped": 0}
+    assert injected.limits == [3]                        # 转发到注入件,不再自建第二个实例

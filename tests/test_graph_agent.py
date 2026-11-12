@@ -86,11 +86,13 @@ async def fake_fat_tool(query: str) -> str:
 
 
 def make_fake_sink():
-    """落池假件:记下每次调用 (raw, source, reason, cid, original_question)。"""
+    """落池假件:记下每次调用 (raw, source, reason, cid, original_question, retrieved_chunks)。"""
     calls: list[tuple] = []
 
-    async def sink(raw_question, source, reason, conversation_id=None, *, original_question=None):
-        calls.append((raw_question, source, reason, conversation_id, original_question))
+    async def sink(raw_question, source, reason, conversation_id=None, *,
+                   original_question=None, retrieved_chunks=None):
+        calls.append((raw_question, source, reason, conversation_id, original_question,
+                      retrieved_chunks))
 
     sink.calls = calls
     return sink
@@ -517,12 +519,13 @@ async def test_agent_self_check_marker_sinks():
     await node(state, _config(Toolkit([], None, sink), cid="88"), [].append)
 
     assert len(sink.calls) == 1
-    raw, source, reason, cid, original = sink.calls[0]
+    raw, source, reason, cid, original, chunks = sink.calls[0]
     assert raw == "代写论文能做吗"
     assert source == "self_check"
     assert reason == "【无法回答】这个问题我暂时没有找到依据"   # text[:200],此处未触截断
     assert cid == "88"
     assert original == "代写论文能做吗"
+    assert chunks is None          # 证据为空:快照 None(那一轮没留下证据)
 
     # 未收敛(带 tool_calls)时不判定:正文即便带 marker 也不落池(只判最终收敛文本)
     model2 = ScriptedChatModel(scripted=[AIMessage(
@@ -711,11 +714,49 @@ async def test_agent_self_check_sinks_on_after_sales_refusal():
     await node(state, _config(Toolkit([], None, sink)), [].append)
 
     assert len(sink.calls) == 1
-    raw, source, reason, cid, original = sink.calls[0]
+    raw, source, reason, cid, original, chunks = sink.calls[0]
     assert source == "self_check"
     assert reason.startswith("【无法回答】")
     assert cid == "88"
     assert original == "这个能退吗"
+
+
+async def test_self_check_pools_with_state_evidence_snapshot():
+    """证据进背景块的那轮自检拒答:快照 = state["evidence"] 前 5(按 n 升序、六字段);
+    审核页靠它判断模型为何答不上——有证据却拒答与真没证据是两种问题。"""
+    model = ScriptedChatModel(scripted=[AIMessage(content="【无法回答】现有资料不足以判断")])
+    node = make_agent_node(model, _settings())
+    sink = make_fake_sink()
+    evidence = [
+        # 交错序:位置 ≠ 排名;第 6 条(n=6)超出 Top5 快照
+        {"n": 1, "chunk_id": 11, "section_path": "退货/条件", "question": "q1",
+         "answer": "a1", "category": "商品FAQ", "score": 0.42},
+        {"n": 3, "chunk_id": 13, "section_path": "退货/例外", "question": "q3",
+         "answer": "a3", "category": "商品FAQ", "score": 0.31},
+        {"n": 2, "chunk_id": 12, "section_path": "退货/运费", "question": "q2",
+         "answer": "a2", "category": "商品FAQ", "score": 0.38},
+        {"n": 4, "chunk_id": 14, "question": "q4", "answer": "a4", "score": 0.2},
+        {"n": 5, "chunk_id": 15, "question": "q5", "answer": "a5", "score": 0.1},
+        {"n": 6, "chunk_id": 16, "question": "q6", "answer": "a6", "score": 0.05},
+    ]
+    state = {"route": "knowledge", "user_message": "这个能退吗", "evidence": evidence,
+             "model_history": [HumanMessage("这个能退吗")]}
+    await node(state, _config(Toolkit([], None, sink), cid="88"), [].append)
+
+    assert len(sink.calls) == 1
+    *_, chunks = sink.calls[0]
+    assert chunks == [
+        {"n": 1, "chunk_id": 11, "section_path": "退货/条件", "question": "q1",
+         "answer": "a1", "score": 0.42},
+        {"n": 2, "chunk_id": 12, "section_path": "退货/运费", "question": "q2",
+         "answer": "a2", "score": 0.38},
+        {"n": 3, "chunk_id": 13, "section_path": "退货/例外", "question": "q3",
+         "answer": "a3", "score": 0.31},
+        {"n": 4, "chunk_id": 14, "section_path": None, "question": "q4",
+         "answer": "a4", "score": 0.2},
+        {"n": 5, "chunk_id": 15, "section_path": None, "question": "q5",
+         "answer": "a5", "score": 0.1},
+    ]
 
 
 # ── ch08 Task 7:写工具确认流(tools 节点暂存 / ticket_confirm 节点)──────────────
@@ -1025,3 +1066,76 @@ async def test_tools_synthetic_receipts_normalize_id(raw_id, expected):
     out2 = await tools_node({"messages": [msg2]}, _config(Toolkit([], None, None)), [].append)
     assert out2["messages"][0].tool_call_id == expected
 
+
+# ── ch09 T11:trace 数据面透传——节点把 LangGraph 注入的 config 交给引擎/工具 ──────────
+
+
+class _ConfigRecorder:
+    """假工具:记录 ainvoke 收到的 kwargs(LangChain 回调据此把工具调用记成 span)。"""
+
+    def __init__(self, name: str, result: str) -> None:
+        self.name = name
+        self.result = result
+        self.calls: list[dict] = []
+
+    async def ainvoke(self, args: dict, **kwargs):
+        self.calls.append({"args": args, **kwargs})
+        return self.result
+
+
+async def test_tools_node_forwards_config_to_registry():
+    """只读工具路径:execute 收到 trace_config=节点 config(configurable.thread_id 可读)。"""
+    recorder = _ConfigRecorder("query_order", json.dumps({"order_id": "1001"}))
+    tools_node = make_tools_node(_settings())
+    tk = Toolkit([recorder], tool_specs={"query_order": ToolSpec.make(fake_query_order)})
+    state = {"messages": [AIMessage(content="", tool_calls=[
+        {"name": "query_order", "args": {"order_id": "1001"}, "id": "call_1"}])]}
+    out = await tools_node(state, _config(tk, cid="88"), [].append)
+
+    assert out["messages"][0].tool_call_id == "call_1"
+    (call,) = recorder.calls
+    assert call["config"]["configurable"]["thread_id"] == "88"
+
+
+async def test_tools_invalid_write_preexecute_forwards_config(monkeypatch):
+    """写工具参数不合法走引擎 invalid_args 的那次 execute 同样带 trace_config。"""
+    seen: list = []
+    real_registry = agent_mod.ToolRegistry
+
+    class _SpyRegistry(real_registry):
+        async def execute(self, tool_call, **kwargs):
+            seen.append(kwargs.get("trace_config"))
+            return await super().execute(tool_call, **kwargs)
+
+    monkeypatch.setattr(agent_mod, "ToolRegistry", _SpyRegistry)
+    tools_node = make_tools_node(_settings())
+    tk = Toolkit([fake_create_ticket], tool_specs=_write_specs())
+    state = {"messages": [AIMessage(content="", tool_calls=[
+        {"name": "create_ticket", "args": {"description": "x", "ticket_type": "不合法"},
+         "id": "call_bad"}])]}
+    out = await tools_node(state, _config(tk, cid="88"), [].append)
+
+    assert json.loads(out["messages"][0].content)["error"] == "invalid_args"
+    (trace_config,) = seen
+    assert trace_config["configurable"]["thread_id"] == "88"
+
+
+async def test_ticket_confirm_forwards_config_to_registry(monkeypatch):
+    """ticket_confirm 的确认路径 execute 同样带 trace_config。"""
+    _patch_interrupt(monkeypatch, {"confirmed": True})
+    seen: list = []
+    real_registry = agent_mod.ToolRegistry
+
+    class _SpyRegistry(real_registry):
+        async def execute(self, tool_call, **kwargs):
+            seen.append(kwargs.get("trace_config"))
+            return await super().execute(tool_call, **kwargs)
+
+    monkeypatch.setattr(agent_mod, "ToolRegistry", _SpyRegistry)
+    node = make_ticket_confirm_node(_settings())
+    tk = Toolkit([fake_create_ticket], tool_specs=_write_specs())
+    out = await node({"pending_write_tool_call": dict(_PENDING_TICKET)}, _config(tk, cid="88"))
+
+    assert "TK-1001" in out["messages"][0].content
+    (trace_config,) = seen
+    assert trace_config["configurable"]["thread_id"] == "88"

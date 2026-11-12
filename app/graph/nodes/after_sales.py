@@ -172,7 +172,8 @@ def make_after_sales_fetch_order(settings: Settings):
                                 settings.tool_timeout_seconds,
                                 settings.tool_max_retries, settings.tool_retry_delay_seconds)
         tool_message, ok = await registry.execute({
-            "name": "query_order", "args": {"order_id": order_id}, "id": "fetch_order"})
+            "name": "query_order", "args": {"order_id": order_id}, "id": "fetch_order"},
+            trace_config=config)
         order_data: dict | None = None
         lookup_ok = False
         if ok:
@@ -253,10 +254,11 @@ def make_after_sales_retrieve_node(settings: Settings, expand_llm: BaseChatModel
             try:
                 if use_multi:
                     raw = await asyncio.wait_for(   # 多查询整段预算(embed+hybrid+rerank 多外呼)
-                        tool.ainvoke({"queries": queries}), settings.faq_tool_timeout_seconds)
+                        tool.ainvoke({"queries": queries}, config=config),
+                        settings.faq_tool_timeout_seconds)
                 else:
                     raw = await asyncio.wait_for(
-                        tool.ainvoke({"keyword": resolved, "category": ""}),
+                        tool.ainvoke({"keyword": resolved, "category": ""}, config=config),
                         settings.faq_tool_timeout_seconds)
                 payload = json.loads(raw)
                 results = payload.get("results") or []
