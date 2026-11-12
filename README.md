@@ -50,8 +50,18 @@ Get-ChildItem sql/ch04.sql,sql/ch07-ddl.sql,sql/ch07-layers.sql,sql/ch08.sql,sql
 uv run python -m app.jobs.build_knowledge --rebuild
 
 # 4) 起服务
-NO_PROXY='*' no_proxy='*' uv run uvicorn app.main:app --port 8000
+uv run uvicorn app.main:app --port 8000
 ```
+
+> **关于 `NO_PROXY`**:只有当系统代理(环境变量 `http_proxy` / Windows 注册表代理)指向一个
+> **已失效**的代理时,httpx 才会把本机与外部请求都发给它而挂起/502,这时需要关掉代理。
+> 代理正常时不用加。PowerShell 里设置环境变量是单独一句(POSIX 的 `VAR=值 命令` 写法在这里非法):
+>
+> ```powershell
+> $env:NO_PROXY='*'; $env:no_proxy='*'   # 当前会话有效;之后直接 uv run …
+> ```
+>
+> Git Bash / macOS / Linux 用前缀:`NO_PROXY='*' no_proxy='*' uv run …`
 
 打开 <http://localhost:8000> 即可对话。四个页面顶部有统一导航互相跳转:
 
@@ -151,16 +161,17 @@ uv run pytest -q          # 906 passed;数据库没起时集成用例自动 skip
 > `eval_runs`)。跑完先恢复演示态再继续:
 > `uv run python -m app.jobs.build_knowledge --rebuild`
 
-各模块的标注样例 / 评估集(真模型驱动,非单测):
+各模块的标注样例 / 评估集(真模型驱动,非单测)。脚本要连外部 embedding/rerank 与模型网关,
+只在系统代理失效时才需要关代理(见「注意事项」):
 
 ```bash
-NO_PROXY='*' no_proxy='*' uv run python evals/run_rag_eval.py            # RAG 四策略
-NO_PROXY='*' no_proxy='*' uv run python evals/run_ch06_eval.py           # 意图/消解/扩写
-NO_PROXY='*' no_proxy='*' uv run python evals/run_ch07_eval.py --summary-only
-NO_PROXY='*' no_proxy='*' uv run python evals/run_ch08_intent_eval.py    # 工单意图
-uv run python evals/_calibrate_evidence_confidence.py                    # 置信闸校准(退出码 2 = 无可信阈值)
-uv run python scripts/verify_flywheel_prompts.py                         # 飞轮 prompt 标注样例
-uv run python scripts/langfuse_intent_cost.py --days 1                   # 按意图 token 账
+uv run python evals/run_rag_eval.py            # RAG 四策略
+uv run python evals/run_ch06_eval.py           # 意图/消解/扩写
+uv run python evals/run_ch07_eval.py --summary-only
+uv run python evals/run_ch08_intent_eval.py    # 工单意图
+uv run python evals/_calibrate_evidence_confidence.py   # 置信闸校准(退出码 2 = 无可信阈值)
+uv run python scripts/verify_flywheel_prompts.py        # 飞轮 prompt 标注样例
+uv run python scripts/langfuse_intent_cost.py --days 1  # 按意图 token 账
 ```
 
 评估集 `evals/rag_eval_set.jsonl` 共 75 题:A 政策 10 / B 型号 10 / C 口语 10 /
@@ -173,8 +184,12 @@ E 跨文档 20 / D 库外 10 / D_oob_hard 15(仅用于置信闸校准)。
 - **Windows Git Bash 传中文 body**:mingw curl 会做 argv 编码转换导致 400。把 body 写进
   文件再发(`--data-binary @body.json`),或改用 PowerShell / cmd 的 curl.exe;URL 里的中文
   参数(如 `?status=待审`)要 percent-encode。
-- **代理**:本机若设了 `http_proxy`(哪怕已失效),python 进程出站会 502、curl 访问 localhost
-  会挂起。python 加 `NO_PROXY='*' no_proxy='*'` 前缀,curl 加 `--noproxy '*'`。
+- **代理**:系统代理(环境变量 `http_proxy` / Windows 注册表代理)**失效**时,httpx 会把本机
+  与外部请求都发给它,表现为 502 或 localhost 挂起。诊断:`uv run python -c "import httpx;
+  print(httpx.Client()._mounts)"`——有挂载说明代理生效;`ProxyOverride` 含 `localhost`/`127.*`
+  时本机请求本就不走代理。确认要关时:
+  PowerShell `$env:NO_PROXY='*'; $env:no_proxy='*'`(单独一句,不能写成 `VAR=值 命令`),
+  Git Bash / Linux 用前缀 `NO_PROXY='*' no_proxy='*' uv run …`;curl 加 `--noproxy '*'`。
 - **控制台中文**:`PYTHONIOENCODING=utf-8`。
 - **Langfuse 4.x 是 events-only**:`/api/public/traces` 与 `/observations` 不可用;查 trace
   用 v2 Metrics API 或 ClickHouse,`scripts/langfuse_intent_cost.py` 已封装。
