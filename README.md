@@ -28,15 +28,23 @@ SiliconFlow 的 embedding/rerank key(免费额度足够)。
 cp .env.example .env      # 填 LLM_* 与 EMBED_API_KEY 两组 key
 uv sync
 
-# 1) MySQL 8.4 @3307 + Milvus @19530
-docker compose up -d
+# 1) MySQL 8.4 @3307 + Milvus @19530;--wait 会等到健康检查通过再返回
+docker compose up -d --wait
 
 # 2) 建表:ch02/ch03 由 compose 首建卷时自动执行;其余每个文件只需灌一次
-#    (重复执行会报 Table already exists / Duplicate column,忽略即可 —— 无副作用)
-for f in sql/ch04.sql sql/ch07-ddl.sql sql/ch07-layers.sql sql/ch08.sql sql/ch09.sql; do
-  docker exec -i cs-ch02-mysql mysql -uroot -pcs_root_2026 \
-    --default-character-set=utf8mb4 ai_customer_service < "$f"
-done
+#    --force 让 MySQL 跳过「表已存在/列已存在」继续往下走,所以重复执行也安全
+# PowerShell(本仓库开发机的主 shell;PowerShell 不支持 < 重定向):
+Get-ChildItem sql/ch04.sql,sql/ch07-ddl.sql,sql/ch07-layers.sql,sql/ch08.sql,sql/ch09.sql |
+  ForEach-Object {
+    Get-Content -Raw $_.FullName |
+      docker exec -i cs-ch02-mysql mysql --force -uroot -pcs_root_2026 `
+        --default-character-set=utf8mb4 ai_customer_service
+  }
+# Git Bash / macOS / Linux:
+# for f in sql/ch04.sql sql/ch07-ddl.sql sql/ch07-layers.sql sql/ch08.sql sql/ch09.sql; do
+#   docker exec -i cs-ch02-mysql mysql --force -uroot -pcs_root_2026 \
+#     --default-character-set=utf8mb4 ai_customer_service < "$f"
+# done
 
 # 3) 建知识库(data/knowledge/*.md → MySQL → Milvus,43 块)
 uv run python -m app.jobs.build_knowledge --rebuild
