@@ -1,5 +1,5 @@
 # app/api/routes_review.py
-"""审核后台 API(/api/review,ch09 T8):待审队列列表/详情/通过/驳回。
+"""审核后台 API(/api/review,ch09 T8/T12):待审队列列表/详情/通过/驳回 + 评估轮次列表。
 
 通过流是飞轮闭环的后半段(spec D15):审核答案 → 写 knowledge_chunks(pending)→ 向量化 →
 **两步都成功才置「通过」**。任何一步失败都不能假装通过——没向量化就检索不到,验收 3
@@ -24,7 +24,7 @@ from app.knowledge.embeddings import get_embedder
 from app.knowledge.milvus_store import KnowledgeVectorStore
 from app.repositories.knowledge_chunks import KnowledgeChunkRepo
 from app.repositories.low_confidence import LowConfidenceRepo
-from app.repositories.review_queue import ReviewQueueRepo
+from app.repositories.review_queue import EvalRunRepo, ReviewQueueRepo
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +56,31 @@ def _raw_out(row) -> dict:
         "reason": row.reason, "retrieved_chunks": row.retrieved_chunks,
         "created_at": _iso(row.created_at),
     }
+
+
+_METRIC_KEYS = ("recall_at_k", "mrr", "faithfulness")
+
+
+def _eval_run_items(rows) -> list[dict]:
+    """eval_runs 行(新→旧)→ 轮次项:每指标与「更旧一轮」比 delta;最旧一条 delta 为空。
+
+    None(未评上/老行缺键)不参与比较——两侧都有数值才出 delta,避免把「没评上」当 0 读。
+    declining = delta 为负的指标名;页面据此标红,顺序随 _METRIC_KEYS。
+    """
+    items = []
+    for i, row in enumerate(rows):
+        newer, older = row.metrics or {}, (rows[i + 1].metrics or {}) if i + 1 < len(rows) else {}
+        delta = {k: round(newer[k] - older[k], 3) for k in _METRIC_KEYS
+                 if isinstance(newer.get(k), (int, float))
+                 and isinstance(older.get(k), (int, float))}
+        items.append({
+            "id": row.id, "triggered_by": row.triggered_by,
+            "dataset_size": row.dataset_size, "metrics": row.metrics,
+            "created_at": _iso(row.created_at),
+            "delta": delta,
+            "declining": [k for k in _METRIC_KEYS if delta.get(k, 0) < 0],
+        })
+    return items
 
 
 def create_review_router(
@@ -166,5 +191,17 @@ def create_review_router(
         if not ok:                                   # 读到待审与条件回写之间被他人改走
             raise HTTPException(409, "状态已被他人变更,请刷新后重试")
         return {"ok": True}
+
+    @router.get("/eval-runs")
+    async def eval_runs(limit: int = 20) -> dict:
+        """评估轮次(新→旧,limit 夹紧 1..50):每项带 delta 与 declining,页面画趋势。
+
+        delta 相对「上一轮 OLDER」;最旧一条没有可比的更早轮次,delta 为空对象。
+        表空 → {"items": []}(页面容错显示「去跑一次」,不是 404)。
+        """
+        limit = max(1, min(limit, 50))
+        async with session_factory() as s:
+            rows = await EvalRunRepo(s).list_recent(limit=limit)
+        return {"items": _eval_run_items(rows)}
 
     return router

@@ -92,6 +92,9 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_base_url: str = "http://localhost:3000"
+    # 评估趋势定时器(T12):小时;0 = 关闭(默认关,不建后台任务)。>0 且生产形态时
+    # lifespan 起一个循环任务,按间隔经 JobRunner 触发 eval-trend(全局串行,忙则跳过)
+    eval_interval_hours: float = 0.0
 
     @property
     def db_url(self) -> URL:

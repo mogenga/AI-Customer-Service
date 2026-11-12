@@ -16,6 +16,9 @@
 一条都评不上时该桶记 None(页面显示「未评上」);生成段全部失败(上游不可用)时整段
 generation=null 落半份,不把一片 0.00 当结果。并发 GEN/RETR=5,给上游限流留余量。
 产物:data/rag_eval.json(原子写);页面只读本产物,不重算。
+
+趋势流水线(ch09 T12):run_trend 只跑生产策略 hybrid_rerank × 四个可答桶,取
+Recall@K / MRR / Faithfulness 三指标——分钟级、可定时;四策略对比报告仍归本脚本主流程。
 跑:NO_PROXY='*' no_proxy='*' PYTHONUNBUFFERED=1 uv run python -u evals/run_rag_eval.py
     --skip-gen 只跑确定性两段(不碰生成/裁判),生成段按「本次未完成」落半份,退出码 0。
     前置防漂移守卫:Milvus 与 MySQL 条数漂移时 exit 1 且不写产物(垃圾索引跑不出可信数字)。
@@ -440,6 +443,105 @@ async def _generation(cases, hits_by, *, store, reranker, embedder, session_fact
                         "refused": refused_n, "grounded": grounded_n,
                         "cases": miss_cases, "skipped_ids": refusal_skipped},
             "skipped": len(_errs)}
+
+
+# ── 趋势流水线(ch09 T12):只跑生产策略的轻量轮次 ──
+
+async def _faith_one(case: dict, hits: list[dict], *, llm, judge) -> bool | None:
+    """一题忠实度:生成一条答案 → 裁判判是否守据;任一步失败返回 None(未评上,不记 0)。
+
+    生成并发与 ch04 生成段同用 _gen_sem(趋势同样打真上游,不能一口气放 50 条)。
+    """
+    async with _gen_sem:
+        answer = await _try(lambda: _generate_answer(llm, case["query"], hits),
+                            f"trend-gen:{case['id']}")
+        if answer is None:
+            return None
+        verdict = await _try(lambda: judge_answer(judge, case["query"], hits, answer),
+                             f"trend-faith:{case['id']}")
+    return None if verdict is None else verdict.get("verdict") == "faithful"
+
+
+def _trend_deps() -> dict:
+    """生产形态依赖:与 main() 同款构造(引擎由调用方给 session_factory)。
+
+    store 最后建:前面任一构造失败时不会留下一个没人关的 Milvus 客户端。
+    """
+    settings = get_settings()
+    reranker, embedder = get_reranker(settings), get_embedder(settings)
+    llm = get_chat_model(settings, temperature=0)
+    judge = get_chat_model(settings, temperature=0,
+                           model=settings.judge_model or settings.llm_model)
+    store = KnowledgeVectorStore(AsyncMilvusClient(settings.milvus_uri),
+                                 settings.milvus_collection, settings.embed_dim)
+    return {"store": store, "reranker": reranker, "embedder": embedder,
+            "llm": llm, "judge": judge, "cases": load_cases(), "settings": settings}
+
+
+async def run_trend(session_factory, *, deps: dict | None = None) -> dict:
+    """趋势评估一轮:hybrid_rerank × 可答桶的 Recall@K / MRR + Faithfulness。
+
+    口径与 ch04 逐字一致(直接复用 ranks_per_group/recall_at/rr/mean):跨文档题按证据组
+    给部分分,均值只覆盖评上了的题;检索失败与生成/裁判失败都记 skipped、不进分母。
+    一条可评分样本都没有(全检索失败且全生成失败)时抛 RuntimeError——绝不落一片 0.00
+    冒充「指标真的掉到零」。
+    deps 注入 {"store","reranker","embedder","llm","judge","cases","settings"} 供测试换假件;
+    缺省走生产构造(与 main() 同款),store 自建由本函数收尾关闭。
+
+    不建集合也不做漂移守卫:集合不存在时每道检索都失败 → 无可评分样本 → RuntimeError,
+    作业 failed——宁可报错也不把「索引没建好」写成一条 0 分趋势行(漂移守卫归全量评估)。
+    """
+    own_store = deps is None
+    d = deps if deps is not None else _trend_deps()
+    store, cases, settings = d["store"], d["cases"], d["settings"]
+    graded = [c for c in cases if c["bucket"] in GRADED_BUCKETS]
+    try:
+        hits_list = await asyncio.gather(*(
+            _search("hybrid_rerank", c, store=store, reranker=d["reranker"],
+                    embedder=d["embedder"], session_factory=session_factory,
+                    settings=settings) for c in graded))
+        by_id = {c["id"]: h for c, h in zip(graded, hits_list) if h is not None}
+        evaluated = [c for c in graded if c["id"] in by_id]
+        faiths = await asyncio.gather(*(_faith_one(c, by_id[c["id"]], llm=d["llm"],
+                                                   judge=d["judge"]) for c in evaluated))
+        faith_by_id = {c["id"]: f for c, f in zip(evaluated, faiths) if f is not None}
+
+        detail: dict = {}
+        all_rec, all_rr, all_f = [], [], []
+        for b in GRADED_BUCKETS:
+            recs, rrs, fs = [], [], []
+            for c in evaluated:
+                if c["bucket"] != b:
+                    continue
+                ranks = ranks_per_group(by_id[c["id"]], c)
+                recs.append(recall_at(ranks, RECALL_K))
+                rrs.append(rr(ranks))
+                if c["id"] in faith_by_id:
+                    fs.append(1.0 if faith_by_id[c["id"]] else 0.0)
+            detail[b] = {
+                "recall_at_k": _round(mean(recs)) if recs else None,
+                "mrr": _round(mean(rrs)) if rrs else None,
+                "faithfulness": _round(mean(fs)) if fs else None,
+                "n": len(recs),
+            }
+            all_rec += recs
+            all_rr += rrs
+            all_f += fs
+
+        if not all_rec and not all_f:
+            raise RuntimeError("趋势评估无可评分样本")
+    finally:
+        if own_store:
+            await store.client.close()
+
+    return {
+        "recall_at_k": _round(mean(all_rec)) if all_rec else None,
+        "mrr": _round(mean(all_rr)) if all_rr else None,
+        "faithfulness": _round(mean(all_f)) if all_f else None,
+        "detail": detail,
+        "dataset_size": len(evaluated),
+        "skipped": (len(graded) - len(evaluated)) + (len(evaluated) - len(faith_by_id)),
+    }
 
 
 # ── 产物与主流程 ──

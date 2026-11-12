@@ -49,9 +49,12 @@ toolkit_builder(async)。仅注入 session_factory 时 store 缺省,会另建引
 是这个新引擎,而非注入 factory 所绑的那个(该路径当前无调用方,仅留作扩展)。
 job_runner 的组合语义(设计决定):显式注入 → 无论引擎形态都挂 /api/jobs(单测可在
 InMemory 形态打 API);缺省时仅生产形态(自建引擎)构造
-JobRunner(build_default_registry(session_factory, settings, flywheel=flywheel))(六个作业:
-四个 kb + eval-rag + ch09 飞轮兜底;懒构造依赖,装配期零外呼),InMemory 单测形态不挂。
-飞轮作业用注入的同一份处理器实例(spec D12 单例),runner 同时挂 app.state.jobs。
+JobRunner(build_default_registry(session_factory, settings, flywheel=flywheel))(七个作业:
+四个 kb + eval-rag + ch09 飞轮兜底 + ch09 T12 的 eval-trend;懒构造依赖,装配期零外呼),
+InMemory 单测形态不挂。飞轮作业用注入的同一份处理器实例(spec D12 单例),runner 同时挂
+app.state.jobs。评估趋势定时器(ch09 T12)只在生产形态且 settings.eval_interval_hours > 0
+(默认 0 = 关)时由 lifespan 起一个循环任务:按间隔经同一 runner 触发 eval-trend,
+JobBusyError 记 INFO 跳过,任务挂 app.state.eval_timer 并在关停时取消。
 
 ch07 上下文管理装配:
 - 首行 setup_logging(settings.log_file):LOG_FILE 非空即给 root 挂轮转文件
@@ -72,6 +75,8 @@ ch07 上下文管理装配:
   langfuse、不挂回调。lifespan 收尾 `shutdown_langfuse(client)`(flush + shutdown,异常
   只 WARN,可观测不拦关停)
 """
+import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -108,6 +113,7 @@ from app.graph.prompts import (
     AGENT_KNOWLEDGE_SYSTEM_PROMPT,
 )
 from app.graph.state import Toolkit
+from app.jobs.eval_trend import run_eval_trend_timer
 from app.services.context_budget import budget_report, insufficiency_message, is_insufficient
 from app.services.context_store_mysql import MysqlContextStore
 from app.services.extraction_service import ExtractionService
@@ -235,7 +241,19 @@ def create_app(
         if engine is not None:
             async with engine.connect() as conn:
                 await conn.execute(text("SELECT 1"))
+        # ch09 T12 评估趋势定时器:仅生产形态且 eval_interval_hours > 0(默认 0 = 关)。
+        # 作业注册表在本函数末尾已装配完(app.state.jobs),lifespan 启动时才取;
+        # 循环体自吞单轮异常,忙时 JobBusyError 只 INFO——定时器永远不拦启动/关停
+        timer = None
+        if engine is not None and settings.eval_interval_hours > 0:
+            timer = asyncio.create_task(
+                run_eval_trend_timer(app.state.jobs, settings.eval_interval_hours))
+            app.state.eval_timer = timer   # 强引用(app.state 持有),防被 GC 提前回收
         yield
+        if timer is not None:              # 关停:取消 + 吞 CancelledError,不让定时器拦退出
+            timer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await timer
         # ch09 观测收尾:flush + shutdown(异常只 WARN,可观测是旁路,不拦关停)
         shutdown_langfuse(langfuse_client)
 
@@ -276,6 +294,9 @@ def create_app(
     app.state.store = store
     # ch09 诊断:飞轮处理器(T7 生产形态唯一实例,落池触发与 flywheel-process 作业共用)
     app.state.flywheel = flywheel
+    # ch09 T12:定时器未起时也显式置 None(lifespan 只在生产形态 + 间隔 > 0 时替换成任务,
+    # 诊断读它不会被 AttributeError 挡住)
+    app.state.eval_timer = None
     # ch08 诊断:只反映真正接进默认 builder 的实例;InMemory/注入 toolkit_builder 形态为 None
     app.state.plugin_runtime = plugin_runtime
     app.state.mcp_source = wired_mcp_source
@@ -330,7 +351,7 @@ def create_app(
 
     # ch04 作业运行器(白名单见 app/core/jobs.py):显式注入(测试 fake registry)→ 无论引擎
     # 形态都挂(设计决定:显式注入即强制挂载);缺省仅生产形态构造 build_default_registry
-    # 六作业注册表(/kb 五 POST 直调端点已随之删除,spec §7「不留第二入口」);
+    # 七作业注册表(/kb 五 POST 直调端点已随之删除,spec §7「不留第二入口」);
     # InMemory 单测形态不挂(无作业可跑)
     if job_runner is None and engine is not None:
         # 飞轮注入同一份单例(spec D12):作业兜底与落池触发共用一把单飞锁
