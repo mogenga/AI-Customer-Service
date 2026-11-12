@@ -1,0 +1,618 @@
+{
+  "meta": {
+    "generated_at": "2026-11-12 19:15",
+    "dataset": "evals/rag_eval_set.jsonl",
+    "n_cases": 60,
+    "n_answerable": 40,
+    "n_absent": 0,
+    "n_tool_gate_blocked": 20,
+    "n_skipped": 0,
+    "strategy": "hybrid_rerank",
+    "models": {
+      "embed_model": "BAAI/bge-m3",
+      "rerank_model": "BAAI/bge-reranker-v2-m3"
+    },
+    "rerank_refusal_threshold": 0.11,
+    "kb_chunks": 43,
+    "milvus_count": 43,
+    "status": "no_recommendation"
+  },
+  "distribution": {
+    "answerable": {
+      "min": 0.101,
+      "p25": 0.518,
+      "p50": 0.699,
+      "p75": 0.785,
+      "max": 0.893,
+      "n": 40
+    },
+    "absent": {
+      "min": null,
+      "p25": null,
+      "p50": null,
+      "p75": null,
+      "max": null,
+      "n": 0
+    }
+  },
+  "scan": [
+    {
+      "t": 0.05,
+      "pass_rate": 1.0,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.06,
+      "pass_rate": 1.0,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.07,
+      "pass_rate": 1.0,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.08,
+      "pass_rate": 1.0,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.09,
+      "pass_rate": 1.0,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.1,
+      "pass_rate": 1.0,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.11,
+      "pass_rate": 0.975,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.12,
+      "pass_rate": 0.975,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.13,
+      "pass_rate": 0.975,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.14,
+      "pass_rate": 0.95,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.15,
+      "pass_rate": 0.925,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.16,
+      "pass_rate": 0.925,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.17,
+      "pass_rate": 0.925,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.18,
+      "pass_rate": 0.925,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.19,
+      "pass_rate": 0.9,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.2,
+      "pass_rate": 0.9,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.21,
+      "pass_rate": 0.9,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.22,
+      "pass_rate": 0.875,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.23,
+      "pass_rate": 0.875,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.24,
+      "pass_rate": 0.875,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.25,
+      "pass_rate": 0.875,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.26,
+      "pass_rate": 0.875,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.27,
+      "pass_rate": 0.875,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.28,
+      "pass_rate": 0.875,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.29,
+      "pass_rate": 0.85,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.3,
+      "pass_rate": 0.85,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.31,
+      "pass_rate": 0.85,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.32,
+      "pass_rate": 0.85,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.33,
+      "pass_rate": 0.85,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.34,
+      "pass_rate": 0.825,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.35,
+      "pass_rate": 0.825,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.36,
+      "pass_rate": 0.825,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.37,
+      "pass_rate": 0.825,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.38,
+      "pass_rate": 0.8,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.39,
+      "pass_rate": 0.775,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.4,
+      "pass_rate": 0.775,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.41,
+      "pass_rate": 0.775,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.42,
+      "pass_rate": 0.775,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.43,
+      "pass_rate": 0.775,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.44,
+      "pass_rate": 0.775,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.45,
+      "pass_rate": 0.775,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.46,
+      "pass_rate": 0.775,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.47,
+      "pass_rate": 0.775,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.48,
+      "pass_rate": 0.775,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.49,
+      "pass_rate": 0.775,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.5,
+      "pass_rate": 0.775,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.51,
+      "pass_rate": 0.75,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.52,
+      "pass_rate": 0.75,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.53,
+      "pass_rate": 0.7,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.54,
+      "pass_rate": 0.65,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.55,
+      "pass_rate": 0.65,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.56,
+      "pass_rate": 0.65,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.57,
+      "pass_rate": 0.65,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.58,
+      "pass_rate": 0.625,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.59,
+      "pass_rate": 0.625,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.6,
+      "pass_rate": 0.625,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.61,
+      "pass_rate": 0.625,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.62,
+      "pass_rate": 0.625,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.63,
+      "pass_rate": 0.625,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.64,
+      "pass_rate": 0.625,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.65,
+      "pass_rate": 0.6,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.66,
+      "pass_rate": 0.55,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.67,
+      "pass_rate": 0.55,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.68,
+      "pass_rate": 0.525,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.69,
+      "pass_rate": 0.525,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.7,
+      "pass_rate": 0.5,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.71,
+      "pass_rate": 0.475,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.72,
+      "pass_rate": 0.4,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.73,
+      "pass_rate": 0.4,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.74,
+      "pass_rate": 0.375,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.75,
+      "pass_rate": 0.35,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.76,
+      "pass_rate": 0.325,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.77,
+      "pass_rate": 0.275,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.78,
+      "pass_rate": 0.275,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.79,
+      "pass_rate": 0.2,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.8,
+      "pass_rate": 0.175,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.81,
+      "pass_rate": 0.175,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.82,
+      "pass_rate": 0.1,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.83,
+      "pass_rate": 0.075,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.84,
+      "pass_rate": 0.05,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.85,
+      "pass_rate": 0.05,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.86,
+      "pass_rate": 0.025,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.87,
+      "pass_rate": 0.025,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.88,
+      "pass_rate": 0.025,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.89,
+      "pass_rate": 0.025,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.9,
+      "pass_rate": 0.0,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.91,
+      "pass_rate": 0.0,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.92,
+      "pass_rate": 0.0,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.93,
+      "pass_rate": 0.0,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.94,
+      "pass_rate": 0.0,
+      "leak_rate": null,
+      "youden_j": null
+    },
+    {
+      "t": 0.95,
+      "pass_rate": 0.0,
+      "leak_rate": null,
+      "youden_j": null
+    }
+  ],
+  "recommended": {
+    "threshold": null,
+    "youden_j": null,
+    "pass_rate": null,
+    "leak_rate": null
+  },
+  "tool_gate_blocked": {
+    "answerable": 10,
+    "absent": 10,
+    "ids": [
+      "C05",
+      "C07",
+      "C08",
+      "C09",
+      "C10",
+      "D01",
+      "D02",
+      "D03",
+      "D04",
+      "D05",
+      "D06",
+      "D07",
+      "D08",
+      "D09",
+      "D10",
+      "E02",
+      "E09",
+      "E12",
+      "E14",
+      "E20"
+    ]
+  }
+}
