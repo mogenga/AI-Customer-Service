@@ -566,3 +566,67 @@ async def test_cancel_reply_emits_reply_frame_and_messages():
         "messages": [AIMessage(content=AFTER_SALES_CANCEL_REPLY)],
         "turn_messages": [AIMessage(content=AFTER_SALES_CANCEL_REPLY)],
     }
+
+
+# ── ch09 T11:trace 数据面透传——检索/取单调用带节点注入的 config ──────────────────
+
+
+class _ConfigRecorder:
+    """假工具:记录 ainvoke 收到的 kwargs(与 @tool 假件同调用面)。"""
+
+    def __init__(self, name: str, result: str) -> None:
+        self.name = name
+        self.result = result
+        self.calls: list[dict] = []
+
+    async def ainvoke(self, args: dict, **kwargs):
+        self.calls.append({"args": args, **kwargs})
+        return self.result
+
+
+async def test_retrieve_node_multi_tool_receives_config():
+    recorder = _ConfigRecorder("after_sales_retrieve",
+                               json.dumps({"results": EVIDENCE}, ensure_ascii=False))
+    node = make_after_sales_retrieve_node(_settings(), None)
+    out = await node(_retrieve_state(), _retrieve_config(Toolkit([], None, None, recorder)),
+                     lambda _e: None)
+
+    assert out["evidence"] == EVIDENCE
+    (call,) = recorder.calls
+    assert call["config"]["configurable"]["thread_id"] == "88"
+
+
+async def test_retrieve_node_query_faq_fallback_receives_config():
+    recorder = _ConfigRecorder("query_faq",
+                               json.dumps({"results": EVIDENCE}, ensure_ascii=False))
+    node = make_after_sales_retrieve_node(_settings(), None)
+    out = await node(_retrieve_state(scope="policy", resolved="退货政策是什么"),
+                     _retrieve_config(Toolkit([], recorder, None)), lambda _e: None)
+
+    assert out["evidence"] == EVIDENCE
+    (call,) = recorder.calls
+    assert call["config"]["configurable"]["thread_id"] == "88"
+
+
+async def test_fetch_order_forwards_config_to_registry(monkeypatch):
+    """取单的 registry.execute 带 trace_config=节点 config(与其余三处 execute 同口径)。"""
+    import app.graph.nodes.after_sales as after_sales_mod
+
+    seen: list = []
+    real_registry = after_sales_mod.ToolRegistry
+
+    class _SpyRegistry(real_registry):
+        async def execute(self, tool_call, **kwargs):
+            seen.append(kwargs.get("trace_config"))
+            return await super().execute(tool_call, **kwargs)
+
+    monkeypatch.setattr(after_sales_mod, "ToolRegistry", _SpyRegistry)
+    order = mock_data.random_order("1001")
+    toolkit = Toolkit([_order_tool(order)], None, None)
+    config = _config(toolkit)
+    node = make_after_sales_fetch_order(_settings())
+    out = await node({"order_id": "1001"}, config)
+
+    assert out == {"order_data": order, "order_lookup_ok": True}
+    (trace_config,) = seen
+    assert trace_config is config     # 节点原样透传 LangGraph 注入的那份 config

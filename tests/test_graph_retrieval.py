@@ -21,6 +21,7 @@ from langchain_core.tools import tool
 from app.core.config import Settings
 from app.graph.nodes.retrieval import confidence_gate, gate_route, make_retrieve_knowledge
 from app.graph.state import Toolkit
+from app.services.evidence_confidence import compute_evidence_confidence
 from app.tools.knowledge import _HINT_DRIFT, _HINT_GATE, _HINT_MISS
 
 
@@ -197,6 +198,26 @@ async def test_drift_hint_does_not_mark_pooled():
     assert writer == []
 
 
+async def test_retrieve_node_passes_config_to_query_faq():
+    """ch09 T11:trace 数据面透传——检索调用带节点注入的 config,query_faq 作为 tool span
+    进当前 trace(config 无 callbacks 时 LangChain 语义上是 no-op,业务输入输出不变)。"""
+    seen: list = []
+
+    @tool
+    async def fake_query_faq(keyword: str, category: str = "", config: RunnableConfig = None) -> str:
+        """记录 config 的假检索工具(单测用)。"""
+        seen.append(config)
+        return json.dumps({"results": [{"n": 1, "answer": "7 天无理由"}]}, ensure_ascii=False)
+
+    node = make_retrieve_knowledge(_settings())
+    cfg = _config(toolkit=Toolkit([], fake_query_faq, None), cid="88")
+    out = await node({"resolved_question": "退货政策"}, cfg, [].append)
+
+    assert out == {"evidence": [{"n": 1, "answer": "7 天无理由"}], "evidence_pooled": False}
+    (received,) = seen
+    assert received["configurable"]["thread_id"] == "88"
+
+
 async def test_gate_and_route():
     # ch09 起闸按证据置信度裁决:无分数的坏条目算 0 分(不再「非空即过」),无 sink 也照拦
     out = await confidence_gate({"evidence": [{}]}, _gate_config(Toolkit()))
@@ -282,6 +303,51 @@ async def test_gate_empty_evidence_does_not_repool():
                                  _config(toolkit)) == {
         "evidence_ok": False, "evidence_pooled": True, "evidence_confidence": None}
     assert sink.calls == []
+
+
+async def test_gate_threshold_read_from_injected_settings(monkeypatch):
+    """T4 评审项:阈值必须取 config 注入的 Settings,而非回落全局默认。
+
+    单个 0.9 分证据 → confidence=0.758;注入 τ=0.9 时 0.758 < 0.9 → 拦下。若错误地
+    回落 get_settings() 默认 0.5,同一证据会放行;若根本不读注入对象,get_settings
+    的 assertion 会炸。两条合起来钉死「阈值来自哪份 Settings」。"""
+    from app.graph.nodes import retrieval as retrieval_mod
+
+    def _never_called():
+        raise AssertionError("闸回落了全局 get_settings();阈值必须取 config 注入的 Settings")
+
+    monkeypatch.setattr(retrieval_mod, "get_settings", _never_called)
+    sink = RecordingSink()
+    out = await confidence_gate(
+        {"evidence": [{"n": 1, "chunk_id": 1, "question": "退货政策", "answer": "7 天",
+                       "score": 0.9}]},
+        _config(Toolkit([], None, sink), settings=_settings(evidence_confidence_threshold=0.9)))
+
+    assert out["evidence_ok"] is False
+    assert out["evidence_confidence"] == pytest.approx(0.7583333)
+    assert out["evidence_pooled"] is True   # 真拦下且落了池(按注入阈值裁决)
+    assert len(sink.calls) == 1
+    assert " < 0.9 " in sink.calls[0]["reason"]   # reason 里的阈值逐字是注入值
+
+
+async def test_gate_boundary_score_equal_threshold_passes():
+    """D10 是 ≥ τ:score 恰等于阈值必须放行(边界不可写成 >)。"""
+    evidence = [{"n": 1, "chunk_id": 1, "question": "退货政策", "answer": "7 天",
+                 "score": 0.9}]
+    score, _signals = compute_evidence_confidence(evidence)
+    assert score == pytest.approx(0.7583333)
+
+    passing = await confidence_gate(
+        {"evidence": evidence},
+        _config(Toolkit(), settings=_settings(evidence_confidence_threshold=score)))
+    assert passing == {"evidence_ok": True, "evidence_pooled": False,
+                       "evidence_confidence": score}
+
+    # 阈值比分数高一丁点(同一浮点口径下 score < threshold)→ 必须拦
+    blocked = await confidence_gate(
+        {"evidence": evidence},
+        _config(Toolkit(), settings=_settings(evidence_confidence_threshold=score + 1e-9)))
+    assert blocked["evidence_ok"] is False
 
 
 async def test_gate_without_sink_still_blocks():

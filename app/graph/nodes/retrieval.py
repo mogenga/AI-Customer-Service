@@ -81,7 +81,9 @@ def make_retrieve_knowledge(settings: Settings):
         if query_faq is not None:
             try:
                 raw = await asyncio.wait_for(   # 整段外呼预算,到点 TimeoutError 走下面降级
-                    query_faq.ainvoke({"keyword": state["resolved_question"], "category": ""}),
+                    # config 透传(LangChain 回调记 tool span);无 callbacks 时语义 no-op
+                    query_faq.ainvoke({"keyword": state["resolved_question"], "category": ""},
+                                      config=config),
                     settings.faq_tool_timeout_seconds)
                 payload = json.loads(raw)
                 results = payload.get("results") or []
@@ -122,8 +124,9 @@ async def confidence_gate(state: ChatGraphState, config: RunnableConfig) -> dict
        raw_question 取检索问法(消解后才有上下文,与工具闸的 keyword 同栏),
        original_question 取用户原话,retrieved_chunks 取按排名 n 升序的 Top5 快照;
        conversation_id 取 config 注入的 thread_id。
-       返回 evidence_pooled=True;没 sink(sink None)或落池抛错则 False——没写成
-       就不能对用户说「已入池」;两种情况都照常拒答,绝不因旁路失败放行。
+       返回 evidence_pooled=True;没 sink(sink None)或落池抛错则 False——两种情况都
+       照常拒答,绝不因旁路失败放行。注意 True 的准确语义是「sink 正常返回」:生产
+       sink 是 best-effort、插库异常被其自己吞掉,故 True 不保证库里确有一行。
 
     阈值取 config 里的 Settings(build_graph 编译时经 .with_config 注入,单测封闭不读
     .env);直接单测闸时 config 无 settings → 落回 get_settings()。

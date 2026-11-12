@@ -457,7 +457,8 @@ def make_tools_node(settings: Settings, audit: ToolAuditHook | None = None):
                     # 不合法:走引擎拿 invalid_args 回执(引擎先校验、不执行,并落「校验拦下」
                     # 审计)——与只读调用的错误 envelope 同一口径,不弹卡片、不发状态帧
                     # (工具零调用,前端不该看到「调用了」)
-                    tmsg, _ok = await registry.execute(tc, conversation_id=thread_id)
+                    tmsg, _ok = await registry.execute(tc, conversation_id=thread_id,
+                                                       trace_config=config)
                     tmsgs.append(tmsg)
                     continue
                 # 合法:暂存待确认(不发状态帧、不出回执——回执归确认节点),其后本轮未执行
@@ -469,7 +470,8 @@ def make_tools_node(settings: Settings, audit: ToolAuditHook | None = None):
                 break
 
             writer({"type": "tool", "name": tc.get("name", ""), "status": "running"})
-            tmsg, ok = await registry.execute(tc, conversation_id=thread_id)
+            tmsg, ok = await registry.execute(tc, conversation_id=thread_id,
+                                              trace_config=config)
             writer({"type": "tool", "name": tc.get("name", ""), "status": "done", "ok": ok})
             # D11:截断在入 state 前发生(ReAct 峰值真封顶;拦截回执是合成短文本,不经此)
             tmsgs.append(_truncate_tool_result(tmsg, settings.tool_result_max_tokens))
@@ -522,7 +524,7 @@ def make_ticket_confirm_node(settings: Settings, audit: ToolAuditHook | None = N
         registry = _registry_for(toolkit, settings, audit)
         tool_call = {"name": pending.get("name"), "args": args, "id": pending.get("id")}
         tmsg, ok = await registry.execute(tool_call, conversation_id=thread_id,
-                                          confirmed=confirmed)
+                                          confirmed=confirmed, trace_config=config)
         if not confirmed:
             # 引擎已落「权限拒绝」审计;回执换成用户可见的取消话术(同一调用 id)。
             # 合成短文本,不经截断(D11 只管真工具结果)

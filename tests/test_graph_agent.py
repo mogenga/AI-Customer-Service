@@ -1066,3 +1066,76 @@ async def test_tools_synthetic_receipts_normalize_id(raw_id, expected):
     out2 = await tools_node({"messages": [msg2]}, _config(Toolkit([], None, None)), [].append)
     assert out2["messages"][0].tool_call_id == expected
 
+
+# ── ch09 T11:trace 数据面透传——节点把 LangGraph 注入的 config 交给引擎/工具 ──────────
+
+
+class _ConfigRecorder:
+    """假工具:记录 ainvoke 收到的 kwargs(LangChain 回调据此把工具调用记成 span)。"""
+
+    def __init__(self, name: str, result: str) -> None:
+        self.name = name
+        self.result = result
+        self.calls: list[dict] = []
+
+    async def ainvoke(self, args: dict, **kwargs):
+        self.calls.append({"args": args, **kwargs})
+        return self.result
+
+
+async def test_tools_node_forwards_config_to_registry():
+    """只读工具路径:execute 收到 trace_config=节点 config(configurable.thread_id 可读)。"""
+    recorder = _ConfigRecorder("query_order", json.dumps({"order_id": "1001"}))
+    tools_node = make_tools_node(_settings())
+    tk = Toolkit([recorder], tool_specs={"query_order": ToolSpec.make(fake_query_order)})
+    state = {"messages": [AIMessage(content="", tool_calls=[
+        {"name": "query_order", "args": {"order_id": "1001"}, "id": "call_1"}])]}
+    out = await tools_node(state, _config(tk, cid="88"), [].append)
+
+    assert out["messages"][0].tool_call_id == "call_1"
+    (call,) = recorder.calls
+    assert call["config"]["configurable"]["thread_id"] == "88"
+
+
+async def test_tools_invalid_write_preexecute_forwards_config(monkeypatch):
+    """写工具参数不合法走引擎 invalid_args 的那次 execute 同样带 trace_config。"""
+    seen: list = []
+    real_registry = agent_mod.ToolRegistry
+
+    class _SpyRegistry(real_registry):
+        async def execute(self, tool_call, **kwargs):
+            seen.append(kwargs.get("trace_config"))
+            return await super().execute(tool_call, **kwargs)
+
+    monkeypatch.setattr(agent_mod, "ToolRegistry", _SpyRegistry)
+    tools_node = make_tools_node(_settings())
+    tk = Toolkit([fake_create_ticket], tool_specs=_write_specs())
+    state = {"messages": [AIMessage(content="", tool_calls=[
+        {"name": "create_ticket", "args": {"description": "x", "ticket_type": "不合法"},
+         "id": "call_bad"}])]}
+    out = await tools_node(state, _config(tk, cid="88"), [].append)
+
+    assert json.loads(out["messages"][0].content)["error"] == "invalid_args"
+    (trace_config,) = seen
+    assert trace_config["configurable"]["thread_id"] == "88"
+
+
+async def test_ticket_confirm_forwards_config_to_registry(monkeypatch):
+    """ticket_confirm 的确认路径 execute 同样带 trace_config。"""
+    _patch_interrupt(monkeypatch, {"confirmed": True})
+    seen: list = []
+    real_registry = agent_mod.ToolRegistry
+
+    class _SpyRegistry(real_registry):
+        async def execute(self, tool_call, **kwargs):
+            seen.append(kwargs.get("trace_config"))
+            return await super().execute(tool_call, **kwargs)
+
+    monkeypatch.setattr(agent_mod, "ToolRegistry", _SpyRegistry)
+    node = make_ticket_confirm_node(_settings())
+    tk = Toolkit([fake_create_ticket], tool_specs=_write_specs())
+    out = await node({"pending_write_tool_call": dict(_PENDING_TICKET)}, _config(tk, cid="88"))
+
+    assert "TK-1001" in out["messages"][0].content
+    (trace_config,) = seen
+    assert trace_config["configurable"]["thread_id"] == "88"

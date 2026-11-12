@@ -389,6 +389,45 @@ async def test_non_string_name_does_not_raise():
     assert ok is False and json.loads(msg.content)["error"] == "unknown_tool"
 
 
+# ── ch09 T11:trace 数据面透传——工具调用带上节点 config(LangChain 回调记 tool span) ──
+
+
+class _RecordingTool:
+    """假工具:只记录 ainvoke 收到的 kwargs,用于区分「带 config」与「原调用路径」。"""
+
+    name = "recording_tool"
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    async def ainvoke(self, args: dict, **kwargs):
+        self.calls.append(kwargs)
+        return "记录完成"
+
+
+async def test_execute_forwards_config_to_tool():
+    trace_config = {"configurable": {"thread_id": "88"}}
+    fake = _RecordingTool()
+    reg = ToolRegistry([fake], timeout_seconds=0.2)
+    msg, ok = await reg.execute({"id": "c", "name": "recording_tool", "args": {"q": "x"}},
+                                trace_config=trace_config)
+
+    assert ok is True and msg.content == "记录完成"
+    (kwargs,) = fake.calls
+    assert kwargs["config"] is trace_config
+    assert kwargs["config"]["configurable"]["thread_id"] == "88"
+
+
+async def test_execute_without_trace_config_keeps_original_call():
+    """trace_config=None(单测/未开观测):调用形态与旧实现逐字一致,不传 config kwarg。"""
+    fake = _RecordingTool()
+    reg = ToolRegistry([fake], timeout_seconds=0.2)
+    msg, ok = await reg.execute({"id": "c", "name": "recording_tool", "args": {"q": "x"}})
+
+    assert ok is True and msg.content == "记录完成"
+    assert fake.calls == [{}]
+
+
 async def test_message_build_failure_audits_once(monkeypatch):
     """成功路径先构造 ToolMessage 再审计:构造失败也不得留下「成功」+「校验拦下」两条。"""
     from langchain_core.messages import ToolMessage as _RealToolMessage
