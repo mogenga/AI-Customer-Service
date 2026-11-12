@@ -483,24 +483,34 @@ async def run_trend(session_factory, *, deps: dict | None = None) -> dict:
 
     口径与 ch04 逐字一致(直接复用 ranks_per_group/recall_at/rr/mean):跨文档题按证据组
     给部分分,均值只覆盖评上了的题;检索失败与生成/裁判失败都记 skipped、不进分母。
-    一条可评分样本都没有(全检索失败且全生成失败)时抛 RuntimeError——绝不落一片 0.00
-    冒充「指标真的掉到零」。
     deps 注入 {"store","reranker","embedder","llm","judge","cases","settings"} 供测试换假件;
     缺省走生产构造(与 main() 同款),store 自建由本函数收尾关闭。
 
-    不建集合也不做漂移守卫:集合不存在时每道检索都失败 → 无可评分样本 → RuntimeError,
-    作业 failed——宁可报错也不把「索引没建好」写成一条 0 分趋势行(漂移守卫归全量评估)。
+    无可评分样本时抛 RuntimeError,绝不落一片 0.00 冒充「指标真的掉到零」。两种形态都算:
+    - 检索全失败(None)且生成全失败;
+    - 所有检索成功但**全空**:Milvus 集合在却一条都召不回来(rebuild 半途、索引未建)
+      不是质量信号,同样不该写成 0 分趋势行——这条在生成段之前就拦,省掉白花的裁判调用。
+    部分题空结果是正常的:有题召回到证据就照常出真指标。
+
+    记账隔离:本轮用私有 `_errs` 列表(spec D16「重置模块级 `_errs`」),结束后把调用方
+    原来的列表原样放回。`_try` 的失败因此不会漏进同进程 eval-rag 的「全轮 N 次失败」统计,
+    模块列表也不会跨轮无界增长。作业路径两者共用全局串行 JobRunner(不会并发);直接 CLI
+    是独立进程——换表窗口内没有第二个写入方。
     """
+    global _errs
     own_store = deps is None
     d = deps if deps is not None else _trend_deps()
     store, cases, settings = d["store"], d["cases"], d["settings"]
     graded = [c for c in cases if c["bucket"] in GRADED_BUCKETS]
+    saved_errs, _errs = _errs, []
     try:
         hits_list = await asyncio.gather(*(
             _search("hybrid_rerank", c, store=store, reranker=d["reranker"],
                     embedder=d["embedder"], session_factory=session_factory,
                     settings=settings) for c in graded))
         by_id = {c["id"]: h for c, h in zip(graded, hits_list) if h is not None}
+        if by_id and all(not hits for hits in by_id.values()):
+            raise RuntimeError("趋势评估无可评分样本")   # 集合在但全空:不是 0 分,是没东西可评
         evaluated = [c for c in graded if c["id"] in by_id]
         faiths = await asyncio.gather(*(_faith_one(c, by_id[c["id"]], llm=d["llm"],
                                                    judge=d["judge"]) for c in evaluated))
@@ -531,6 +541,7 @@ async def run_trend(session_factory, *, deps: dict | None = None) -> dict:
         if not all_rec and not all_f:
             raise RuntimeError("趋势评估无可评分样本")
     finally:
+        _errs = saved_errs        # 归还调用方的记账列表(本轮失败只进私有列表,不外泄)
         if own_store:
             await store.client.close()
 

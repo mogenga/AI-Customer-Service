@@ -85,7 +85,10 @@ class _FakeJudge:
 
 @pytest.fixture(autouse=True)
 def _fast_try(monkeypatch):
-    """_try 的重试退避是 2s 真睡:测试换成单次尝试版,失败路径语义不变。"""
+    """_try 的重试退避是 2s 真睡:测试换成单次尝试版,失败路径语义不变。
+
+    只换 `_try`,**不换 `_errs`**:记账隔离本身是被测契约(test_run_trend_isolates_errs)。
+    """
     async def fast_try(factory, label):
         try:
             return await factory()
@@ -94,7 +97,6 @@ def _fast_try(monkeypatch):
             return None
 
     monkeypatch.setattr(rag_eval, "_try", fast_try)
-    monkeypatch.setattr(rag_eval, "_errs", [])
 
 
 def _deps(**overrides) -> dict:
@@ -169,6 +171,70 @@ async def test_run_trend_keeps_none_faithfulness_when_no_verdict(monkeypatch):
     assert out["faithfulness"] is None
     assert out["skipped"] == 5                      # 检索未评上 1 + 生成失败 4
     assert out["dataset_size"] == 4
+
+
+async def test_run_trend_raises_when_all_searches_empty(monkeypatch):
+    """集合在但全空(rebuild 半途/索引未建):全 [] 不是 0 分质量信号 → RuntimeError。
+
+    与「全 None(检索调用失败)」同一条守卫;生成段都不该发起(白花裁判钱)。
+    """
+    gen_calls: list[str] = []
+
+    async def empty_search(strategy, case, **kwargs):
+        return []
+
+    class _CountingLLM(_FakeLLM):
+        async def ainvoke(self, messages):
+            gen_calls.append(messages[-1].content)
+            return await super().ainvoke(messages)
+
+    monkeypatch.setattr(rag_eval, "_search", empty_search)
+    with pytest.raises(RuntimeError, match="趋势评估无可评分样本"):
+        await rag_eval.run_trend(None, deps=_deps(llm=_CountingLLM(), judge=_FakeJudge({})))
+    assert gen_calls == []                          # 空索引在生成前就拦下
+
+
+async def test_run_trend_partial_empty_hits_are_real_metrics(monkeypatch):
+    """部分题零命中、其余题有证据:正常出真指标(零命中题按 0 分参平均),不抛错。
+
+    与「全空」的边界分开钉:只有**每一道**都空才是不可评分。
+    """
+    hits = {"A01": [_hit(1, "政策 > 退货")], "A02": [], "B01": [], "C01": [_hit(1, "口语 > 退")],
+            "E01": [_hit(1, "运费承担 > 买家"), _hit(2, "换货运费 > 商家")]}
+
+    async def fake_search(strategy, case, **kwargs):
+        return hits[case["id"]]
+
+    monkeypatch.setattr(rag_eval, "_search", fake_search)
+    deps = _deps(llm=_FakeLLM(fail={"问题一", "问题二", "问题三", "问题四", "问题五"}),
+                 judge=_FakeJudge({}))
+    out = await rag_eval.run_trend(None, deps=deps)
+
+    assert out["dataset_size"] == 5                 # 全检索都「评上了」(空结果也是真结果)
+    assert out["recall_at_k"] == pytest.approx(0.6)  # A01 1 + A02 0 + B01 0 + C01 1 + E01 1
+    assert out["faithfulness"] is None              # 生成全挂:忠实度不落 0
+
+
+async def test_run_trend_isolates_errs(monkeypatch):
+    """记账隔离(spec D16):调用方 `_errs` 既不被本轮消费,也不被本轮追加。
+
+    同进程 eval-rag 的「全轮 N 次失败」不能把趋势轮的失败算进自己账上;模块列表也
+    不跨轮无界增长。
+    """
+    async def fake_search(strategy, case, **kwargs):
+        return HITS.get(case["id"])
+
+    monkeypatch.setattr(rag_eval, "_search", fake_search)
+    monkeypatch.setattr(rag_eval, "_errs", ["先前 eval-rag 的失败:retrieve:dense:A01"])
+    caller_list = rag_eval._errs
+
+    deps = _deps(llm=_FakeLLM(fail={"问题三"}),
+                 judge=_FakeJudge({"问题一": "faithful", "问题二": "faithful",
+                                   "问题五": "faithful"}))
+    await rag_eval.run_trend(None, deps=deps)
+
+    assert rag_eval._errs is caller_list            # 原列表对象原样放回
+    assert rag_eval._errs == ["先前 eval-rag 的失败:retrieve:dense:A01"]   # 未追加本轮失败
 
 
 # ── 作业层:run_eval_trend 落表 ──
@@ -345,9 +411,11 @@ class _TimerRunner:
     def __init__(self, behaviors: list) -> None:
         self._behaviors = list(behaviors)
         self.starts: list[str] = []
+        self.params: list[dict | None] = []
 
     async def start(self, name, params=None):
         self.starts.append(name)
+        self.params.append(params)
         behavior = self._behaviors.pop(0)
         if isinstance(behavior, Exception):
             raise behavior
@@ -372,6 +440,8 @@ async def test_eval_trend_timer_sleeps_then_starts_and_tolerates_errors(monkeypa
 
     assert sleeps == [7200.0, 7200.0, 7200.0, 7200.0]   # 小时 → 秒
     assert runner.starts == ["eval-trend"] * 3
+    # ENUM 逐字:定时器每轮都必须带 triggered_by=定时(缺省会落成「手动」,趋势图读错来源)
+    assert runner.params == [{"triggered_by": "定时"}] * 3
     levels = [(r.levelname, r.getMessage()) for r in caplog.records]
     assert any(lv == "INFO" and "eval-trend" in msg for lv, msg in levels)
     assert any(lv == "WARNING" and "RuntimeError" in msg for lv, msg in levels)

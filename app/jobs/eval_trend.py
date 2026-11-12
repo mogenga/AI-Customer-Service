@@ -50,7 +50,9 @@ async def run_eval_trend_timer(job_runner, interval_hours: float) -> None:
     """定时循环:睡满间隔 → 经 JobRunner 触发 eval-trend(带 triggered_by=定时)。
 
     作业串行锁被占时 JobBusyError 只记 INFO 跳过本轮(定时与手动撞车是正常态,不是故障);
-    其他异常记 WARNING 后继续下一轮(评估上游偶发挂掉不该让定时器永久停摆)。
+    其他异常记 WARNING 后继续下一轮。这里接住的只有 `start` 的**启动期**错误——它建完
+    任务就返回,作业体内的上游失败由 JobRunner 记进作业状态(failed + 日志环),不会回到
+    定时器;所以定时器本身不会因一轮评估跑挂而停摆。
     CancelledError 是 BaseException,不会被 except Exception 吞掉——关停取消自然穿透。
     """
     from app.core.jobs import JobBusyError   # 函数内导入:core.jobs 顶层 import 本模块(反向依赖)
