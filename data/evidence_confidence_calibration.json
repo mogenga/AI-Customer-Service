@@ -1,10 +1,19 @@
 {
   "meta": {
-    "generated_at": "2026-11-12 19:15",
+    "generated_at": "2026-11-12 19:48",
     "dataset": "evals/rag_eval_set.jsonl",
-    "n_cases": 60,
+    "dataset_note": "2026-11-12 扩集:新增 D_oob_hard 桶(工具闸放行、证据不足以作答的邻域问题,should_refuse=true),使图级闸的应拒人群非空、τ 可识别。该桶只用于证据置信度校准,ch04 四策略报告与评估趋势流水线均不读取。",
+    "n_cases": 75,
+    "per_bucket": {
+      "A_policy": 10,
+      "B_model": 10,
+      "C_colloquial": 10,
+      "D_oob": 10,
+      "D_oob_hard": 15,
+      "E_multi": 20
+    },
     "n_answerable": 40,
-    "n_absent": 0,
+    "n_absent": 15,
     "n_tool_gate_blocked": 20,
     "n_skipped": 0,
     "strategy": "hybrid_rerank",
@@ -15,579 +24,579 @@
     "rerank_refusal_threshold": 0.11,
     "kb_chunks": 43,
     "milvus_count": 43,
-    "status": "no_recommendation"
+    "status": "not_met"
   },
   "distribution": {
     "answerable": {
-      "min": 0.101,
-      "p25": 0.518,
+      "min": 0.102,
+      "p25": 0.515,
       "p50": 0.699,
       "p75": 0.785,
-      "max": 0.893,
+      "max": 0.894,
       "n": 40
     },
     "absent": {
-      "min": null,
-      "p25": null,
-      "p50": null,
-      "p75": null,
-      "max": null,
-      "n": 0
+      "min": 0.112,
+      "p25": 0.236,
+      "p50": 0.404,
+      "p75": 0.664,
+      "max": 0.79,
+      "n": 15
     }
   },
   "scan": [
     {
       "t": 0.05,
       "pass_rate": 1.0,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 1.0,
+      "youden_j": 0.0
     },
     {
       "t": 0.06,
       "pass_rate": 1.0,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 1.0,
+      "youden_j": 0.0
     },
     {
       "t": 0.07,
       "pass_rate": 1.0,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 1.0,
+      "youden_j": 0.0
     },
     {
       "t": 0.08,
       "pass_rate": 1.0,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 1.0,
+      "youden_j": 0.0
     },
     {
       "t": 0.09,
       "pass_rate": 1.0,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 1.0,
+      "youden_j": 0.0
     },
     {
       "t": 0.1,
       "pass_rate": 1.0,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 1.0,
+      "youden_j": 0.0
     },
     {
       "t": 0.11,
       "pass_rate": 0.975,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 1.0,
+      "youden_j": -0.025
     },
     {
       "t": 0.12,
       "pass_rate": 0.975,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.933,
+      "youden_j": 0.042
     },
     {
       "t": 0.13,
       "pass_rate": 0.975,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.933,
+      "youden_j": 0.042
     },
     {
       "t": 0.14,
       "pass_rate": 0.95,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.867,
+      "youden_j": 0.083
     },
     {
       "t": 0.15,
-      "pass_rate": 0.925,
-      "leak_rate": null,
-      "youden_j": null
+      "pass_rate": 0.95,
+      "leak_rate": 0.8,
+      "youden_j": 0.15
     },
     {
       "t": 0.16,
       "pass_rate": 0.925,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.8,
+      "youden_j": 0.125
     },
     {
       "t": 0.17,
       "pass_rate": 0.925,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.733,
+      "youden_j": 0.192
     },
     {
       "t": 0.18,
       "pass_rate": 0.925,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.733,
+      "youden_j": 0.192
     },
     {
       "t": 0.19,
       "pass_rate": 0.9,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.733,
+      "youden_j": 0.167
     },
     {
       "t": 0.2,
       "pass_rate": 0.9,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.733,
+      "youden_j": 0.167
     },
     {
       "t": 0.21,
       "pass_rate": 0.9,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.733,
+      "youden_j": 0.167
     },
     {
       "t": 0.22,
       "pass_rate": 0.875,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.733,
+      "youden_j": 0.142
     },
     {
       "t": 0.23,
       "pass_rate": 0.875,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.733,
+      "youden_j": 0.142
     },
     {
       "t": 0.24,
       "pass_rate": 0.875,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.733,
+      "youden_j": 0.142
     },
     {
       "t": 0.25,
       "pass_rate": 0.875,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.733,
+      "youden_j": 0.142
     },
     {
       "t": 0.26,
       "pass_rate": 0.875,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.733,
+      "youden_j": 0.142
     },
     {
       "t": 0.27,
       "pass_rate": 0.875,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.733,
+      "youden_j": 0.142
     },
     {
       "t": 0.28,
       "pass_rate": 0.875,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.733,
+      "youden_j": 0.142
     },
     {
       "t": 0.29,
       "pass_rate": 0.85,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.733,
+      "youden_j": 0.117
     },
     {
       "t": 0.3,
       "pass_rate": 0.85,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.733,
+      "youden_j": 0.117
     },
     {
       "t": 0.31,
       "pass_rate": 0.85,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.667,
+      "youden_j": 0.183
     },
     {
       "t": 0.32,
       "pass_rate": 0.85,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.667,
+      "youden_j": 0.183
     },
     {
       "t": 0.33,
       "pass_rate": 0.85,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.6,
+      "youden_j": 0.25
     },
     {
       "t": 0.34,
       "pass_rate": 0.825,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.6,
+      "youden_j": 0.225
     },
     {
       "t": 0.35,
       "pass_rate": 0.825,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.533,
+      "youden_j": 0.292
     },
     {
       "t": 0.36,
       "pass_rate": 0.825,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.533,
+      "youden_j": 0.292
     },
     {
       "t": 0.37,
       "pass_rate": 0.825,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.533,
+      "youden_j": 0.292
     },
     {
       "t": 0.38,
       "pass_rate": 0.8,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.533,
+      "youden_j": 0.267
     },
     {
       "t": 0.39,
       "pass_rate": 0.775,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.533,
+      "youden_j": 0.242
     },
     {
       "t": 0.4,
       "pass_rate": 0.775,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.533,
+      "youden_j": 0.242
     },
     {
       "t": 0.41,
       "pass_rate": 0.775,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.467,
+      "youden_j": 0.308
     },
     {
       "t": 0.42,
       "pass_rate": 0.775,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.467,
+      "youden_j": 0.308
     },
     {
       "t": 0.43,
       "pass_rate": 0.775,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.467,
+      "youden_j": 0.308
     },
     {
       "t": 0.44,
       "pass_rate": 0.775,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.467,
+      "youden_j": 0.308
     },
     {
       "t": 0.45,
       "pass_rate": 0.775,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.467,
+      "youden_j": 0.308
     },
     {
       "t": 0.46,
       "pass_rate": 0.775,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.4,
+      "youden_j": 0.375
     },
     {
       "t": 0.47,
       "pass_rate": 0.775,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.442
     },
     {
       "t": 0.48,
       "pass_rate": 0.775,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.442
     },
     {
       "t": 0.49,
       "pass_rate": 0.775,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.442
     },
     {
       "t": 0.5,
       "pass_rate": 0.775,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.442
     },
     {
       "t": 0.51,
       "pass_rate": 0.75,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.417
     },
     {
       "t": 0.52,
-      "pass_rate": 0.75,
-      "leak_rate": null,
-      "youden_j": null
+      "pass_rate": 0.7,
+      "leak_rate": 0.333,
+      "youden_j": 0.367
     },
     {
       "t": 0.53,
       "pass_rate": 0.7,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.367
     },
     {
       "t": 0.54,
       "pass_rate": 0.65,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.317
     },
     {
       "t": 0.55,
       "pass_rate": 0.65,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.317
     },
     {
       "t": 0.56,
       "pass_rate": 0.65,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.317
     },
     {
       "t": 0.57,
       "pass_rate": 0.65,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.317
     },
     {
       "t": 0.58,
       "pass_rate": 0.625,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.292
     },
     {
       "t": 0.59,
       "pass_rate": 0.625,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.292
     },
     {
       "t": 0.6,
       "pass_rate": 0.625,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.292
     },
     {
       "t": 0.61,
       "pass_rate": 0.625,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.292
     },
     {
       "t": 0.62,
       "pass_rate": 0.625,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.292
     },
     {
       "t": 0.63,
       "pass_rate": 0.625,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.292
     },
     {
       "t": 0.64,
       "pass_rate": 0.625,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.333,
+      "youden_j": 0.292
     },
     {
       "t": 0.65,
-      "pass_rate": 0.6,
-      "leak_rate": null,
-      "youden_j": null
+      "pass_rate": 0.575,
+      "leak_rate": 0.267,
+      "youden_j": 0.308
     },
     {
       "t": 0.66,
       "pass_rate": 0.55,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.267,
+      "youden_j": 0.283
     },
     {
       "t": 0.67,
       "pass_rate": 0.55,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.267,
+      "youden_j": 0.283
     },
     {
       "t": 0.68,
       "pass_rate": 0.525,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.267,
+      "youden_j": 0.258
     },
     {
       "t": 0.69,
       "pass_rate": 0.525,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.2,
+      "youden_j": 0.325
     },
     {
       "t": 0.7,
       "pass_rate": 0.5,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.133,
+      "youden_j": 0.367
     },
     {
       "t": 0.71,
       "pass_rate": 0.475,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.133,
+      "youden_j": 0.342
     },
     {
       "t": 0.72,
       "pass_rate": 0.4,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.133,
+      "youden_j": 0.267
     },
     {
       "t": 0.73,
       "pass_rate": 0.4,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.067,
+      "youden_j": 0.333
     },
     {
       "t": 0.74,
       "pass_rate": 0.375,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.067,
+      "youden_j": 0.308
     },
     {
       "t": 0.75,
       "pass_rate": 0.35,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.067,
+      "youden_j": 0.283
     },
     {
       "t": 0.76,
-      "pass_rate": 0.325,
-      "leak_rate": null,
-      "youden_j": null
+      "pass_rate": 0.35,
+      "leak_rate": 0.067,
+      "youden_j": 0.283
     },
     {
       "t": 0.77,
       "pass_rate": 0.275,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.067,
+      "youden_j": 0.208
     },
     {
       "t": 0.78,
       "pass_rate": 0.275,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.067,
+      "youden_j": 0.208
     },
     {
       "t": 0.79,
       "pass_rate": 0.2,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.2
     },
     {
       "t": 0.8,
       "pass_rate": 0.175,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.175
     },
     {
       "t": 0.81,
       "pass_rate": 0.175,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.175
     },
     {
       "t": 0.82,
       "pass_rate": 0.1,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.1
     },
     {
       "t": 0.83,
       "pass_rate": 0.075,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.075
     },
     {
       "t": 0.84,
       "pass_rate": 0.05,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.05
     },
     {
       "t": 0.85,
       "pass_rate": 0.05,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.05
     },
     {
       "t": 0.86,
       "pass_rate": 0.025,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.025
     },
     {
       "t": 0.87,
       "pass_rate": 0.025,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.025
     },
     {
       "t": 0.88,
       "pass_rate": 0.025,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.025
     },
     {
       "t": 0.89,
       "pass_rate": 0.025,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.025
     },
     {
       "t": 0.9,
       "pass_rate": 0.0,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.0
     },
     {
       "t": 0.91,
       "pass_rate": 0.0,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.0
     },
     {
       "t": 0.92,
       "pass_rate": 0.0,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.0
     },
     {
       "t": 0.93,
       "pass_rate": 0.0,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.0
     },
     {
       "t": 0.94,
       "pass_rate": 0.0,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.0
     },
     {
       "t": 0.95,
       "pass_rate": 0.0,
-      "leak_rate": null,
-      "youden_j": null
+      "leak_rate": 0.0,
+      "youden_j": 0.0
     }
   ],
   "recommended": {
-    "threshold": null,
-    "youden_j": null,
-    "pass_rate": null,
-    "leak_rate": null
+    "threshold": 0.47,
+    "youden_j": 0.442,
+    "pass_rate": 0.775,
+    "leak_rate": 0.333
   },
   "tool_gate_blocked": {
     "answerable": 10,
@@ -614,5 +623,97 @@
       "E14",
       "E20"
     ]
-  }
+  },
+  "absent_cases": [
+    {
+      "id": "DH01",
+      "query": "退货退款会扣手续费吗",
+      "confidence": 0.307,
+      "top1": 0.387
+    },
+    {
+      "id": "DH02",
+      "query": "退货运费险怎么理赔",
+      "confidence": 0.457,
+      "top1": 0.493
+    },
+    {
+      "id": "DH03",
+      "query": "换货补发的商品一般几天能到",
+      "confidence": 0.721,
+      "top1": 0.879
+    },
+    {
+      "id": "DH04",
+      "query": "偏远地区运费具体加收多少钱",
+      "confidence": 0.682,
+      "top1": 0.882
+    },
+    {
+      "id": "DH05",
+      "query": "生鲜商品冷链配送的运费怎么算",
+      "confidence": 0.404,
+      "top1": 0.447
+    },
+    {
+      "id": "DH06",
+      "query": "会员免运费权益能用在生鲜订单上吗",
+      "confidence": 0.349,
+      "top1": 0.379
+    },
+    {
+      "id": "DH07",
+      "query": "电子发票的发票抬头可以修改吗",
+      "confidence": 0.136,
+      "top1": 0.181
+    },
+    {
+      "id": "DH08",
+      "query": "保修更换的新机器保修期怎么算",
+      "confidence": 0.166,
+      "top1": 0.237
+    },
+    {
+      "id": "DH09",
+      "query": "保修期内维修的来回运费谁承担",
+      "confidence": 0.323,
+      "top1": 0.311
+    },
+    {
+      "id": "DH10",
+      "query": "快递运输途中丢件了怎么处理",
+      "confidence": 0.46,
+      "top1": 0.509
+    },
+    {
+      "id": "DH11",
+      "query": "预售商品的发货时间能提前吗",
+      "confidence": 0.696,
+      "top1": 0.819
+    },
+    {
+      "id": "DH12",
+      "query": "MH-LP100 的整机尺寸是多少",
+      "confidence": 0.646,
+      "top1": 0.764
+    },
+    {
+      "id": "DH13",
+      "query": "MH-CT30 的整机重量是多少公斤",
+      "confidence": 0.79,
+      "top1": 0.944
+    },
+    {
+      "id": "DH14",
+      "query": "MH-FD30 能放冻干粮吗",
+      "confidence": 0.112,
+      "top1": 0.151
+    },
+    {
+      "id": "DH15",
+      "query": "价格保护一年可以申请几次",
+      "confidence": 0.141,
+      "top1": 0.189
+    }
+  ]
 }

@@ -17,15 +17,21 @@ top1 < rerank_refusal_threshold 的题拦在图外,图级 confidence_gate 根本
 图级闸的 absent 样本为空 → Youden J 无定义。此时产物照写(分布 n=0、scan 里
 leak/J 为 null、recommended 四项 null、meta.status=no_recommendation),报告打印
 「无法校准」与工具闸拦截明细,退出码 2。绝不把「没有应拒样本」当成 0 误放。
+2026-11-12 该情形真实发生(10 道 D_oob 最高 top1 = 0.0398 ≪ 0.11),故扩集:
+新增 `D_oob_hard` 桶(工具闸放行、证据不足以作答的邻域问题),absent 人群
+= `D_oob` ∪ `D_oob_hard`。新桶只服务本校准,ch04 四策略报告与趋势流水线
+都不认它(`GRADED_BUCKETS`/`OOB_BUCKET` 未改动)。
 
-产物 data/evidence_confidence_calibration.json:meta / distribution / scan / recommended /
-tool_gate_blocked,全部浮点 3 位小数,ensure_ascii=False,原子写(tmp → replace)。
+产物 data/evidence_confidence_calibration.json:meta(含 per_bucket 与 dataset_note)/
+distribution / scan / recommended / tool_gate_blocked / absent_cases(新桶逐题
+id+query+confidence+top1,供审计),全部浮点 3 位小数,ensure_ascii=False,原子写。
 
 跑:NO_PROXY='*' no_proxy='*' uv run python evals/_calibrate_evidence_confidence.py
 退出码:0 = 推荐 τ 存在且两条验收目标都达标;2 = 产物已写但无推荐/未达标;
        1 = 前置失败(Schema 漂移/索引漂移/上游全挂),不写产物。
 """
 import asyncio
+import collections
 import json
 import statistics
 import sys
@@ -53,6 +59,13 @@ from app.services.evidence_confidence import compute_evidence_confidence  # noqa
 ROOT = Path(__file__).resolve().parents[1]
 OUT_PATH = ROOT / "data" / "evidence_confidence_calibration.json"
 DATASET_REL = "evals/rag_eval_set.jsonl"
+# 2026-11-12 扩集:工具闸放行但证据不足以作答的邻域问题,只服务本校准。
+# run_rag_eval 的 GRADED_BUCKETS/OOB_BUCKET 都不含它,ch04 报告与趋势流水线零影响。
+HARD_OOB_BUCKET = "D_oob_hard"
+ABSENT_BUCKETS = (OOB_BUCKET, HARD_OOB_BUCKET)
+DATASET_NOTE = ("2026-11-12 扩集:新增 D_oob_hard 桶(工具闸放行、证据不足以作答的"
+                "邻域问题,should_refuse=true),使图级闸的应拒人群非空、τ 可识别。"
+                "该桶只用于证据置信度校准,ch04 四策略报告与评估趋势流水线均不读取。")
 STRATEGY = "hybrid_rerank"
 TAU_MIN, TAU_MAX = 0.05, 0.95   # 扫描区间(含两端),步长 0.01
 TARGET_LEAK = 0.10              # 验收:库外误放率 ≤ 1/10
@@ -133,8 +146,8 @@ def _verdict(answerable: list[float], absent: list[float], best: dict | None) ->
     return ("ok" if met else "not_met"), acc
 
 
-def _print_report(*, cases, answerable, absent, blocked, blocked_confs, skipped, scan, best,
-                  acc, status, totals, settings, mysql_count, milvus_count,
+def _print_report(*, cases, answerable, absent, blocked, blocked_confs, absent_cases, skipped,
+                  scan, best, acc, status, totals, settings, mysql_count, milvus_count,
                   capped_diff: int) -> None:
     """终端中文报告(分布表 + 每 0.05 一行的扫描 + 推荐/无法校准 + 工具闸拦截数)。"""
     n_answerable, n_absent = len(answerable), len(absent)
@@ -195,6 +208,11 @@ def _print_report(*, cases, answerable, absent, blocked, blocked_confs, skipped,
               "(top1/top2/n_eff 均落在前五条内)", flush=True)
     if blocked["ids"]:
         print(f"工具闸拦下明细:{', '.join(blocked['ids'])}", flush=True)
+    if absent_cases:
+        print("\n-- 扩集桶 D_oob_hard 逐题(工具闸放行,供审计)--", flush=True)
+        for c in sorted(absent_cases, key=lambda c: c["id"]):
+            print(f"{c['id']}  conf={c['confidence']:.3f}  top1={c['top1']:.3f}  {c['query']}",
+                  flush=True)
     if rag_eval._errs:
         print(f"注:全轮 {len(rag_eval._errs)} 次调用重试后仍失败(按 skipped 计,不进分母)。",
               flush=True)
@@ -249,12 +267,14 @@ async def main() -> int:
         # 2)+3) 模拟工具闸 → 放行子集算 confidence,按桶分组
         answerable: list[float] = []
         absent: list[float] = []
+        absent_cases: list[dict] = []     # 新桶逐题明细(审计用:τ 是不是被某一类题带偏)
         blocked = {"answerable": 0, "absent": 0, "ids": []}
         blocked_confs: list[float] = []   # 诊断:被拦题若到图级闸会是几分(不进样本)
         totals = {"answerable": 0, "absent": 0}
+        per_bucket = collections.Counter(case["bucket"] for case in cases)
         skipped = capped_diff = 0
         for case, items in zip(cases, results):
-            if case["bucket"] == OOB_BUCKET:
+            if case["bucket"] in ABSENT_BUCKETS:
                 group = "absent"
             elif case["bucket"] in GRADED_BUCKETS:
                 group = "answerable"
@@ -272,6 +292,10 @@ async def main() -> int:
                 blocked_confs.append(score)
                 continue
             (answerable if group == "answerable" else absent).append(score)
+            if case["bucket"] == HARD_OOB_BUCKET:
+                absent_cases.append({"id": case["id"], "query": case["query"],
+                                     "confidence": _round(score),
+                                     "top1": _round(items[0]["score"] if items else None)})
             # 生产图拿到的是 cap_evidence(top rerank_top_k) 后的证据:核对口径是否等价
             capped = cap_evidence(items, settings.rerank_top_k)
             if compute_evidence_confidence(capped)[0] != score:
@@ -290,7 +314,9 @@ async def main() -> int:
             "meta": {
                 "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
                 "dataset": DATASET_REL,
+                "dataset_note": DATASET_NOTE,
                 "n_cases": len(cases),
+                "per_bucket": dict(sorted(per_bucket.items())),
                 "n_answerable": len(answerable),
                 "n_absent": len(absent),
                 "n_tool_gate_blocked": blocked["answerable"] + blocked["absent"],
@@ -314,13 +340,15 @@ async def main() -> int:
             "tool_gate_blocked": {"answerable": blocked["answerable"],
                                   "absent": blocked["absent"],
                                   "ids": sorted(blocked["ids"])},
+            # 新桶逐题分数(审计):τ 若有偏,能立刻看出是被哪一类邻域问题带偏的
+            "absent_cases": sorted(absent_cases, key=lambda c: c["id"]),
         }
         _write_atomic(data, OUT_PATH)
         _print_report(
             cases=cases, answerable=answerable, absent=absent, blocked=blocked,
-            blocked_confs=blocked_confs, skipped=skipped, scan=scan, best=best, acc=acc,
-            status=status, totals=totals, settings=settings, mysql_count=mysql_count,
-            milvus_count=milvus_count, capped_diff=capped_diff)
+            blocked_confs=blocked_confs, absent_cases=absent_cases, skipped=skipped,
+            scan=scan, best=best, acc=acc, status=status, totals=totals, settings=settings,
+            mysql_count=mysql_count, milvus_count=milvus_count, capped_diff=capped_diff)
         print(f"\n产物已写 {OUT_PATH.relative_to(ROOT)}", flush=True)
         return 0 if status == "ok" else 2
     finally:

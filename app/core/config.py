@@ -85,7 +85,11 @@ class Settings(BaseSettings):
 
     # ── ch09:可观测性与数据飞轮 ──
     # 图级证据置信闸(confidence_gate)阈值:compute_evidence_confidence 总分的放行线。
-    # 占位,由 T14 评估集校准回填(校准口径与产物见 spec D10)
+    # 2026-11-12 由 evals/_calibrate_evidence_confidence.py 在 ch04 评估集(扩 D_oob_hard 后
+    # 75 题)上校准,产物 data/evidence_confidence_calibration.json:推荐 τ=0.47 但未达标
+    # (库外误放 5/15=0.333 > 0.10、可答误拒 9/40=0.225 > 0.02),两条验收目标互斥——
+    # 可答最低分 0.102 低于库外最高分 0.790,该一维信号无可分阈值。故维持 0.5 占位,
+    # 待引入更强的证据充分性信号后重校准。
     evidence_confidence_threshold: float = 0.5
     flywheel_model: str = ""                 # 飞轮标准化/查重模型;空 → 取 llm_model(spec D13)
     # Langfuse 自部署观测(T10):三键齐才启用,空 key 一律 disabled(不构造、不挂回调、不 import)

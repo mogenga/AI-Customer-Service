@@ -58,3 +58,18 @@
 {"id": "D08", "bucket": "D_oob", "query": "宠物去世了你们有殡葬服务吗", "expect_section": [], "expect_points": [], "should_refuse": true}
 {"id": "D09", "bucket": "D_oob", "query": "摄像头能按月付费租一台吗", "expect_section": [], "expect_points": [], "should_refuse": true}
 {"id": "D10", "bucket": "D_oob", "query": "你们公司的总部注册在哪个城市", "expect_section": [], "expect_points": [], "should_refuse": true}
+{"id": "DH01", "bucket": "D_oob_hard", "query": "退货退款会扣手续费吗", "expect_section": [], "expect_points": [], "should_refuse": true}
+{"id": "DH02", "bucket": "D_oob_hard", "query": "退货运费险怎么理赔", "expect_section": [], "expect_points": [], "should_refuse": true}
+{"id": "DH03", "bucket": "D_oob_hard", "query": "换货补发的商品一般几天能到", "expect_section": [], "expect_points": [], "should_refuse": true}
+{"id": "DH04", "bucket": "D_oob_hard", "query": "偏远地区运费具体加收多少钱", "expect_section": [], "expect_points": [], "should_refuse": true}
+{"id": "DH05", "bucket": "D_oob_hard", "query": "生鲜商品冷链配送的运费怎么算", "expect_section": [], "expect_points": [], "should_refuse": true}
+{"id": "DH06", "bucket": "D_oob_hard", "query": "会员免运费权益能用在生鲜订单上吗", "expect_section": [], "expect_points": [], "should_refuse": true}
+{"id": "DH07", "bucket": "D_oob_hard", "query": "电子发票的发票抬头可以修改吗", "expect_section": [], "expect_points": [], "should_refuse": true}
+{"id": "DH08", "bucket": "D_oob_hard", "query": "保修更换的新机器保修期怎么算", "expect_section": [], "expect_points": [], "should_refuse": true}
+{"id": "DH09", "bucket": "D_oob_hard", "query": "保修期内维修的来回运费谁承担", "expect_section": [], "expect_points": [], "should_refuse": true}
+{"id": "DH10", "bucket": "D_oob_hard", "query": "快递运输途中丢件了怎么处理", "expect_section": [], "expect_points": [], "should_refuse": true}
+{"id": "DH11", "bucket": "D_oob_hard", "query": "预售商品的发货时间能提前吗", "expect_section": [], "expect_points": [], "should_refuse": true}
+{"id": "DH12", "bucket": "D_oob_hard", "query": "MH-LP100 的整机尺寸是多少", "expect_section": [], "expect_points": [], "should_refuse": true}
+{"id": "DH13", "bucket": "D_oob_hard", "query": "MH-CT30 的整机重量是多少公斤", "expect_section": [], "expect_points": [], "should_refuse": true}
+{"id": "DH14", "bucket": "D_oob_hard", "query": "MH-FD30 能放冻干粮吗", "expect_section": [], "expect_points": [], "should_refuse": true}
+{"id": "DH15", "bucket": "D_oob_hard", "query": "价格保护一年可以申请几次", "expect_section": [], "expect_points": [], "should_refuse": true}

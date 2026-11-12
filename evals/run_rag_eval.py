@@ -84,6 +84,14 @@ _errs: list[str] = []
 
 
 def load_cases() -> list[dict]:
+    """评估集全量。桶口径:GRADED_BUCKETS 为四策略/趋势人口,D_oob 为库外拒答人口。
+
+    2026-11-12 扩集新增 `D_oob_hard`(工具闸放行、证据不足以作答的邻域问题,
+    should_refuse=true)——**只服务 ch09 T14 证据置信度校准**,本模块的四策略报告
+    (`_deterministic` 只取 GRADED_BUCKETS)与趋势流水线(`run_trend` 同上、D_oob 不参)
+    都不读它,故新增该桶不改变 ch04 任何既有指标的可比性。校准脚本在
+    `evals/_calibrate_evidence_confidence.py`(absent 人群 = D_oob ∪ D_oob_hard)。
+    """
     return [json.loads(ln) for ln in open(EVAL_PATH, encoding="utf-8")]
 
 
