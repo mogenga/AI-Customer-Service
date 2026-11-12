@@ -1328,3 +1328,7 @@ uv run python evals/validate_rag_eval_set.py   # 评估集结构自检(75 题:�
   (被截掉的 trace 可能表现为 count+1/tokens 0,课程规模不可达)
 - 审核通过向量化「upsert 之后、backfill 之前」失败时,Milvus 可能留孤儿向量(读取路径缺行
   即滤,不进检索结果;清理需 store 加 delete 接口,另开任务)
+- 检索工具闸(`query_faq` / `after_sales_retrieve` 内的 `_pool`)仍忽略落池返回的成败布尔,
+  图节点按工具 `hint` 推断「已入池」:极端情况下(检索成功、同一请求内的入池 INSERT 失败)
+  页面会显示「已记入待补知识池」而实际没写。图级闸已改为按真实返回值判定;工具闸这一路
+  待下一章顺手统一
