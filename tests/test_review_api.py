@@ -320,8 +320,10 @@ def test_review_router_mounts_only_in_production_form():
     production = create_app(settings, chat_model=ScriptedChatModel(pieces=["ok"]))
     assert "/api/review/queue" in production.openapi()["paths"]
     assert "/api/review/eval-runs" in production.openapi()["paths"]   # T12 趋势接口同文件
+    assert "/api/review/intent-cost" in production.openapi()["paths"]   # T13 意图成本同文件
 
     in_memory = create_app(settings, chat_model=ScriptedChatModel(pieces=["ok"]),
                            store=InMemorySessionStore())
     assert "/api/review/queue" not in in_memory.openapi()["paths"]
     assert "/api/review/eval-runs" not in in_memory.openapi()["paths"]
+    assert "/api/review/intent-cost" not in in_memory.openapi()["paths"]

@@ -1,5 +1,6 @@
 # app/api/routes_review.py
-"""审核后台 API(/api/review,ch09 T8/T12):待审队列列表/详情/通过/驳回 + 评估轮次列表。
+"""审核后台 API(/api/review,ch09 T8/T12/T13):待审队列列表/详情/通过/驳回 +
+评估轮次列表 + 意图成本表。
 
 通过流是飞轮闭环的后半段(spec D15):审核答案 → 写 knowledge_chunks(pending)→ 向量化 →
 **两步都成功才置「通过」**。任何一步失败都不能假装通过——没向量化就检索不到,验收 3
@@ -7,6 +8,10 @@
 「待审」可原样重试;回滚本身失败只记 ERROR 带 chunk id 提示人工清理,对外仍是 502。
 
 详情页要能对着召回片段判断,`retrieved_chunks` 从落池快照原样带出(可能为 NULL)。
+
+意图成本(T13)`GET /intent-cost`:Langfuse 未配置 → 503;已配置但查询失败(不可达/
+端点 4xx 且无 legacy 可退)→ 503 带可读提示。观测是旁路,这里同样不许把异常抛成 500。
+client 经 `intent_cost_client` 注入缝换掉(单测 fake);生产形态缺省取 `get_client()`。
 
 装配:仅生产形态挂载(见 app/main.py);embedder/store 懒构造(首次通过才建,闭包缓存),
 工厂本身不碰任何外部服务,测试经 `vectorize` 注入缝替换整段向量化。
@@ -18,6 +23,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.core.config import Settings, get_settings
+from app.core.observability import langfuse_enabled
 from app.db.models import KnowledgeChunkORM
 from app.jobs.vectorize import VectorizeDeps, run_phase_b
 from app.knowledge.embeddings import get_embedder
@@ -25,6 +31,7 @@ from app.knowledge.milvus_store import KnowledgeVectorStore
 from app.repositories.knowledge_chunks import KnowledgeChunkRepo
 from app.repositories.low_confidence import LowConfidenceRepo
 from app.repositories.review_queue import EvalRunRepo, ReviewQueueRepo
+from app.services.intent_cost import fetch_intent_cost
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +95,7 @@ def create_review_router(
     settings: Settings | None = None,
     *,
     vectorize: Callable[[], Awaitable[int]] | None = None,
+    intent_cost_client=None,
 ) -> APIRouter:
     settings = settings or get_settings()
     state: dict = {"embedder": None, "store": None}
@@ -203,5 +211,22 @@ def create_review_router(
         async with session_factory() as s:
             rows = await EvalRunRepo(s).list_recent(limit=limit)
         return {"items": _eval_run_items(rows)}
+
+    @router.get("/intent-cost")
+    async def intent_cost(days: int = 7) -> dict:
+        """按意图的 token 账(近 days 天,夹紧 1..30);机制见 intent_cost 模块 docstring。"""
+        days = max(1, min(days, 30))
+        if not langfuse_enabled(settings):
+            raise HTTPException(503, "Langfuse 未配置(.env 三键),无意图成本可查")
+        client = intent_cost_client
+        if client is None:
+            from langfuse import get_client
+            client = get_client()
+        try:
+            items = await fetch_intent_cost(client, days=days)
+        except Exception as exc:  # noqa: BLE001 —— 观测是旁路,不能变成 500
+            logger.warning("[api:review] 意图成本查询失败", exc_info=True)
+            raise HTTPException(503, "Langfuse 意图成本查询失败(检查服务可达与端点版本)") from exc
+        return {"days": days, "items": items, "configured": True}
 
     return router
