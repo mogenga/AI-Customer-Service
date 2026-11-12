@@ -79,8 +79,23 @@
     opacity: 0.65;
     margin-top: 2px;
   }
+  /* ── 顶部路由(ch09):四个页面互跳,当前页高亮 ── */
+  .nav { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .nav .back {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 1px;
+    color: var(--paper);
+    text-decoration: none;
+    border: 2px solid var(--orange);
+    padding: 3px 8px;
+    background: transparent;
+  }
+  .nav .back:hover { background: rgba(255, 255, 255, 0.14); }
+  .nav .back.active { background: var(--orange); color: var(--ink); font-weight: 700; }
+
   .live {
-    margin-left: auto;
+    margin-left: 0;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -756,6 +771,11 @@
   @media (max-width: 900px) {
     .sidebar { display: none; }   /* 窄屏静默降级:只留聊天主界面 */
   }
+  @media (max-width: 720px) {
+    header { flex-wrap: wrap; row-gap: 8px; }
+    .nav { order: 3; width: 100%; margin-left: 0; }
+    .live { margin-left: auto; }
+  }
 </style>
 </head>
 <body>
@@ -774,6 +794,12 @@
         <h1>智能客服</h1>
         <div class="sub">SMART&nbsp;CUSTOMER&nbsp;SERVICE&nbsp;·&nbsp;CH-02</div>
       </div>
+      <nav class="nav" aria-label="页面导航">
+        <a class="back active" href="/" aria-current="page">对话</a>
+        <a class="back" href="/kb">知识库</a>
+        <a class="back" href="/rag-eval">评估</a>
+        <a class="back" href="/review">审核</a>
+      </nav>
       <div class="live"><span class="dot"></span>SSE&nbsp;LIVE</div>
     </header>
 

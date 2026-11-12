@@ -47,6 +47,17 @@
   .title-block .sub { font-family: var(--mono); font-size: 10px; letter-spacing: 2px;
                       color: var(--muted); margin-top: 3px; }
   .header-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+
+  /* ── 顶部路由(ch09):四个页面互跳,当前页高亮 ── */
+  .nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .nav .back.active { background: var(--fur); font-weight: 700; box-shadow: none; transform: translate(2px, 2px); }
+
+  @media (max-width: 720px) {
+    header { flex-wrap: wrap; row-gap: 8px; }
+    .nav { order: 3; width: 100%; }
+    .header-right { margin-left: 0; width: 100%; flex-wrap: wrap; }
+    .header-right .nav { margin-left: 0; }
+  }
   .live { display: flex; align-items: center; gap: 6px;
           font-family: var(--mono); font-size: 10px; letter-spacing: 1px;
           color: var(--ink); border: 2.5px solid var(--ink); background: var(--paper); padding: 4px 8px; }
@@ -244,7 +255,12 @@
     <div class="header-right">
       <div class="live"><span class="dot"></span>REVIEW</div>
       <button class="ghost" id="refresh" style="padding:5px 12px">刷新</button>
-      <a class="back" href="/">← 对话页</a>
+      <nav class="nav" aria-label="页面导航">
+        <a class="back" href="/">对话</a>
+        <a class="back" href="/kb">知识库</a>
+        <a class="back" href="/rag-eval">评估</a>
+        <a class="back active" href="/review" aria-current="page">审核</a>
+      </nav>
     </div>
   </header>
 
