@@ -4,8 +4,9 @@
 用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python scripts/ch10/build_corpus.py
 前置: MySQL 可用(ch02 池表有低置信问题);本地模型网关(LLM_BASE_URL,默认 127.0.0.1:8788)
       可用;Task 6 的黄金样例闸已通过,预标 prompt 口径稳定。
-退出码: 0 = 四份产物落盘且每个类目的标签计数 ≥ TARGET_PER_CLASS;
-        1 = 产物已落盘但有类目不足(打印缺口;不拿重复样本凑数)。
+退出码: 0 = 四份产物落盘、每个类目的标签计数 ≥ TARGET_PER_CLASS,且模拟样本提到本店
+        猫用品的比例 ≥ DOMAIN_MIN_SHARE;
+        1 = 类目不足或域漂移(打印缺口/比例;不拿重复样本凑数)。
 
 流程与口径:
 1. `TopicClassificationsRepo.list_unclassified(limit=1000)` 取池文本 → corpus_raw.jsonl
@@ -15,17 +16,24 @@
 3. 预标:复用 `prelabel_batch`(hy3 必须 tool_choice="required")→ corpus_labeled.jsonl。
 4. 模拟补足:按标签出现次数计数(多标签样本对每个标签各计一次),每类补到 60;
    每批 ≤SIM_BATCH 条,单批失败重试 ≤5 次,仍失败则如实记缺口并继续下一类。
-   模拟样本自带标签,但落盘前过校验:越界标签丢弃、缺目标类目则补到首位、
-   空文本丢弃、与既有语料精确重复的丢弃;「其他」不与其他类目混标。
+   模拟样本自带标签,落盘前**只校验不硬塞**:空文本/越界标签丢弃;模型没给任何有效标签时
+   才补目标类目;模型给了标签但不含目标类目 → 整条丢弃(不把错的题塞进对的类目);
+   「其他」批次不要求多诉求,样本里「其他」与真实类目同现时丢「其他」保留真实类目。
+   **店铺口径**:本店是猫用品专营「喵喵优选」(经营范围见 data/knowledge/),SIM_PROMPT
+   钉死商品范围;跑完按 `CAT_PRODUCT_TERMS` 量「模拟样本提到猫用品的比例」,低于
+   `DOMAIN_MIN_SHARE` 按域漂移失败退出——防止重新漂回通用电商(第一版就是这么漂的)。
 5. 抽审:sample_review.md = 真实池全量(清洗+预标后)+ 每类模拟抽 5 条(seed=42),
-   格式「问题 → 标签」;文件只导出待审样本,**用户未审 ≠ 已通过**。
+   格式「问题 → 标签」;头部带语料指纹(排序文本 SHA-256 前 12 位),指纹对不上即过期抽审。
+   文件只导出待审样本,**用户未审 ≠ 已通过**。
 6. 人工修正入口:`data/ch10/label_overrides.jsonl` 存在时,按 `text` 精确覆盖标签
    (越界标签丢弃),覆盖后的标签参与模拟补足的计数;在落盘前生效。
 
-所有产物原子写(`.tmp` + `replace`)、`ensure_ascii=False`,语料一行一条 JSON。
+重跑安全:四份产物一律原子覆盖写(`.tmp` + `replace`),不追加;重跑即全量重建。
+所有产物 `ensure_ascii=False`,语料一行一条 JSON。
 产物 jsonl 与 sample_review.md 属运行期数据(.gitignore),只有脚本与 dev-notes 入库。
 """
 import asyncio
+import hashlib
 import json
 import random
 import sys
@@ -62,6 +70,25 @@ MAX_BATCH_RETRIES = 5     # 单批失败重试上限,超限记缺口,不拼重�
 CLEAN_CONCURRENCY = 4     # 网关单节点,并发固定 4(Task 6 验证过的安全值)
 PRELABEL_CONCURRENCY = 4
 SEED = 42
+DOMAIN_MIN_SHARE = 0.80   # 模拟样本提到猫用品的比例下限(店铺是猫用品专营,不许域漂移)
+
+# 在售猫用品词表(来自 data/knowledge/商品规格手册.md + 商品FAQ.md,只做「是否提到本店商品」的
+# 软校验,不做标签依赖)。命中任一即算「提到猫用品」。
+CAT_PRODUCT_TERMS: tuple[str, ...] = (
+    "猫砂盆", "猫砂", "猫粮", "冻干", "猫零食", "猫条", "猫薄荷", "猫罐头",
+    "饮水机", "喂食器", "猫爬架", "猫窝", "猫抓板", "猫碗", "逗留棒", "逗猫棒",
+    "项圈", "加热垫", "摄像头", "猫包", "猫笼", "猫玩具", "猫", "喵",
+)
+
+# 风格比例的可复算口径:脚本汇总时直接打印,dev-notes 只抄这里的词表,避免口径漂移。
+# 方言按「特征词命中」计,错别字按「域内常见错写」计,都是下界(真实比例只会更高)。
+DIALECT_TERMS: tuple[str, ...] = (
+    "俺", "咋整", "咋", "中不中", "嘞", "恁", "咱", "今儿", "忒", "呗", "咧", "哩", "啥子", "咯",
+)
+TYPO_TERMS: tuple[str, ...] = (
+    "退活", "快弟", "台头", "优惠卷", "发漂", "密玛", "密马", "忘计", "补活", "卜到",
+    "包油", "客复", "会元", "保休", "帐号", "介不", "补差介", "质亮", "评介", "维休",
+)
 
 # 单批模拟失败记录,供终端汇总与 dev-notes 如实记账
 SIM_FAILURES: list[dict] = []
@@ -87,24 +114,47 @@ CLEAN_PROMPT = """你是中文客服问句的清洗员。只做两件事:修正�
 
 用户原句:{text}"""
 
-SIM_PROMPT = f"""你是电商客服训练语料的造数员。生成 {{n}} 条真实用户口吻的客服问题,并给每条打主题标签。
+SIM_PROMPT_BODY = """你是猫用品电商「喵喵优选」的客服训练语料造数员。生成 {{n}} 条真实买家口吻的客服问题,并给每条打主题标签。
 
-【类目表】共 {len(TOPIC_NAMES)} 类,labels 必须取类目名原文,一个字都不能改:
-{terminology_table()}
+【店铺】喵喵优选是只卖猫用品的自营电商,不卖服装、鞋帽、食品(人吃的)、母婴、美妆、家电等任何非猫用品。
+【在售商品】猫粮、冻干、猫零食、猫砂盆(智能猫砂盆 Pro/Lite/Max)、自动饮水机、自动喂食器、
+猫爬架、猫窝、猫抓板、猫碗、逗留棒、项圈、加热垫、全景看护摄像头。
+- 每条问题必须围绕上面这些猫用品(至少出现一个具体猫用品名或「猫」「喵」);
+- 发票、运费、账号、支付、评价等通用售后问题也必须挂在猫用品订单上(如「猫砂盆能开发票吗」),
+  不许出现裙子、衬衫、鞋、锅、婴儿用品、面膜、剃须刀、榨汁机等非本店商品。
 
-【本批目标类目】{{name}}
-- 每条样本都必须覆盖「{{name}}」;允许约 15% 的多诉求样本顺带问另一个类目(此时 labels 打两个)。
-- 其余样本只打「{{name}}」,不要因为类目相近就多打标签。
+【类目表】共 {n_classes} 类,labels 必须取类目名原文,一个字都不能改:
+{terminology}
+
+【本批目标类目】{name}
+- 每条样本都必须覆盖「{name}」;{multi_clause}
+- 其余样本只打「{name}」,不要因为类目相近就多打标签。
 
 【风格配比】整批里:方言/口语约 15%(俺、咋整、中不中、嘞等,自然嵌入);
 错别字约 10%(退活、快弟、台头、优惠卷等,一条最多一处);
-多诉求约 15%(一条问两件事);其余为普通书面问法。
+{multi_style}其余为普通书面问法。
 
 【写法】像真实买家在客服窗口里打的字,长短不一;类目表里的示例只说明边界,不要原样照抄;
 不要重复同一句式或只换同义词;不要出现手机号、订单号、微信号;只出问题,不要回答。
 
 【标签卫生】每条只打字面真正提到的诉求;「其他」只在确实对不上任何类目时单独使用,
 不要和其他类目一起打。必须通过工具调用提交(samples 字段),不要用纯文本回答,也不要写解释。"""
+
+
+def _sim_prompt(name: str) -> str:
+    """按目标类目拼 SIM_PROMPT。
+
+    「其他」批次不放「多诉求约 15%」条款:多诉求必然要带第二个类目,与「其他」不与其他
+    类目混标的硬约束冲突;该类只造纯兜底问法。其余类目保留多诉求条款。
+    """
+    is_other = name == "其他"
+    return SIM_PROMPT_BODY.format(
+        n_classes=len(TOPIC_NAMES),
+        terminology=terminology_table(),
+        name=name,
+        multi_clause="" if is_other else "允许约 15% 的多诉求样本顺带问另一个类目(此时 labels 打两个)",
+        multi_style="" if is_other else "多诉求约 15%(一条问两件事);",
+    )
 
 
 def _log(message: str) -> None:
@@ -138,6 +188,33 @@ def _label_set(raw_labels: list[str]) -> list[str]:
 def _count_labels(rows: list[dict]) -> Counter:
     """按标签出现次数计数:多标签样本对每个标签各计一次。"""
     return Counter(label for row in rows for label in row["labels"])
+
+
+def _mentions_cat_product(text: str) -> bool:
+    """文本是否提到本店猫用品(软校验,词表见 `CAT_PRODUCT_TERMS`)。"""
+    return any(term in text for term in CAT_PRODUCT_TERMS)
+
+
+def _domain_share(rows: list[dict]) -> float:
+    """模拟样本中「提到猫用品」的比例;无模拟样本返回 0.0。"""
+    sim_rows = [row for row in rows if row["origin"] == "simulated"]
+    if not sim_rows:
+        return 0.0
+    hit = sum(1 for row in sim_rows if _mentions_cat_product(row["text"]))
+    return hit / len(sim_rows)
+
+
+def _term_share(rows: list[dict], terms: tuple[str, ...]) -> tuple[int, int]:
+    """模拟样本里命中 `terms` 任一词的条数与总数,返回 `(hit, total)`。"""
+    sim_rows = [row for row in rows if row["origin"] == "simulated"]
+    hit = sum(1 for row in sim_rows if any(term in row["text"] for term in terms))
+    return hit, len(sim_rows)
+
+
+def _corpus_stamp(rows: list[dict]) -> str:
+    """语料指纹:排序后全部文本的 SHA-256 前 12 位 + 行数,写进抽审文件防「旧抽审配新语料」。"""
+    digest = hashlib.sha256("\n".join(sorted(row["text"] for row in rows)).encode("utf-8"))
+    return f"{digest.hexdigest()[:12]}({len(rows)} 条)"
 
 
 async def load_pool(limit: int = 1000) -> list[dict]:
@@ -181,27 +258,43 @@ async def clean_texts(llm: BaseChatModel, texts: list[str],
 
 
 def _validate_sim(samples: list[_SimSample], name: str) -> list[dict]:
-    """模拟样本标签卫生:空文本丢弃、越界标签丢弃、目标类目补首位、「其他」不混标。"""
+    """模拟样本标签卫生——只校验,不硬塞标签。
+
+    规则(与 SIM_PROMPT 的标签卫生条款一致):
+    - 空文本丢弃;
+    - 越界标签丢弃;去重后为空 → 唯一允许的填补:补上目标类目(模型没给有效标签);
+    - 目标类目不是「其他」:模型给的标签里没有目标类目 → **丢弃整条**(说明这题其实不是
+      目标类目的问题,硬塞标签只会造出错标样本);有目标类目则保留它 + 其余有效标签;
+      模型多给的「其他」直接丢弃;
+    - 目标类目是「其他」:模型没给有效标签 → 落「其他」;给了有效标签:
+      只含「其他」→ 保留;含「其他」+ 真实类目 → 丢弃「其他」、保留真实类目(这是一条
+      标注正确的多类目样本,不该扔);只含真实类目 → 按模型标签原样保留(它字面命中了
+      真实诉求,不该被强行改成「其他」)。
+
+    被丢弃的样本不计入 `got`,由 `simulate` 的补足循环继续要,直到凑够或重试耗尽。
+    """
     out: list[dict] = []
     for sample in samples:
         text = (sample.text or "").strip()
         if not text:
             continue
         hit = _label_set(sample.labels)
+        if not hit:                       # 模型没给任何有效标签:唯一允许补目标类目的情形
+            out.append({"text": text, "labels": [name], "origin": "simulated"})
+            continue
         if name == "其他":
-            labels = ["其他"]
+            labels = [label for label in hit if label != "其他"] or ["其他"]
         else:
-            # 「其他」只在确实对不上任何类目时单独使用,不与其他类目混标
-            if "其他" in hit:
-                hit = [label for label in hit if label != "其他"]
-            labels = [name] + [label for label in hit if label != name]
+            if name not in hit:
+                continue                  # 模型认为这题不属于目标类目:丢弃,不硬塞
+            labels = [name] + [label for label in hit if label not in (name, "其他")]
         out.append({"text": text, "labels": labels, "origin": "simulated"})
     return out
 
 
 async def simulate(llm: BaseChatModel, name: str, need: int) -> list[dict]:
     """为单个类目补 `need` 条模拟问题;小批多次,单批失败重试 ≤5 次,仍失败返回已得样本。"""
-    chain = ChatPromptTemplate.from_messages([("human", SIM_PROMPT)]) | llm.with_structured_output(
+    chain = ChatPromptTemplate.from_messages([("human", _sim_prompt(name))]) | llm.with_structured_output(
         _SimBatch, method="function_calling", tool_choice="required")
     got: list[dict] = []
     seen: set[str] = set()
@@ -226,10 +319,12 @@ async def simulate(llm: BaseChatModel, name: str, need: int) -> list[dict]:
                      f"{last_error}")
                 await asyncio.sleep(2 * attempt)
                 continue
-            fresh = [sample for sample in _validate_sim(raw.samples, name)
-                     if sample["text"] not in seen]
+            valid = _validate_sim(raw.samples, name)
+            fresh = [sample for sample in valid if sample["text"] not in seen]
             if not fresh:
-                last_error = f"批次无有效新样本(返回 {len(raw.samples)} 条)"
+                rejected = len(raw.samples) - len(valid)
+                last_error = (f"批次无有效新样本(返回 {len(raw.samples)} 条,"
+                              f"标签不合目标类目丢弃 {rejected} 条)")
                 _log(f"[simulate] {name} 批次 {batch_no} 第 {attempt}/{MAX_BATCH_RETRIES} 次:"
                      f"{last_error}")
                 await asyncio.sleep(2 * attempt)
@@ -237,8 +332,10 @@ async def simulate(llm: BaseChatModel, name: str, need: int) -> list[dict]:
             for sample in fresh:
                 seen.add(sample["text"])
                 got.append(sample)
-            _log(f"[simulate] {name} 批次 {batch_no}:请求 {request_n} 条,有效新增 {len(fresh)} 条,"
-                 f"累计 {min(len(got), need)}/{need}")
+            rejected = len(raw.samples) - len(valid)
+            reject_note = f",标签校验丢弃 {rejected} 条" if rejected else ""
+            _log(f"[simulate] {name} 批次 {batch_no}:请求 {request_n} 条,有效新增 {len(fresh)} 条"
+                 f"{reject_note},累计 {min(len(got), need)}/{need}")
             break
         else:
             SIM_FAILURES.append({"class": name, "batch": batch_no,
@@ -262,6 +359,10 @@ def load_overrides() -> dict[str, list[str]]:
             row = json.loads(line)
         except json.JSONDecodeError as exc:
             _log(f"[overrides] 第 {index} 行 JSON 解析失败,忽略:{exc}")
+            continue
+        if not isinstance(row, dict):
+            # 合法 JSON 但不是对象(如 [..] / "str" / 42 / null):告警跳过,不中断
+            _log(f"[overrides] 第 {index} 行不是 JSON 对象,忽略:{line!r}")
             continue
         text = str(row.get("text", "")).strip()
         labels = _label_set(row.get("labels") or [])
@@ -300,7 +401,10 @@ def _review_text(labeled: list[dict], overrides: dict[str, list[str]],
         "# ch10 语料抽审(待用户审阅)",
         "",
         f"- 生成时间:{time.strftime('%Y-%m-%d %H:%M:%S')}",
+        f"- 语料指纹:{_corpus_stamp(labeled)}(排序后全部文本的 SHA-256 前 12 位;"
+        f"与 corpus_labeled.jsonl 当前版本对不上即为过期抽审,须重跑)",
         f"- 语料总量:{len(labeled)}(真实池 {len(pool_rows)} 条 + 模拟 {len(sim_rows)} 条)",
+        f"- 模拟样本提到本店猫用品的比例:{_domain_share(labeled):.1%}(下限 {DOMAIN_MIN_SHARE:.0%})",
         f"- 模拟抽审:每类 5 条(seed={SEED});类内不足 5 条则全量列出",
         f"- {overrides_line}",
         "- 状态:**等待用户审阅**。本文件只导出待审样本;用户未审 ≠ 已通过。",
@@ -326,7 +430,7 @@ def _review_text(labeled: list[dict], overrides: dict[str, list[str]],
 
 
 def _summarize(labeled: list[dict]) -> dict[str, int]:
-    """打印并返回各类标签计数。"""
+    """打印并返回各类标签计数;风格比例按脚本内词表当场算,便于复现。"""
     counts = _count_labels(labeled)
     pool_n = sum(1 for row in labeled if row["origin"] == "pool")
     sim_n = sum(1 for row in labeled if row["origin"] == "simulated")
@@ -335,6 +439,15 @@ def _summarize(labeled: list[dict]) -> dict[str, int]:
         _log(f"  {name}:{counts.get(name, 0)}")
     _log(f"真实池 {pool_n} 条,模拟 {sim_n} 条,真实占比 {pool_n / len(labeled):.1%}")
     _log(f"语料总量 {len(labeled)}")
+    if sim_n:
+        multi = sum(1 for row in labeled if row["origin"] == "simulated" and len(row["labels"]) > 1)
+        dialect_hit, _ = _term_share(labeled, DIALECT_TERMS)
+        typo_hit, _ = _term_share(labeled, TYPO_TERMS)
+        _log(f"模拟风格(词表见脚本常量,均为下界):多标签 {multi}/{sim_n} = {multi / sim_n:.1%};"
+             f"方言 {dialect_hit}/{sim_n} = {dialect_hit / sim_n:.1%};"
+             f"错别字 {typo_hit}/{sim_n} = {typo_hit / sim_n:.1%}")
+        _log(f"  方言词表:{'/'.join(DIALECT_TERMS)}")
+        _log(f"  错别字词表:{'/'.join(TYPO_TERMS)}")
     return {name: counts.get(name, 0) for name in TOPIC_NAMES}
 
 
@@ -428,14 +541,20 @@ async def build() -> int:
     _log(f"[5/5] 抽审文件 → {REVIEW_PATH}")
 
     short = {name: count for name, count in counts.items() if count < TARGET_PER_CLASS}
+    domain = _domain_share(labeled)
+    _log(f"\n模拟样本提到本店猫用品的比例:{domain:.1%}(下限 {DOMAIN_MIN_SHARE:.0%})")
     if SIM_FAILURES:
-        _log(f"\n模拟批次失败 {len(SIM_FAILURES)} 次(均已重试 ≤{MAX_BATCH_RETRIES} 次):")
+        _log(f"模拟批次失败 {len(SIM_FAILURES)} 次(均已重试 ≤{MAX_BATCH_RETRIES} 次):")
         for item in SIM_FAILURES:
             _log(f"  - {item['class']} 批次 {item['batch']}:{item['error']}")
     elapsed = time.monotonic() - started
     _log(f"\n完成:语料总量 {len(labeled)},耗时 {elapsed / 60:.1f} 分钟")
     if short:
         _log(f"未达标类目(低于 {TARGET_PER_CLASS}):{short}")
+        return 1
+    if domain < DOMAIN_MIN_SHARE:
+        _log(f"域漂移:模拟样本提到猫用品的比例 {domain:.1%} < {DOMAIN_MIN_SHARE:.0%},"
+             f"检查 SIM_PROMPT 的店铺/商品口径")
         return 1
     _log(f"全部 {len(TOPIC_NAMES)} 类标签计数 ≥ {TARGET_PER_CLASS}")
     return 0
