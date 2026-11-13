@@ -1,0 +1,126 @@
+{
+  "ran_at": "2026-11-13T14:55:41",
+  "target": 40,
+  "pooled": 40,
+  "attempted": 52,
+  "per_class": {
+    "退换货": {
+      "attempted": 4,
+      "pooled": 4
+    },
+    "物流": {
+      "attempted": 3,
+      "pooled": 2
+    },
+    "尺码": {
+      "attempted": 3,
+      "pooled": 2
+    },
+    "发票": {
+      "attempted": 3,
+      "pooled": 3
+    },
+    "质量问题": {
+      "attempted": 3,
+      "pooled": 2
+    },
+    "运费": {
+      "attempted": 3,
+      "pooled": 2
+    },
+    "优惠活动": {
+      "attempted": 3,
+      "pooled": 2
+    },
+    "价保": {
+      "attempted": 3,
+      "pooled": 2
+    },
+    "支付": {
+      "attempted": 3,
+      "pooled": 3
+    },
+    "订单修改": {
+      "attempted": 3,
+      "pooled": 0
+    },
+    "库存补货": {
+      "attempted": 3,
+      "pooled": 2
+    },
+    "商品信息": {
+      "attempted": 3,
+      "pooled": 3
+    },
+    "保修维修": {
+      "attempted": 3,
+      "pooled": 3
+    },
+    "账号": {
+      "attempted": 3,
+      "pooled": 3
+    },
+    "会员积分": {
+      "attempted": 3,
+      "pooled": 2
+    },
+    "评价": {
+      "attempted": 3,
+      "pooled": 3
+    },
+    "其他": {
+      "attempted": 3,
+      "pooled": 2
+    }
+  },
+  "not_pooled": [
+    {
+      "text": "退货运费谁承担",
+      "reason": "知识路证据过闸后正常作答(未落池)"
+    },
+    {
+      "text": "优惠券能和满减一起用吗",
+      "reason": "知识路证据过闸后正常作答(未落池)"
+    },
+    {
+      "text": "价保怎么申请",
+      "reason": "知识路证据过闸后正常作答(未落池)"
+    },
+    {
+      "text": "订单没发货能改收货地址吗",
+      "reason": "业务路正常作答(走 Agent,未过检索闸)"
+    },
+    {
+      "text": "会员积分能抵钱吗",
+      "reason": "知识路证据过闸后正常作答(未落池)"
+    },
+    {
+      "text": "客服几点上班",
+      "reason": "知识路证据过闸后正常作答(未落池)"
+    },
+    {
+      "text": "快递能指定周末送货吗",
+      "reason": "业务路正常作答(走 Agent,未过检索闸)"
+    },
+    {
+      "text": "下单后能改收货人电话吗",
+      "reason": "业务路正常作答(走 Agent,未过检索闸)"
+    },
+    {
+      "text": "断货的商品多久补货",
+      "reason": "知识路证据过闸后正常作答(未落池)"
+    },
+    {
+      "text": "猫爬架多高,家里层高够不够",
+      "reason": "知识路证据过闸后正常作答(未落池)"
+    },
+    {
+      "text": "运输途中破损了怎么处理",
+      "reason": "知识路证据过闸后正常作答(未落池)"
+    },
+    {
+      "text": "改地址要收手续费吗",
+      "reason": "业务路正常作答(走 Agent,未过检索闸)"
+    }
+  ]
+}
