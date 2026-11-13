@@ -318,7 +318,7 @@ def test_desensitize_masks_phone_and_order_and_wx():
     assert desensitize("MH-LP100 怎么清洗") == "MH-LP100 怎么清洗"
 
 def test_desensitize_does_not_eat_long_number_substring():
-    assert "[手机号]" not in desensitize("订单 13812345678 到了吗")  # 长串先按单号处理
+    assert desensitize("订单 13812345678 到了吗") == "订单 [手机号] 到了吗"
 
 def test_dedupe_keeps_first_and_strips():
     out = dedupe([{"text": " a "}, {"text": "a"}, {"text": "b"}, {"text": ""}])
