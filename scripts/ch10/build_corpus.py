@@ -1,0 +1,449 @@
+# scripts/ch10/build_corpus.py
+"""ch10 语料流水线:捞取 → 清洗 → 预标 → 模拟补足 → 抽审导出。
+
+用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python scripts/ch10/build_corpus.py
+前置: MySQL 可用(ch02 池表有低置信问题);本地模型网关(LLM_BASE_URL,默认 127.0.0.1:8788)
+      可用;Task 6 的黄金样例闸已通过,预标 prompt 口径稳定。
+退出码: 0 = 四份产物落盘且每个类目的标签计数 ≥ TARGET_PER_CLASS;
+        1 = 产物已落盘但有类目不足(打印缺口;不拿重复样本凑数)。
+
+流程与口径:
+1. `TopicClassificationsRepo.list_unclassified(limit=1000)` 取池文本 → corpus_raw.jsonl
+   (`{"text","labels":[],"origin":"pool"}`,未标注阶段 labels 为空)。
+2. 清洗:脱敏 → 精确去重 → LLM 只修错别字/格式(失败保留原文)→ 再去重 → corpus_clean.jsonl。
+   真实池样本除精确重复外全部保留,不因「看着太像」丢样本。
+3. 预标:复用 `prelabel_batch`(hy3 必须 tool_choice="required")→ corpus_labeled.jsonl。
+4. 模拟补足:按标签出现次数计数(多标签样本对每个标签各计一次),每类补到 60;
+   每批 ≤SIM_BATCH 条,单批失败重试 ≤5 次,仍失败则如实记缺口并继续下一类。
+   模拟样本自带标签,但落盘前过校验:越界标签丢弃、缺目标类目则补到首位、
+   空文本丢弃、与既有语料精确重复的丢弃;「其他」不与其他类目混标。
+5. 抽审:sample_review.md = 真实池全量(清洗+预标后)+ 每类模拟抽 5 条(seed=42),
+   格式「问题 → 标签」;文件只导出待审样本,**用户未审 ≠ 已通过**。
+6. 人工修正入口:`data/ch10/label_overrides.jsonl` 存在时,按 `text` 精确覆盖标签
+   (越界标签丢弃),覆盖后的标签参与模拟补足的计数;在落盘前生效。
+
+所有产物原子写(`.tmp` + `replace`)、`ensure_ascii=False`,语料一行一条 JSON。
+产物 jsonl 与 sample_review.md 属运行期数据(.gitignore),只有脚本与 dev-notes 入库。
+"""
+import asyncio
+import json
+import random
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.prompts import ChatPromptTemplate
+from pydantic import BaseModel, Field
+
+# 脚本在 scripts/ch10/ 下直接运行时 sys.path[0] 是 scripts/ch10/,手动把仓库根加进来
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from app.core.config import get_settings  # noqa: E402
+from app.core.llm import get_chat_model  # noqa: E402
+from app.core.taxonomy import TOPIC_NAMES, terminology_table  # noqa: E402
+from app.db.engine import create_db_engine, create_session_factory  # noqa: E402
+from app.repositories.topic_classifications import TopicClassificationsRepo  # noqa: E402
+from scripts.ch10.corpus_lib import dedupe, desensitize  # noqa: E402
+from scripts.ch10.prelabel import prelabel_batch  # noqa: E402
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DATA_DIR = REPO_ROOT / "data/ch10"
+RAW_PATH = DATA_DIR / "corpus_raw.jsonl"
+CLEAN_PATH = DATA_DIR / "corpus_clean.jsonl"
+LABELED_PATH = DATA_DIR / "corpus_labeled.jsonl"
+REVIEW_PATH = DATA_DIR / "sample_review.md"
+OVERRIDES_PATH = DATA_DIR / "label_overrides.jsonl"
+
+TARGET_PER_CLASS = 60     # 每类标签出现次数下限(多标签样本对每个标签各计一次)
+SIM_BATCH = 20            # 单次模拟生成条数
+MAX_BATCH_RETRIES = 5     # 单批失败重试上限,超限记缺口,不拼重复样本
+CLEAN_CONCURRENCY = 4     # 网关单节点,并发固定 4(Task 6 验证过的安全值)
+PRELABEL_CONCURRENCY = 4
+SEED = 42
+
+# 单批模拟失败记录,供终端汇总与 dev-notes 如实记账
+SIM_FAILURES: list[dict] = []
+
+
+class _Cleaned(BaseModel):
+    text: str = Field(description="只修正错别字与格式后的原句;不改语义、不改口语风格")
+
+
+class _SimSample(BaseModel):
+    text: str = Field(description="一条真实用户口吻的客服问题,不要回答")
+    labels: list[str] = Field(description="该问题的主题类目名列表,只能取术语表原文")
+
+
+class _SimBatch(BaseModel):
+    samples: list[_SimSample] = Field(description="本批生成的问题样本")
+
+
+CLEAN_PROMPT = """你是中文客服问句的清洗员。只做两件事:修正错别字、整理格式(多余空格、标点、全半角)。
+不做:改语义、改方言或口语风格、扩写、缩写、回答问题、添加标签。
+原句已经干净就原样返回;不要解释。
+必须通过工具调用提交(text 字段),不要用纯文本回答。
+
+用户原句:{text}"""
+
+SIM_PROMPT = f"""你是电商客服训练语料的造数员。生成 {{n}} 条真实用户口吻的客服问题,并给每条打主题标签。
+
+【类目表】共 {len(TOPIC_NAMES)} 类,labels 必须取类目名原文,一个字都不能改:
+{terminology_table()}
+
+【本批目标类目】{{name}}
+- 每条样本都必须覆盖「{{name}}」;允许约 15% 的多诉求样本顺带问另一个类目(此时 labels 打两个)。
+- 其余样本只打「{{name}}」,不要因为类目相近就多打标签。
+
+【风格配比】整批里:方言/口语约 15%(俺、咋整、中不中、嘞等,自然嵌入);
+错别字约 10%(退活、快弟、台头、优惠卷等,一条最多一处);
+多诉求约 15%(一条问两件事);其余为普通书面问法。
+
+【写法】像真实买家在客服窗口里打的字,长短不一;类目表里的示例只说明边界,不要原样照抄;
+不要重复同一句式或只换同义词;不要出现手机号、订单号、微信号;只出问题,不要回答。
+
+【标签卫生】每条只打字面真正提到的诉求;「其他」只在确实对不上任何类目时单独使用,
+不要和其他类目一起打。必须通过工具调用提交(samples 字段),不要用纯文本回答,也不要写解释。"""
+
+
+def _log(message: str) -> None:
+    print(message, flush=True)
+
+
+def _write_jsonl(path: Path, rows: list[dict]) -> None:
+    """原子写 jsonl:一行一条,`ensure_ascii=False`,LF 换行。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8", newline="\n") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    tmp.replace(path)
+
+
+def _write_text(path: Path, content: str) -> None:
+    """原子写文本产物。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(content, encoding="utf-8", newline="\n")
+    tmp.replace(path)
+
+
+def _label_set(raw_labels: list[str]) -> list[str]:
+    """只保留术语表内标签,按术语表顺序去重。"""
+    hit = set(raw_labels) & set(TOPIC_NAMES)
+    return [name for name in TOPIC_NAMES if name in hit]
+
+
+def _count_labels(rows: list[dict]) -> Counter:
+    """按标签出现次数计数:多标签样本对每个标签各计一次。"""
+    return Counter(label for row in rows for label in row["labels"])
+
+
+async def load_pool(limit: int = 1000) -> list[dict]:
+    """只读捞池:返回 `[{"text","labels":[],"origin":"pool"}]`,空文本与精确重复当场去掉。"""
+    settings = get_settings()
+    engine = create_db_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            rows = await TopicClassificationsRepo(session).list_unclassified(limit=limit)
+    finally:
+        await engine.dispose()
+    raw = [{"text": (row["text"] or "").strip(), "labels": [], "origin": "pool"}
+           for row in rows]
+    return dedupe(raw)
+
+
+async def clean_texts(llm: BaseChatModel, texts: list[str],
+                      concurrency: int = 4) -> list[str]:
+    """LLM 只修错别字/格式,信号量限并发,返回顺序与输入一致;失败或空结果保留原文。"""
+    semaphore = asyncio.Semaphore(concurrency)
+    chain = ChatPromptTemplate.from_messages([("human", CLEAN_PROMPT)]) | llm.with_structured_output(
+        _Cleaned, method="function_calling", tool_choice="required")
+
+    async def _one(text: str) -> str:
+        async with semaphore:
+            try:
+                raw = await chain.ainvoke({"text": text})
+            except Exception as exc:  # noqa: BLE001 — 单条清洗失败保留原文,不中断流水线
+                _log(f"[clean] 清洗失败,保留原文:{text!r} —— {type(exc).__name__}: {exc}")
+                return text
+            if raw is None:
+                _log(f"[clean] 模型未返回结构化结果,保留原文:{text!r}")
+                return text
+            cleaned = (raw.text or "").strip()
+            if not cleaned:
+                _log(f"[clean] 模型返回空文本,保留原文:{text!r}")
+                return text
+            return cleaned
+
+    return await asyncio.gather(*(_one(text) for text in texts))
+
+
+def _validate_sim(samples: list[_SimSample], name: str) -> list[dict]:
+    """模拟样本标签卫生:空文本丢弃、越界标签丢弃、目标类目补首位、「其他」不混标。"""
+    out: list[dict] = []
+    for sample in samples:
+        text = (sample.text or "").strip()
+        if not text:
+            continue
+        hit = _label_set(sample.labels)
+        if name == "其他":
+            labels = ["其他"]
+        else:
+            # 「其他」只在确实对不上任何类目时单独使用,不与其他类目混标
+            if "其他" in hit:
+                hit = [label for label in hit if label != "其他"]
+            labels = [name] + [label for label in hit if label != name]
+        out.append({"text": text, "labels": labels, "origin": "simulated"})
+    return out
+
+
+async def simulate(llm: BaseChatModel, name: str, need: int) -> list[dict]:
+    """为单个类目补 `need` 条模拟问题;小批多次,单批失败重试 ≤5 次,仍失败返回已得样本。"""
+    chain = ChatPromptTemplate.from_messages([("human", SIM_PROMPT)]) | llm.with_structured_output(
+        _SimBatch, method="function_calling", tool_choice="required")
+    got: list[dict] = []
+    seen: set[str] = set()
+    batch_no = 0
+
+    while len(got) < need:
+        batch_no += 1
+        request_n = min(SIM_BATCH, need - len(got))
+        last_error = ""
+        for attempt in range(1, MAX_BATCH_RETRIES + 1):
+            try:
+                raw = await chain.ainvoke({"name": name, "n": request_n})
+            except Exception as exc:  # noqa: BLE001 — 单批失败重试,不中断整类
+                last_error = f"{type(exc).__name__}: {exc}"
+                _log(f"[simulate] {name} 批次 {batch_no} 第 {attempt}/{MAX_BATCH_RETRIES} 次失败:"
+                     f"{last_error}")
+                await asyncio.sleep(2 * attempt)
+                continue
+            if raw is None:
+                last_error = "模型未返回结构化结果"
+                _log(f"[simulate] {name} 批次 {batch_no} 第 {attempt}/{MAX_BATCH_RETRIES} 次失败:"
+                     f"{last_error}")
+                await asyncio.sleep(2 * attempt)
+                continue
+            fresh = [sample for sample in _validate_sim(raw.samples, name)
+                     if sample["text"] not in seen]
+            if not fresh:
+                last_error = f"批次无有效新样本(返回 {len(raw.samples)} 条)"
+                _log(f"[simulate] {name} 批次 {batch_no} 第 {attempt}/{MAX_BATCH_RETRIES} 次:"
+                     f"{last_error}")
+                await asyncio.sleep(2 * attempt)
+                continue
+            for sample in fresh:
+                seen.add(sample["text"])
+                got.append(sample)
+            _log(f"[simulate] {name} 批次 {batch_no}:请求 {request_n} 条,有效新增 {len(fresh)} 条,"
+                 f"累计 {min(len(got), need)}/{need}")
+            break
+        else:
+            SIM_FAILURES.append({"class": name, "batch": batch_no,
+                                 "attempts": MAX_BATCH_RETRIES, "error": last_error})
+            _log(f"[simulate] {name} 批次 {batch_no} 连续 {MAX_BATCH_RETRIES} 次失败,停止该类补足")
+            break
+
+    return got[:need]
+
+
+def load_overrides() -> dict[str, list[str]]:
+    """读人工修正 `label_overrides.jsonl`;越界/空标签的行告警后忽略。"""
+    if not OVERRIDES_PATH.exists():
+        return {}
+    overrides: dict[str, list[str]] = {}
+    for index, line in enumerate(
+            OVERRIDES_PATH.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as exc:
+            _log(f"[overrides] 第 {index} 行 JSON 解析失败,忽略:{exc}")
+            continue
+        text = str(row.get("text", "")).strip()
+        labels = _label_set(row.get("labels") or [])
+        if not text or not labels:
+            _log(f"[overrides] 第 {index} 行缺少 text 或标签全部越界,忽略:{line!r}")
+            continue
+        overrides[text] = labels
+    _log(f"[overrides] 载入 {len(overrides)} 条人工修正")
+    return overrides
+
+
+def apply_overrides(rows: list[dict], overrides: dict[str, list[str]]) -> tuple[list[dict], set[str]]:
+    """按 `text` 精确覆盖标签,返回 `(新 rows, 命中的 text 集合)`。"""
+    if not overrides:
+        return rows, set()
+    matched: set[str] = set()
+    out: list[dict] = []
+    for row in rows:
+        if row["text"] in overrides:
+            matched.add(row["text"])
+            row = {**row, "labels": list(overrides[row["text"]])}
+        out.append(row)
+    return out, matched
+
+
+def _review_text(labeled: list[dict], overrides: dict[str, list[str]],
+                 matched: set[str]) -> str:
+    """拼 sample_review.md:真实池全量 + 每类模拟抽 5 条(seed=42)。"""
+    pool_rows = [row for row in labeled if row["origin"] == "pool"]
+    sim_rows = [row for row in labeled if row["origin"] == "simulated"]
+    rng = random.Random(SEED)
+
+    overrides_line = (f"人工修正:label_overrides.jsonl 命中 {len(matched)} 条"
+                      if overrides else "人工修正:未发现 label_overrides.jsonl")
+    lines = [
+        "# ch10 语料抽审(待用户审阅)",
+        "",
+        f"- 生成时间:{time.strftime('%Y-%m-%d %H:%M:%S')}",
+        f"- 语料总量:{len(labeled)}(真实池 {len(pool_rows)} 条 + 模拟 {len(sim_rows)} 条)",
+        f"- 模拟抽审:每类 5 条(seed={SEED});类内不足 5 条则全量列出",
+        f"- {overrides_line}",
+        "- 状态:**等待用户审阅**。本文件只导出待审样本;用户未审 ≠ 已通过。",
+        "",
+        f"## 真实池问题(全量 {len(pool_rows)} 条)",
+        "",
+    ]
+    for index, row in enumerate(pool_rows, start=1):
+        lines.append(f"{index}. {row['text']} → {'、'.join(row['labels'])}")
+
+    lines += ["", "## 模拟样本抽审(每类 5 条)", ""]
+    for name in TOPIC_NAMES:
+        class_rows = [row for row in sim_rows if name in row["labels"]]
+        picked = rng.sample(class_rows, min(5, len(class_rows))) if class_rows else []
+        lines.append(f"### {name}(模拟 {len(class_rows)} 条,抽 {len(picked)} 条)")
+        lines.append("")
+        if not picked:
+            lines.append("(无模拟样本)")
+        for index, row in enumerate(picked, start=1):
+            lines.append(f"{index}. {row['text']} → {'、'.join(row['labels'])}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _summarize(labeled: list[dict]) -> dict[str, int]:
+    """打印并返回各类标签计数。"""
+    counts = _count_labels(labeled)
+    pool_n = sum(1 for row in labeled if row["origin"] == "pool")
+    sim_n = sum(1 for row in labeled if row["origin"] == "simulated")
+    _log("\n各类标签计数(按标签出现次数):")
+    for name in TOPIC_NAMES:
+        _log(f"  {name}:{counts.get(name, 0)}")
+    _log(f"真实池 {pool_n} 条,模拟 {sim_n} 条,真实占比 {pool_n / len(labeled):.1%}")
+    _log(f"语料总量 {len(labeled)}")
+    return {name: counts.get(name, 0) for name in TOPIC_NAMES}
+
+
+async def build() -> int:
+    started = time.monotonic()
+    settings = get_settings()
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+    # 1. 捞取
+    raw = await load_pool(limit=1000)
+    _log(f"[1/5] 池内待归类 {len(raw)} 条(精确去重后)")
+    if not raw:
+        _log("池内没有可用的未归类问题,无法构建语料")
+        return 1
+    _write_jsonl(RAW_PATH, raw)
+    _log(f"  → {RAW_PATH}")
+
+    # 2. 清洗:脱敏 → 去重 → LLM 修错别字/格式 → 再去重
+    desensitized = dedupe([{"text": desensitize(row["text"]), "labels": [], "origin": "pool"}
+                           for row in raw])
+    clean_llm = get_chat_model(settings, temperature=0)
+    cleaned = await clean_texts(clean_llm, [row["text"] for row in desensitized],
+                                concurrency=CLEAN_CONCURRENCY)
+    clean_rows = dedupe([{"text": text, "labels": [], "origin": "pool"} for text in cleaned])
+    _log(f"[2/5] 清洗完成:{len(raw)} → {len(clean_rows)} 条(脱敏+清洗后再去重)")
+    _write_jsonl(CLEAN_PATH, clean_rows)
+    _log(f"  → {CLEAN_PATH}")
+
+    # 3. 预标
+    labels = await prelabel_batch(clean_llm, [row["text"] for row in clean_rows],
+                                  concurrency=PRELABEL_CONCURRENCY)
+    pool_rows = [{"text": row["text"], "labels": _label_set(raw_labels) or ["其他"],
+                  "origin": "pool"}
+                 for row, raw_labels in zip(clean_rows, labels, strict=True)]
+    overrides = load_overrides()
+    pool_rows, matched = apply_overrides(pool_rows, overrides)
+    mixed_other = [row for row in pool_rows if "其他" in row["labels"] and len(row["labels"]) > 1]
+    if mixed_other:
+        _log(f"[预标] 「其他」与其他类目混标 {len(mixed_other)} 条(保留原预标,供抽审关注):"
+             f"{[row['text'] for row in mixed_other[:3]]}")
+    _log(f"[3/5] 预标完成:{len(pool_rows)} 条(标签出现 {sum(len(r['labels']) for r in pool_rows)} 次)")
+
+    # 4. 模拟补足
+    sim_llm = get_chat_model(settings, temperature=0.8)
+    labeled = list(pool_rows)
+    existing = {row["text"] for row in labeled}
+    _log("[4/5] 模拟补足:")
+    for name in TOPIC_NAMES:
+        for _ in range(2):
+            need = TARGET_PER_CLASS - _count_labels(labeled).get(name, 0)
+            if need <= 0:
+                break
+            failures_before = len(SIM_FAILURES)
+            _log(f"  {name}:还差 {need} 条")
+            got = await simulate(sim_llm, name, need)
+            fresh = [sample for sample in got if sample["text"] not in existing]
+            for sample in fresh:
+                existing.add(sample["text"])
+            labeled.extend(fresh)
+            # 只有「生成的样本被跨批精确去重吃掉」才再补一轮;批次失败已达 5 次上限的不再重试
+            if len(fresh) == len(got) or len(SIM_FAILURES) > failures_before:
+                break
+        shortfall = TARGET_PER_CLASS - _count_labels(labeled).get(name, 0)
+        if shortfall > 0:
+            _log(f"  {name}:仍缺 {shortfall} 条(不拼重复样本,如实记缺口)")
+        else:
+            _log(f"  {name}:达标({_count_labels(labeled)[name]} 次)")
+
+    # 5. 覆盖最终生效(模拟样本文本可能被用户写进 overrides)
+    labeled, matched_final = apply_overrides(labeled, overrides)
+    matched |= matched_final
+    labeled = dedupe(labeled)
+
+    unknown_labels = sorted({label for row in labeled for label in row["labels"]
+                             if label not in TOPIC_NAMES})
+    empty_texts = [row for row in labeled if not row["text"].strip()]
+    if unknown_labels or empty_texts:
+        _log(f"内部错误:越界标签 {unknown_labels},空文本 {len(empty_texts)} 条")
+        return 1
+    _write_jsonl(LABELED_PATH, labeled)
+    _log(f"  → {LABELED_PATH}")
+
+    unmatched = sorted(set(overrides) - matched)
+    if unmatched:
+        _log(f"[overrides] {len(unmatched)} 条未匹配任何语料文本(检查是否照抄了未清洗的原句):"
+             f"{unmatched[:3]}")
+
+    # 6. 抽审导出
+    counts = _summarize(labeled)
+    _write_text(REVIEW_PATH, _review_text(labeled, overrides, matched))
+    _log(f"[5/5] 抽审文件 → {REVIEW_PATH}")
+
+    short = {name: count for name, count in counts.items() if count < TARGET_PER_CLASS}
+    if SIM_FAILURES:
+        _log(f"\n模拟批次失败 {len(SIM_FAILURES)} 次(均已重试 ≤{MAX_BATCH_RETRIES} 次):")
+        for item in SIM_FAILURES:
+            _log(f"  - {item['class']} 批次 {item['batch']}:{item['error']}")
+    elapsed = time.monotonic() - started
+    _log(f"\n完成:语料总量 {len(labeled)},耗时 {elapsed / 60:.1f} 分钟")
+    if short:
+        _log(f"未达标类目(低于 {TARGET_PER_CLASS}):{short}")
+        return 1
+    _log(f"全部 {len(TOPIC_NAMES)} 类标签计数 ≥ {TARGET_PER_CLASS}")
+    return 0
+
+
+def main() -> None:
+    sys.exit(asyncio.run(build()))
+
+
+if __name__ == "__main__":
+    main()
