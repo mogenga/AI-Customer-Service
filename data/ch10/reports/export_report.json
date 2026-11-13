@@ -1,0 +1,9 @@
+{
+  "ran_at": "2026-11-14T03:35:35",
+  "checked": 96,
+  "mismatch": 0,
+  "passed": true,
+  "onnx_path": "data/ch10/onnx/model.onnx",
+  "onnx_bytes": 409354805,
+  "opset": 17
+}
