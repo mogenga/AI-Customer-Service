@@ -58,8 +58,9 @@ def _client(session_factory, vectorize=None) -> httpx.AsyncClient:
 
 @pytest.fixture
 async def clean_review_tables(session_factory, clean_knowledge_tables):
-    """三表隔离:low_confidence 先删(FK→review_queue),再 review_queue。"""
+    """三表隔离:topic_classifications 先删(FK→low_confidence),再 low_confidence(FK→review_queue),最后 review_queue。"""
     async with session_factory() as s:
+        await s.execute(text("DELETE FROM topic_classifications"))
         await s.execute(text("DELETE FROM low_confidence_questions"))
         await s.execute(text("DELETE FROM review_queue"))
         await s.commit()

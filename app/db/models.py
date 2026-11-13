@@ -1,5 +1,5 @@
 # app/db/models.py
-"""十二个 ORM,严格对齐 sql/ch02.sql、sql/ch03.sql、sql/ch04.sql、sql/ch07-ddl.sql、sql/ch07-layers.sql、sql/ch08.sql、sql/ch09.sql 的 DDL;改表先改 DDL 再改这里。"""
+"""十三个 ORM,严格对齐 sql/ch02.sql、sql/ch03.sql、sql/ch04.sql、sql/ch07-ddl.sql、sql/ch07-layers.sql、sql/ch08.sql、sql/ch09.sql、sql/ch10.sql 的 DDL;改表先改 DDL 再改这里。"""
 from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, Index, String, Text, UniqueConstraint, func
@@ -211,3 +211,15 @@ class EvalRunORM(Base):
     dataset_size: Mapped[int] = mapped_column(INTEGER(unsigned=True))
     metrics: Mapped[dict] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
+
+
+class TopicClassificationORM(Base):
+    """ch10 归类结果:一行 = 池里一个问题的一次归类,question_id 唯一即不重复归类。"""
+
+    __tablename__ = "topic_classifications"
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    question_id: Mapped[int] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("low_confidence_questions.id"), unique=True)
+    labels: Mapped[list] = mapped_column(JSON)
+    classified_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

@@ -76,12 +76,14 @@ def _boom_factory(*_a, **_k):
 
 @pytest.fixture
 async def fb_db(session_factory):
-    """每例前后清空落池表(警告见模块 docstring)。"""
+    """每例前后清空落池表(警告见模块 docstring);topic_classifications 有 FK 指向落池表,先删。"""
     async with session_factory() as s:
+        await s.execute(text("DELETE FROM topic_classifications"))
         await s.execute(text("DELETE FROM low_confidence_questions"))
         await s.commit()
     yield session_factory
     async with session_factory() as s:
+        await s.execute(text("DELETE FROM topic_classifications"))
         await s.execute(text("DELETE FROM low_confidence_questions"))
         await s.commit()
 

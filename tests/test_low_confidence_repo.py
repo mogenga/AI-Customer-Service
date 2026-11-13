@@ -21,6 +21,7 @@ async def clean_lc_tables(session_factory):
     对演示库慎跑(同 conftest clean_knowledge_tables 的提醒)。
     """
     async with session_factory() as s:
+        await s.execute(text("DELETE FROM topic_classifications"))
         await s.execute(text("DELETE FROM low_confidence_questions"))
         await s.commit()
     yield session_factory

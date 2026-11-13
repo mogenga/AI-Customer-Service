@@ -126,3 +126,14 @@ def test_ch09_review_queue_and_eval_run_orm_columns():
     assert {tuple(c.name for c in idx.columns) for idx in EvalRunORM.__table__.indexes} == {
         ("created_at",)}
 
+
+def test_topic_classification_columns_match_ddl():
+    """ch10.sql 权威:列集、question_id 唯一(uk_question_id:同一个问题只归一次类)。"""
+    from app.db.models import TopicClassificationORM
+
+    assert TopicClassificationORM.__tablename__ == "topic_classifications"
+    cols = {c.name: c for c in TopicClassificationORM.__table__.columns}
+    assert set(cols) == {"id", "question_id", "labels", "classified_at"}
+    assert cols["question_id"].unique is True
+    assert cols["id"].type.unsigned is True and cols["question_id"].type.unsigned is True
+    assert cols["labels"].nullable is False and cols["classified_at"].nullable is False

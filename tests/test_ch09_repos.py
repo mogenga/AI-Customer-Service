@@ -18,12 +18,13 @@ SNAPSHOT = [
 
 @pytest.fixture
 async def clean_ch09_tables(session_factory):
-    """ch09 三表隔离:每测试前按 FK 依赖顺序清空(low_conf → review_queue → eval_runs)。
+    """ch09 三表隔离:每测试前按 FK 依赖顺序清空(topic_classifications → low_conf → review_queue → eval_runs)。
 
     警告:low_confidence_questions 同时是 ch04 入池表与 ch09 飞轮输入,跑过本文件即被清空,
     对演示库慎跑(同 tests/test_low_confidence_repo.py clean_lc_tables 的提醒)。
     """
     async with session_factory() as s:
+        await s.execute(text("DELETE FROM topic_classifications"))
         await s.execute(text("DELETE FROM low_confidence_questions"))
         await s.execute(text("DELETE FROM review_queue"))
         await s.execute(text("DELETE FROM eval_runs"))
