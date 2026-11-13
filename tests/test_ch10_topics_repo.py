@@ -13,6 +13,11 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 async def clean_ch10_tables(session_factory):
+    """三表隔离:每测试前按 FK 依赖顺序清空(topic_classifications → low_conf → review_queue)。
+
+    警告:low_confidence_questions / review_queue 是飞轮与演示数据,跑过本文件即被清空,
+    对演示库慎跑(同 tests/test_ch09_repos.py clean_ch09_tables 的提醒)。
+    """
     async with session_factory() as s:
         await s.execute(text("DELETE FROM topic_classifications"))
         await s.execute(text("DELETE FROM low_confidence_questions"))
