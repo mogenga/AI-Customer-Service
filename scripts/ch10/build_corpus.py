@@ -20,8 +20,10 @@
    才补目标类目;模型给了标签但不含目标类目 → 整条丢弃(不把错的题塞进对的类目);
    「其他」批次不要求多诉求,样本里「其他」与真实类目同现时丢「其他」保留真实类目。
    **店铺口径**:本店是猫用品专营「喵喵优选」(经营范围见 data/knowledge/),SIM_PROMPT
-   钉死商品范围;跑完按 `CAT_PRODUCT_TERMS` 量「模拟样本提到猫用品的比例」,低于
-   `DOMAIN_MIN_SHARE` 按域漂移失败退出——防止重新漂回通用电商(第一版就是这么漂的)。
+   钉死商品范围;跑完按 `CAT_PRODUCT_TERMS`(宽口径:知识库六 SKU + 常见猫商品词 +
+   泛称「猫」「喵」)量「模拟样本提到猫用品的比例」,低于 `DOMAIN_MIN_SHARE` 按域漂移失败
+   退出——防止重新漂回通用电商(第一版就是这么漂的)。抽审头部同时给两个窄口径计数
+   (`_narrow_domain_shares`),让读者知道门槛判的是「任何猫用品信号」而非「仅知识库 SKU」。
 5. 抽审:sample_review.md = 真实池全量(清洗+预标后)+ 每类模拟抽 5 条(seed=42),
    格式「问题 → 标签」;头部带语料指纹(排序文本 SHA-256 前 12 位),指纹对不上即过期抽审。
    文件只导出待审样本,**用户未审 ≠ 已通过**。
@@ -72,13 +74,20 @@ PRELABEL_CONCURRENCY = 4
 SEED = 42
 DOMAIN_MIN_SHARE = 0.80   # 模拟样本提到猫用品的比例下限(店铺是猫用品专营,不许域漂移)
 
-# 在售猫用品词表(来自 data/knowledge/商品规格手册.md + 商品FAQ.md,只做「是否提到本店商品」的
-# 软校验,不做标签依赖)。命中任一即算「提到猫用品」。
+# 猫用品域词表:这不是知识库 SKU 清单的复刻,而是一份**更宽的猫用品词汇**——
+# 知识库六个 SKU(猫砂盆/饮水机/喂食器/猫爬架/加热垫/摄像头)+ 常见猫商品词
+# (猫粮/冻干/猫零食/猫窝/猫抓板/猫碗/逗留棒/项圈等)+ 泛称「猫」「喵」。
+# 域门槛判的是「有没有任何猫用品信号」,不是「是否命中知识库 SKU」:分类器在主题层面
+# 与具体 SKU 无关,把词表收窄到六个 SKU 会让语料过拟合池子。命中任一即算提到猫用品。
+# 「逗留棒」是「逗猫棒」的非标准写法,故意保留为错别字变体(与语料错别字风格一致)。
 CAT_PRODUCT_TERMS: tuple[str, ...] = (
     "猫砂盆", "猫砂", "猫粮", "冻干", "猫零食", "猫条", "猫薄荷", "猫罐头",
     "饮水机", "喂食器", "猫爬架", "猫窝", "猫抓板", "猫碗", "逗留棒", "逗猫棒",
     "项圈", "加热垫", "摄像头", "猫包", "猫笼", "猫玩具", "猫", "喵",
 )
+
+# 知识库六个 SKU 的关键词,只用于在抽审头部标注「窄口径」比例,不参与门槛判定。
+KB_SKU_TERMS: tuple[str, ...] = ("猫砂盆", "饮水机", "喂食器", "猫爬架", "加热垫", "摄像头")
 
 # 风格比例的可复算口径:脚本汇总时直接打印,dev-notes 只抄这里的词表,避免口径漂移。
 # 方言按「特征词命中」计,错别字按「域内常见错写」计,都是下界(真实比例只会更高)。
@@ -209,6 +218,20 @@ def _term_share(rows: list[dict], terms: tuple[str, ...]) -> tuple[int, int]:
     sim_rows = [row for row in rows if row["origin"] == "simulated"]
     hit = sum(1 for row in sim_rows if any(term in row["text"] for term in terms))
     return hit, len(sim_rows)
+
+
+def _narrow_domain_shares(labeled: list[dict]) -> tuple[int, int]:
+    """两个窄口径计数(只用于抽审头部的透明度说明,不参与门槛):
+    - 只提非 KB SKU 猫用品(未命中六个知识库 SKU)的模拟样本数;
+    - 既无 KB SKU 词、也无裸「猫」「喵」(只靠冻干/逗留棒/项圈等词上榜)的模拟样本数。
+    """
+    sim_rows = [row for row in labeled if row["origin"] == "simulated"]
+    non_kb_only = sum(1 for row in sim_rows
+                      if not any(term in row["text"] for term in KB_SKU_TERMS))
+    no_kb_no_bare = sum(1 for row in sim_rows
+                        if not any(term in row["text"] for term in KB_SKU_TERMS)
+                        and "猫" not in row["text"] and "喵" not in row["text"])
+    return non_kb_only, no_kb_no_bare
 
 
 def _corpus_stamp(rows: list[dict]) -> str:
@@ -365,7 +388,12 @@ def load_overrides() -> dict[str, list[str]]:
             _log(f"[overrides] 第 {index} 行不是 JSON 对象,忽略:{line!r}")
             continue
         text = str(row.get("text", "")).strip()
-        labels = _label_set(row.get("labels") or [])
+        raw_labels = row.get("labels")
+        if not isinstance(raw_labels, list):
+            # labels 可能是 42 / true / "发票" / 对象:不是列表就告警跳过,避免 _label_set TypeError
+            _log(f"[overrides] 第 {index} 行 labels 不是列表,忽略:{line!r}")
+            continue
+        labels = _label_set(raw_labels)
         if not text or not labels:
             _log(f"[overrides] 第 {index} 行缺少 text 或标签全部越界,忽略:{line!r}")
             continue
@@ -397,6 +425,15 @@ def _review_text(labeled: list[dict], overrides: dict[str, list[str]],
 
     overrides_line = (f"人工修正:label_overrides.jsonl 命中 {len(matched)} 条"
                       if overrides else "人工修正:未发现 label_overrides.jsonl")
+    sim_n = len(sim_rows)
+    non_kb_only, no_kb_no_bare = _narrow_domain_shares(labeled)
+    domain_line = (f"- 模拟样本提到本店猫用品的比例:{_domain_share(labeled):.1%}"
+                   f"(下限 {DOMAIN_MIN_SHARE:.0%};口径=任何猫用品信号:知识库六个 SKU"
+                   f" + 猫粮/冻干/猫窝/项圈等常见猫商品词 + 泛称「猫」「喵」)")
+    narrow_line = (f"- 窄口径核对:仅命中非知识库 SKU 猫用品的 {non_kb_only}/{sim_n} 条"
+                   f"({non_kb_only / sim_n:.1%});既无知识库 SKU 词也无裸「猫」「喵」的 "
+                   f"{no_kb_no_bare}/{sim_n} 条({no_kb_no_bare / sim_n:.1%},靠冻干/逗留棒/项圈等上榜)"
+                   if sim_n else "- 窄口径核对:无模拟样本")
     lines = [
         "# ch10 语料抽审(待用户审阅)",
         "",
@@ -404,7 +441,8 @@ def _review_text(labeled: list[dict], overrides: dict[str, list[str]],
         f"- 语料指纹:{_corpus_stamp(labeled)}(排序后全部文本的 SHA-256 前 12 位;"
         f"与 corpus_labeled.jsonl 当前版本对不上即为过期抽审,须重跑)",
         f"- 语料总量:{len(labeled)}(真实池 {len(pool_rows)} 条 + 模拟 {len(sim_rows)} 条)",
-        f"- 模拟样本提到本店猫用品的比例:{_domain_share(labeled):.1%}(下限 {DOMAIN_MIN_SHARE:.0%})",
+        domain_line,
+        narrow_line,
         f"- 模拟抽审:每类 5 条(seed={SEED});类内不足 5 条则全量列出",
         f"- {overrides_line}",
         "- 状态:**等待用户审阅**。本文件只导出待审样本;用户未审 ≠ 已通过。",
@@ -542,7 +580,13 @@ async def build() -> int:
 
     short = {name: count for name, count in counts.items() if count < TARGET_PER_CLASS}
     domain = _domain_share(labeled)
-    _log(f"\n模拟样本提到本店猫用品的比例:{domain:.1%}(下限 {DOMAIN_MIN_SHARE:.0%})")
+    _log(f"\n模拟样本提到本店猫用品的比例:{domain:.1%}(下限 {DOMAIN_MIN_SHARE:.0%};"
+         f"口径=任何猫用品信号,非仅知识库六 SKU)")
+    non_kb_only, no_kb_no_bare = _narrow_domain_shares(labeled)
+    sim_total = sum(1 for row in labeled if row["origin"] == "simulated")
+    if sim_total:
+        _log(f"窄口径核对:仅非知识库 SKU 猫用品 {non_kb_only}/{sim_total} = {non_kb_only / sim_total:.1%};"
+             f"无 KB SKU 且无裸「猫」「喵」 {no_kb_no_bare}/{sim_total} = {no_kb_no_bare / sim_total:.1%}")
     if SIM_FAILURES:
         _log(f"模拟批次失败 {len(SIM_FAILURES)} 次(均已重试 ≤{MAX_BATCH_RETRIES} 次):")
         for item in SIM_FAILURES:
