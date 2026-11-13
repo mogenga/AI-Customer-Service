@@ -15,7 +15,10 @@
    每一步打印;搬完仍缺即报错退出,不静默放过;
 4. 增强只扩训练集:每条训练样本 LLM 改写 1 个变体(同义词替换/句式微调),标签继承,
    origin="augmented";变体撞任何原句(含 val/test)或撞已收变体即丢弃,单条失败记录后跳过;
-5. assert_no_leak 硬闸;打印三份条数 + 每类计数;原子写 {"text","labels"}。
+5. 补数只进训练集:读 supplement_sizefit.jsonl(Task 13 验收 3 的短句多诉求手写样本),
+   **在划分之后**并入 train,origin="supplement";文本与 train/val/test/增强原句任一相同即丢弃
+   (val/test 不动);补数同样过 assert_no_leak;
+6. assert_no_leak 硬闸;打印三份条数 + 每类计数;原子写 {"text","labels"}。
    三份产物属运行期数据(.gitignore),重跑即全量重建。
 """
 import asyncio
@@ -41,6 +44,7 @@ from scripts.ch10.corpus_lib import assert_no_leak, dedupe, split_dataset  # noq
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = REPO_ROOT / "data/ch10"
 LABELED_PATH = DATA_DIR / "corpus_labeled.jsonl"
+SUPPLEMENT_PATH = DATA_DIR / "supplement_sizefit.jsonl"
 DATASET_DIR = DATA_DIR / "dataset"
 
 AUGMENT_CONCURRENCY = 4   # 网关单节点,沿用流水线的并发 4
@@ -96,6 +100,45 @@ def load_labeled() -> list[dict]:
             raise SystemExit(f"{LABELED_PATH} 第 {index} 行有术语表外标签 {unknown}:{line!r}")
         rows.append({"text": text, "labels": labels, "origin": row.get("origin", "")})
     return rows
+
+
+def load_supplement(path: Path = SUPPLEMENT_PATH) -> list[dict]:
+    """读补数文件;文件不存在即视为无补数(不算错),行内校验同 load_labeled。"""
+    if not path.is_file():
+        _log(f"[supplement] 无补数文件 {path},跳过")
+        return []
+    rows: list[dict] = []
+    for index, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        text = str(row.get("text", "")).strip()
+        labels = row.get("labels")
+        if not text or not isinstance(labels, list) or not labels:
+            raise SystemExit(f"{path} 第 {index} 行缺少 text/labels:{line!r}")
+        unknown = [label for label in labels if label not in TOPIC_NAMES]
+        if unknown:
+            raise SystemExit(f"{path} 第 {index} 行有术语表外标签 {unknown}:{line!r}")
+        rows.append({"text": text, "labels": labels, "origin": "supplement"})
+    return rows
+
+
+def merge_supplement(train: list[dict], supplement: list[dict],
+                     forbidden: set[str]) -> tuple[list[dict], int]:
+    """补数并入 train:文本已出现在 train/val/test 或增强原句里的一律丢弃,保序去重。"""
+    seen = {row["text"] for row in train} | forbidden
+    accepted: list[dict] = []
+    dropped: list[str] = []
+    for row in supplement:
+        if row["text"] in seen:
+            dropped.append(row["text"])
+            continue
+        seen.add(row["text"])
+        accepted.append(row)
+    if dropped:
+        _log(f"[supplement] 与已有文本重复,丢弃 {len(dropped)} 条:{dropped[:3]}")
+    _log(f"[supplement] 收入 {len(accepted)}/{len(supplement)} 条")
+    return accepted, len(dropped)
 
 
 def _present(rows: list[dict]) -> set[str]:
@@ -231,7 +274,9 @@ async def build() -> int:
     _log(f"[4] 增强完成:收入 {len(augmented)} 条;失败 {stats['failed']}、"
          f"与原句相同 {stats['identical']}、撞已有文本 {stats['duplicate']}")
 
-    train_all = train + augmented
+    supplement = load_supplement()
+    accepted_supplement, _ = merge_supplement(train + augmented, supplement, forbidden)
+    train_all = train + augmented + accepted_supplement
     assert_no_leak(train_all, val, test)     # 硬闸:泄漏即 ValueError
 
     # 失败率闸在落盘前:>20% 说明网关/流水线有系统性问题,残缺数据集不落盘,
@@ -249,7 +294,7 @@ async def build() -> int:
     _write_jsonl(DATASET_DIR / "test.jsonl", test)
     total = len(train_all) + len(val) + len(test)
     _print_split("train", train_all, total)
-    _log(f"  其中原始 {len(train)} 条 + 增强 {len(augmented)} 条")
+    _log(f"  其中原始 {len(train)} 条 + 增强 {len(augmented)} 条 + 补数 {len(accepted_supplement)} 条")
     _print_split("val", val, total)
     _print_split("test", test, total)
     _log(f"\n产物目录:{DATASET_DIR}")
