@@ -202,19 +202,36 @@
   }
   .chip:hover { background: var(--fur); }
 
-  /* ── 模块条(header 下方):后台各模块快速切换 ── */
-  .modbar { display: flex; gap: 6px; flex-wrap: wrap; margin: 12px 0 0; }
-  .modbar a {
-    font-family: var(--mono); font-size: 11.5px; letter-spacing: 1px;
-    color: var(--ink); text-decoration: none; border: 2.5px solid var(--ink);
-    background: var(--paper); padding: 5px 12px; box-shadow: 2px 2px 0 var(--ink);
-  }
-  .modbar a:hover { background: var(--fur); }
-  .modbar a.cur { background: var(--fur); font-weight: 700; box-shadow: none; transform: translate(2px, 2px); }
 
-  @media (max-width: 560px) {
-    .modbar { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }
-    .modbar a { flex-shrink: 0; }
+  /* ── 模块条:后台各模块快速切换(header 下方)── */
+  .modbar {
+    display: flex; gap: 10px; flex-wrap: wrap;
+    margin: 14px 0 0; padding: 10px 12px;
+    background: var(--cream); border: 3px solid var(--ink); box-shadow: var(--shadow-sm);
+  }
+  .modbar a {
+    display: inline-flex; align-items: center; gap: 7px;
+    font-family: var(--font); font-size: 13px; font-weight: 700; letter-spacing: .5px;
+    color: var(--ink); text-decoration: none;
+    border: 2.5px solid var(--ink); background: var(--paper);
+    padding: 7px 14px 7px 10px; box-shadow: var(--shadow-sm);
+    transition: transform .07s steps(2), box-shadow .07s steps(2), background .07s;
+  }
+  .modbar a .ico { font-size: 15px; line-height: 1; }
+  .modbar a:hover {
+    background: var(--orange-mist); transform: translate(-1px, -1px);
+    box-shadow: var(--shadow);
+  }
+  .modbar a:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
+  .modbar a.cur {
+    background: var(--fur); box-shadow: none; transform: translate(2px, 2px);
+    cursor: default;
+  }
+  .modbar a.cur .ico { filter: saturate(1.2); }
+
+  @media (max-width: 860px) {
+    .modbar { flex-wrap: nowrap; overflow-x: auto; padding: 8px; -webkit-overflow-scrolling: touch; }
+    .modbar a { flex-shrink: 0; font-size: 12px; padding: 6px 11px 6px 8px; }
   }
 </style>
 </head>
@@ -237,12 +254,13 @@
     </header>
 
   <nav class="modbar" aria-label="模块切换">
-      <a href="/kb" class="cur" aria-current="page">知识库</a>
-      <a href="/rag-eval">RAG 评估</a>
-      <a href="/review">审核</a>
-      <a href="/topics">主题</a>
-      <a href="/acceptance">验收</a>
-      <a href="/admin">后台总览</a>
+    <a href="/"><span class="ico">💬</span>智能客服对话</a>
+    <a href="/kb" class="cur" aria-current="page"><span class="ico">📚</span>知识库录入</a>
+    <a href="/rag-eval"><span class="ico">📊</span>RAG 评估报告</a>
+    <a href="/review"><span class="ico">🗂️</span>飞轮审核后台</a>
+    <a href="/topics"><span class="ico">🧭</span>主题分布</a>
+    <a href="/acceptance"><span class="ico">🧪</span>分类器验收</a>
+    <a href="/admin"><span class="ico">🛠️</span>后台总览</a>
   </nav>
 
 
