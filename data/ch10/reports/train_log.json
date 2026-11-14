@@ -2,96 +2,96 @@
   "epochs": [
     {
       "epoch": 1,
-      "loss": 0.3313,
-      "eval_micro_f1": 0.1653,
-      "eval_macro_f1": 0.0588
+      "loss": 0.3322,
+      "eval_micro_f1": 0.0,
+      "eval_macro_f1": 0.0
     },
     {
       "epoch": 2,
-      "loss": 0.1951,
-      "eval_micro_f1": 0.7314,
-      "eval_macro_f1": 0.6756
+      "loss": 0.19,
+      "eval_micro_f1": 0.7345,
+      "eval_macro_f1": 0.6828
     },
     {
       "epoch": 3,
-      "loss": 0.1288,
-      "eval_micro_f1": 0.9118,
-      "eval_macro_f1": 0.9087
+      "loss": 0.1269,
+      "eval_micro_f1": 0.902,
+      "eval_macro_f1": 0.9006
     },
     {
       "epoch": 4,
-      "loss": 0.0976,
-      "eval_micro_f1": 0.9275,
-      "eval_macro_f1": 0.9243
+      "loss": 0.0968,
+      "eval_micro_f1": 0.9231,
+      "eval_macro_f1": 0.9252
     },
     {
       "epoch": 5,
-      "loss": 0.0794,
-      "eval_micro_f1": 0.9378,
-      "eval_macro_f1": 0.935
+      "loss": 0.0809,
+      "eval_micro_f1": 0.9231,
+      "eval_macro_f1": 0.9252
     },
     {
       "epoch": 6,
-      "loss": 0.0702,
-      "eval_micro_f1": 0.9479,
-      "eval_macro_f1": 0.9457
+      "loss": 0.0703,
+      "eval_micro_f1": 0.9289,
+      "eval_macro_f1": 0.9316
     },
     {
       "epoch": 7,
-      "loss": 0.0646,
-      "eval_micro_f1": 0.9429,
-      "eval_macro_f1": 0.9381
+      "loss": 0.065,
+      "eval_micro_f1": 0.9282,
+      "eval_macro_f1": 0.9274
     },
     {
       "epoch": 8,
-      "loss": 0.0611,
-      "eval_micro_f1": 0.9429,
-      "eval_macro_f1": 0.9403
+      "loss": 0.0605,
+      "eval_micro_f1": 0.9238,
+      "eval_macro_f1": 0.9252
     }
   ],
-  "best_val_micro_f1": 0.9479,
+  "best_val_micro_f1": 0.9289,
   "early_stopped_at_epoch": null,
   "threshold_scan": [
     {
       "threshold": 0.3,
-      "micro_f1": 0.9585
+      "micro_f1": 0.9541
     },
     {
       "threshold": 0.35,
-      "micro_f1": 0.9537
+      "micro_f1": 0.9439
     },
     {
       "threshold": 0.4,
-      "micro_f1": 0.9484
+      "micro_f1": 0.9439
     },
     {
       "threshold": 0.45,
-      "micro_f1": 0.9434
+      "micro_f1": 0.934
     },
     {
       "threshold": 0.5,
-      "micro_f1": 0.9479
+      "micro_f1": 0.9289
     },
     {
       "threshold": 0.55,
-      "micro_f1": 0.9378
+      "micro_f1": 0.9238
     },
     {
       "threshold": 0.6,
-      "micro_f1": 0.9275
+      "micro_f1": 0.9135
     },
     {
       "threshold": 0.65,
-      "micro_f1": 0.9223
+      "micro_f1": 0.9179
     },
     {
       "threshold": 0.7,
-      "micro_f1": 0.8955
+      "micro_f1": 0.8911
     }
   ],
   "best_threshold": 0.3,
   "final_epochs_run": 8,
-  "train_size": 1556,
+  "train_size": 1579,
   "val_size": 96,
   "device": "cuda"
 }
