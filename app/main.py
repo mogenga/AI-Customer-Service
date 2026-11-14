@@ -90,6 +90,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.routes_chat import create_chat_router
+from app.api.routes_ch10 import create_ch10_router
 from app.api.routes_conversations import create_conversations_router
 from app.api.routes_extract import create_extract_router
 from app.api.routes_feedback import create_feedback_router
@@ -349,6 +350,9 @@ def create_app(
         # (spec D12 落池即触发);graph 是服务层同一张编译图,回捞当轮 checkpoint
         app.include_router(create_feedback_router(session_factory, graph,
                                                   on_new=flywheel.on_new))
+        # ch10 分类器验收面板(/api/ch10):只读 data/ch10/reports 产物 + 试分类代理 :8110。
+        # 分类器是旁路:这里不建模型、不 import torch/onnxruntime;服务离线只影响试分类。
+        app.include_router(create_ch10_router(settings))
         # ch10 T15 主题分布只读接口(/api/topics/distribution):池归类结果按 17 类聚合,
         # /topics 页消费;无 DB 通道的 InMemory 形态不挂
         app.include_router(create_topics_router(session_factory))
@@ -390,6 +394,16 @@ def create_app(
     async def topics() -> FileResponse:
         """主题分布页(ch10:17 类问题量,数据走 /api/topics/distribution)。"""
         return FileResponse(Path(__file__).parent / "static" / "topics.html")
+
+    @app.get("/acceptance", include_in_schema=False)
+    async def acceptance() -> FileResponse:
+        """分类器验收页(ch10:训练曲线/阈值扫描/每类指标/混淆矩阵/错例/试分类,数据走 /api/ch10/*)。"""
+        return FileResponse(Path(__file__).parent / "static" / "acceptance.html")
+
+    @app.get("/admin", include_in_schema=False)
+    async def admin() -> FileResponse:
+        """后台总览:六个模块(知识库/评估/飞轮/主题/验收/观测)一屏看全,点卡片进对应页。"""
+        return FileResponse(Path(__file__).parent / "static" / "admin.html")
 
     return app
 

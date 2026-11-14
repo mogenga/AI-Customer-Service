@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>分类器验收</title>
+<style>
+  /* ── 参考系令牌(与 review.html / topics.html 同一套)── */
+  :root {
+    --ink: #2b2632; --fur: #ff9f57; --coral: #ff7a59; --cream: #fff6e6; --paper: #fffaf0;
+    --muted: #9b8f86; --error: #d6455a; --online: #5fcf6a; --sky: #7fc4e8; --violet: #b7a6ff;
+    --shadow: 4px 4px 0 var(--ink); --shadow-sm: 3px 3px 0 var(--ink); --shadow-lg: 8px 8px 0 var(--ink);
+    --orange-soft: #ffe3c7; --orange-mist: #fff1de; --line: #e8dcc8;
+    --ok: #2f8f3c; --warn: #b96b1f; --bad: var(--error);
+    --font: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+    --mono: var(--font);
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: var(--font); color: var(--ink); min-height: 100vh;
+    background-color: #f7d9a8;
+    background-image:
+      linear-gradient(rgba(43,38,50,0.05) 2px, transparent 2px),
+      linear-gradient(90deg, rgba(43,38,50,0.05) 2px, transparent 2px);
+    background-size: 24px 24px;
+    padding: 24px 16px;
+  }
+  .console { max-width: 1180px; margin: 0 auto; animation: pop 0.25s steps(4) both; }
+  @keyframes blink { 50% { opacity: 0; } }
+  @keyframes pop { from { transform: translateY(8px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+
+  header {
+    background: var(--cream); border: 4px solid var(--ink); box-shadow: var(--shadow-lg);
+    padding: 14px 18px; display: flex; align-items: center; gap: 14px;
+  }
+  .sprite { width: 40px; height: 40px; flex-shrink: 0; display: grid; place-items: center;
+            background: var(--paper); border: 2.5px solid var(--ink); font-size: 20px; }
+  .title-block h1 { font-size: 18px; font-weight: 700; letter-spacing: 1px; }
+  .title-block .sub { font-family: var(--mono); font-size: 10px; letter-spacing: 2px;
+                      color: var(--muted); margin-top: 3px; }
+  .header-right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .nav .back.active { background: var(--fur); font-weight: 700; box-shadow: none; transform: translate(2px, 2px); }
+  .back { font-family: var(--mono); font-size: 11px; letter-spacing: 1px; color: var(--ink);
+          text-decoration: none; border: 2.5px solid var(--ink); background: var(--paper);
+          padding: 5px 10px; box-shadow: 2px 2px 0 var(--ink); }
+  .back:hover { background: var(--fur); }
+  .back:active { transform: translate(2px, 2px); box-shadow: none; }
+  .live { display: flex; align-items: center; gap: 6px;
+          font-family: var(--mono); font-size: 10px; letter-spacing: 1px;
+          border: 2.5px solid var(--ink); background: var(--paper); padding: 4px 8px; }
+  .live .dot { width: 8px; height: 8px; background: var(--online); border: 1.5px solid var(--ink);
+               animation: blink 1s steps(2) infinite; }
+  .live.off .dot { background: var(--error); animation: none; }
+  @media (max-width: 720px) {
+    header { flex-wrap: wrap; row-gap: 8px; }
+    .nav { order: 3; width: 100%; }
+    .header-right { margin-left: 0; width: 100%; }
+  }
+
+  main { padding: 18px 0 0; display: grid; gap: 16px; }
+  .stats { display: flex; gap: 12px; flex-wrap: wrap; }
+  .stat { background: var(--paper); border: 3px solid var(--ink); box-shadow: var(--shadow-sm);
+          padding: 10px 16px; min-width: 130px; }
+  .stat .v { font-size: 24px; font-weight: 700; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .stat .k { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .stat .v.ok { color: var(--ok); } .stat .v.warn { color: var(--coral); }
+
+  section { background: var(--cream); border: 4px solid var(--ink); box-shadow: var(--shadow);
+            padding: 14px 18px 18px; }
+  section > h2 { font-size: 14.5px; margin-bottom: 6px; display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+  .num { font-family: var(--mono); font-size: 13px; font-weight: 700; background: var(--fur);
+         border: 2.5px solid var(--ink); padding: 1px 10px; letter-spacing: 1px; flex-shrink: 0; }
+  section > .desc { font-size: 12.5px; color: #6d6478; line-height: 1.75; margin-bottom: 12px; }
+  .badge { display: inline-block; font-family: var(--mono); font-size: 11px; font-weight: 700;
+           padding: 1px 8px; border: 2.5px solid var(--ink); background: var(--paper); letter-spacing: 1px; }
+  .badge.blue { background: var(--sky); } .badge.orange { background: var(--fur); }
+  .badge.green { background: var(--online); } .badge.red { background: var(--error); color: #fff; }
+  .badge.gray { color: var(--muted); border-color: var(--muted); }
+
+  button { font-family: var(--font); font-size: 13px; font-weight: 700; color: var(--ink);
+           background: var(--fur); border: 3px solid var(--ink); padding: 6px 14px; cursor: pointer;
+           box-shadow: var(--shadow-sm); letter-spacing: 1px; }
+  button:hover { background: #ffb37a; }
+  button:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
+  button.ghost { background: var(--paper); } button.ghost:hover { background: var(--cream); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  input, textarea { font-family: var(--font); font-size: 13px; border: 2.5px solid var(--ink);
+                    padding: 7px 10px; background: var(--paper); }
+  input:focus, textarea:focus { outline: none; box-shadow: var(--shadow-sm); }
+  textarea { width: 100%; min-height: 64px; resize: vertical; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; background: var(--paper); }
+  th, td { border: 2px solid var(--ink); padding: 4px 8px; text-align: left; }
+  thead th { background: var(--fur); font-family: var(--mono); font-size: 11px; letter-spacing: 1px; white-space: nowrap; }
+  td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  td .mono { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .pass { color: var(--ok); font-weight: 700; } .fail { color: var(--error); font-weight: 700; }
+
+  .empty { color: var(--muted); font-size: 12px; padding: 8px 2px; }
+  .missing { background: var(--paper); border: 3px dashed var(--muted); padding: 10px 12px;
+             font-size: 12px; color: var(--muted); }
+  .missing code { color: var(--ink); font-size: 11.5px; }
+  .err-banner { display: none; font-family: var(--mono); font-size: 12px; color: #fff;
+                background: var(--error); border: 3px solid var(--ink); box-shadow: var(--shadow-sm);
+                padding: 8px 12px; }
+  .err-banner.show { display: block; }
+
+  /* ── 训练曲线(纯 CSS 柱)── */
+  .curve { display: flex; align-items: flex-end; gap: 10px; height: 140px;
+           border: 2.5px solid var(--ink); background: var(--paper); padding: 8px 12px; overflow-x: auto; }
+  .curve .col { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 46px; }
+  .curve .bar { width: 26px; background: var(--sky); border: 2px solid var(--ink); border-bottom: none; }
+  .curve .bar.best { background: var(--coral); }
+  .curve .lab { font-family: var(--mono); font-size: 10px; color: var(--muted); }
+  .curve .val { font-family: var(--mono); font-size: 10px; font-variant-numeric: tabular-nums; }
+
+  /* ── 阈值扫描 ── */
+  .scan { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 8px; }
+  .scan .cell { border: 2.5px solid var(--ink); background: var(--paper); padding: 6px; text-align: center; }
+  .scan .cell.best { background: var(--orange-mist); box-shadow: var(--shadow-sm); }
+  .scan .t { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .scan .f { font-family: var(--mono); font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+  /* ── 混淆矩阵卡 ── */
+  .cms { display: grid; grid-template-columns: repeat(auto-fill, minmax(178px, 1fr)); gap: 8px; }
+  .cm { border: 2.5px solid var(--ink); background: var(--paper); padding: 8px 10px; }
+  .cm .name { font-size: 12px; font-weight: 700; margin-bottom: 5px; }
+  .cm .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; font-family: var(--mono); font-size: 11px; }
+  .cm .c { border: 1.5px solid var(--ink); padding: 2px 5px; display: flex; justify-content: space-between; }
+  .cm .c.tp { background: #eaf7ec; } .cm .c.fp { background: #ffe9ec; }
+  .cm .c.fn { background: #fff2d9; }
+
+  .errors { display: flex; flex-direction: column; gap: 8px; }
+  .err { border: 2.5px solid var(--ink); background: var(--paper); padding: 8px 10px; }
+  .err .q { font-size: 12.5px; font-weight: 700; }
+  .err .row { font-size: 11.5px; color: #6d6478; margin-top: 3px; }
+  .err .dn { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+
+  .try { display: flex; flex-direction: column; gap: 10px; }
+  .try .row2 { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .try .out { border: 2.5px solid var(--ink); background: var(--paper); padding: 10px 12px; font-size: 12.5px; }
+  .try .labels { font-family: var(--mono); font-weight: 700; }
+  .scorebar { display: flex; align-items: center; gap: 8px; margin-top: 3px; }
+  .scorebar .nm { width: 84px; font-size: 11.5px; flex-shrink: 0; }
+  .scorebar .tr { flex: 1; height: 14px; border: 2px solid var(--ink); background: var(--cream); }
+  .scorebar .fl { height: 100%; background: var(--sky); border-right: 2px solid var(--ink); }
+  .scorebar .vl { width: 56px; text-align: right; font-family: var(--mono); font-size: 11px;
+                  font-variant-numeric: tabular-nums; }
+
+  .foot { margin-top: 16px; text-align: center; font-family: var(--mono);
+          font-size: 11px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="console">
+  <header>
+    <div class="sprite">🧪</div>
+    <div class="title-block">
+      <h1>分类器验收</h1>
+      <div class="sub">CH10 ACCEPTANCE · 训练曲线 / 阈值 / 每类指标 / 混淆矩阵 / 错例 / 试分类</div>
+    </div>
+    <div class="header-right">
+      <div class="live" id="svc"><span class="dot"></span><span id="svc-text">CLS</span></div>
+      <button class="ghost" id="refresh" style="padding:5px 12px">刷新</button>
+      <nav class="nav" aria-label="页面导航">
+        <a class="back" href="/">对话</a>
+        <a class="back" href="/kb">知识库</a>
+        <a class="back" href="/rag-eval">评估</a>
+        <a class="back" href="/review">审核</a>
+        <a class="back" href="/topics">主题</a>
+        <a class="back active" href="/acceptance" aria-current="page">验收</a>
+      <a class="back" href="/admin">后台</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="err-banner" id="err"></div>
+
+    <div class="stats">
+      <div class="stat"><div class="v" id="st-micro">-</div><div class="k">测试集 micro-F1</div></div>
+      <div class="stat"><div class="v" id="st-macro">-</div><div class="k">测试集 macro-F1</div></div>
+      <div class="stat"><div class="v" id="st-val">-</div><div class="k">验证集最优 micro-F1</div></div>
+      <div class="stat"><div class="v" id="st-th">-</div><div class="k">判定阈值</div></div>
+      <div class="stat"><div class="v" id="st-tc">-</div><div class="k">已归类问题(条)</div></div>
+    </div>
+
+    <section>
+      <h2><span class="num">1</span>训练曲线 <span class="badge blue">逐 epoch 验证集</span></h2>
+      <div class="desc">每根柱是一个 epoch 的验证集 micro-F1,橙色为最优轮;下方是 macro-F1 与训练损失。</div>
+      <div id="train"><div class="empty">读取中…</div></div>
+    </section>
+
+    <section>
+      <h2><span class="num">2</span>阈值扫描 <span class="badge orange">0.30 – 0.70</span></h2>
+      <div class="desc">验证集上九个候选线的 micro-F1(原始 probs ≥ t,不套空标签兜底);高亮为当选阈值,写入模型目录 threshold.json。</div>
+      <div id="scan"><div class="empty">读取中…</div></div>
+    </section>
+
+    <section>
+      <h2><span class="num">3</span>每类指标 <span class="badge blue">留出测试集</span></h2>
+      <div class="desc" id="eval-desc">17 类精确率 / 召回率 / F1 / support。空值表示该报告还没跑过。</div>
+      <div id="classes"><div class="empty">读取中…</div></div>
+    </section>
+
+    <section>
+      <h2><span class="num">4</span>每类混淆矩阵 <span class="badge blue">TN / FP / FN / TP</span></h2>
+      <div id="cms"><div class="empty">读取中…</div></div>
+    </section>
+
+    <section>
+      <h2><span class="num">5</span>判错样本 <span class="badge red" id="err-count">-</span></h2>
+      <div class="desc">预测集合 ≠ 标准集合的句子;方向:漏打 / 多打 / 错位。<b>人工复核待用户裁定。</b></div>
+      <div id="errors"><div class="empty">读取中…</div></div>
+    </section>
+
+    <section>
+      <h2><span class="num">6</span>单句试分类 <span class="badge orange">代理 :8110</span></h2>
+      <div class="desc">输入一句用户问题,看分类器给出的多标签与 17 类分数(过线即命中,全不过线取最高分兜底)。</div>
+      <div class="try">
+        <textarea id="try-text">买大了想退</textarea>
+        <div class="row2">
+          <button id="try-btn">分类</button>
+          <span class="mono" id="try-msg"></span>
+        </div>
+        <div id="try-out"></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="foot">数据源:/api/ch10/overview(只读 data/ch10/reports 产物)与 /api/ch10/classify(代理推理服务)</div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const API = "/api/ch10";
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+const pct = v => (typeof v === "number" ? (v * 100).toFixed(2) + "%" : "—");
+const f4 = v => (typeof v === "number" ? v.toFixed(4) : "—");
+
+function missingBlock(r) {
+  return `<div class="missing">该报告还没有产物。${escapeHtml(r.hint || "")}</div>`;
+}
+
+function renderTrain(rep, dataset) {
+  if (!rep.present) { $("train").innerHTML = missingBlock(rep); return; }
+  const epochs = rep.epochs || [];
+  const best = Math.max(...epochs.map(e => e.eval_micro_f1 || 0), 0.0001);
+  const cols = epochs.map(e => {
+    const h = Math.max(4, Math.round((e.eval_micro_f1 || 0) / Math.max(best, 0.0001) * 96));
+    const isBest = (e.eval_micro_f1 || 0) === best;
+    return `<div class="col">
+      <div class="val">${f4(e.eval_micro_f1)}</div>
+      <div class="bar ${isBest ? "best" : ""}" style="height:${h}px"></div>
+      <div class="lab">ep${e.epoch}</div>
+      <div class="lab">m=${f4(e.eval_macro_f1)}</div>
+      <div class="lab">l=${f4(e.loss)}</div>
+    </div>`;
+  }).join("");
+  $("st-val").textContent = f4(rep.best_val_micro_f1);
+  $("train").innerHTML = `<div class="curve">${cols}</div>
+    <div class="desc" style="margin:10px 0 0">
+      训练集 ${rep.train_size} / 验证集 ${rep.val_size} · 设备 ${escapeHtml(rep.device)} ·
+      跑满 ${rep.final_epochs_run} 个 epoch
+      ${rep.early_stopped_at_epoch ? ` · 早停于第 ${rep.early_stopped_at_epoch} 轮` : ""}
+      · 数据集(当前磁盘)train ${dataset.train} / val ${dataset.val} / test ${dataset.test}
+    </div>`;
+}
+
+function renderScan(rep) {
+  if (!rep.present) { $("scan").innerHTML = missingBlock(rep); return; }
+  const scan = rep.threshold_scan || [];
+  $("st-th").textContent = (rep.best_threshold ?? "—") + "";
+  $("scan").innerHTML = `<div class="scan">${scan.map(s => `
+    <div class="cell ${s.threshold === rep.best_threshold ? "best" : ""}">
+      <div class="t">t = ${s.threshold}</div>
+      <div class="f">${f4(s.micro_f1)}</div>
+    </div>`).join("")}</div>`;
+}
+
+function renderEval(rep) {
+  if (!rep.present) {
+    $("classes").innerHTML = missingBlock(rep);
+    $("cms").innerHTML = missingBlock(rep);
+    $("errors").innerHTML = missingBlock(rep);
+    $("err-count").textContent = "—";
+    return;
+  }
+  $("st-micro").textContent = f4(rep.micro?.f1);
+  $("st-macro").textContent = f4(rep.macro?.f1);
+  $("err-count").textContent = `${(rep.errors || []).length} 条`;
+  $("eval-desc").innerHTML =
+    `测试集 ${rep.test_size} 条,阈值 ${rep.threshold} · micro P/R/F1 = ` +
+    `${f4(rep.micro?.p)} / ${f4(rep.micro?.r)} / <b>${f4(rep.micro?.f1)}</b> · macro F1 = ` +
+    `<b>${f4(rep.macro?.f1)}</b> · 评测时间 ${escapeHtml(rep.ran_at)}`;
+
+  const rows = (rep.classes || []).map(c => `
+    <tr><td>${escapeHtml(c.name)}</td>
+      <td class="num">${f4(c.p)}</td><td class="num">${f4(c.r)}</td>
+      <td class="num ${c.f1 >= 0.9 ? "pass" : "fail"}">${f4(c.f1)}</td>
+      <td class="num">${c.support}</td></tr>`).join("");
+  $("classes").innerHTML = `<table>
+    <thead><tr><th>类目</th><th class="num">Precision</th><th class="num">Recall</th>
+    <th class="num">F1</th><th class="num">support</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+
+  $("cms").innerHTML = `<div class="cms">${(rep.classes || []).map(c => `
+    <div class="cm"><div class="name">${escapeHtml(c.name)}</div>
+      <div class="grid">
+        <div class="c">TN <b>${c.tn}</b></div><div class="c fp">FP <b>${c.fp}</b></div>
+        <div class="c fn">FN <b>${c.fn}</b></div><div class="c tp">TP <b>${c.tp}</b></div>
+      </div></div>`).join("")}</div>`;
+
+  const errs = rep.errors || [];
+  $("errors").innerHTML = errs.length ? `<div class="errors">${errs.map(e => `
+    <div class="err">
+      <div class="q">${escapeHtml(e.text)}</div>
+      <div class="row">标准 ${escapeHtml((e.gold || []).join("、"))} · 预测 ${escapeHtml((e.pred || []).join("、"))}</div>
+      <div class="row">方向 <b>${escapeHtml(e.direction)}</b>
+        ${e.missed?.length ? " · 漏打 " + escapeHtml(e.missed.join("、")) : ""}
+        ${e.extra?.length ? " · 多打 " + escapeHtml(e.extra.join("、")) : ""}</div>
+      <div class="dn">测试集第 ${e.index} 行</div>
+    </div>`).join("")}</div>` : '<div class="empty">没有判错样本</div>';
+}
+
+function renderClassifyRun(rep) {
+  $("st-tc").textContent = rep.present ? (rep.written ?? "—") : "—";
+}
+
+function setService(ok) {
+  $("svc").classList.toggle("off", !ok);
+  $("svc-text").textContent = ok ? "CLS" : "CLS OFF";
+}
+
+async function load() {
+  $("err").classList.remove("show");
+  try {
+    const r = await fetch(`${API}/overview`, { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const d = await r.json();
+    const reps = d.reports || {};
+    renderTrain(reps.train || { present: false }, d.dataset || {});
+    renderScan(reps.train || { present: false });
+    renderEval(reps.eval || { present: false });
+    renderClassifyRun(reps.classify || { present: false });
+    try {
+      const h = await fetch(`${API}/classify`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ texts: [] })
+      });
+      setService(h.ok);
+    } catch { setService(false); }
+  } catch (e) {
+    $("err").textContent = "读取失败:" + e.message + "(数据接口未挂载)";
+    $("err").classList.add("show");
+  }
+}
+
+async function tryClassify() {
+  const texts = $("try-text").value.split("\n").map(s => s.trim()).filter(Boolean);
+  if (!texts.length) { $("try-msg").textContent = "先输入一句话"; return; }
+  $("try-btn").disabled = true;
+  $("try-msg").textContent = "分类中…";
+  try {
+    const r = await fetch(`${API}/classify`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ texts })
+    });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      throw new Error(d.detail || ("HTTP " + r.status));
+    }
+    const d = await r.json();
+    $("try-out").innerHTML = d.results.map((res, i) => {
+      const top = Object.entries(res.scores || {}).sort((a, b) => b[1] - a[1]).slice(0, 6);
+      return `<div class="out">
+        <div class="q">${escapeHtml(texts[i])}</div>
+        <div class="labels">命中:${escapeHtml((res.labels || []).join(" + ") || "(空)")}</div>
+        ${top.map(([n, v]) => `
+          <div class="scorebar"><span class="nm">${escapeHtml(n)}</span>
+            <span class="tr"><span class="fl" style="display:block;width:${Math.round(v * 100)}%"></span></span>
+            <span class="vl">${v.toFixed(3)}</span></div>`).join("")}
+      </div>`;
+    }).join("");
+    $("try-msg").textContent = `完成(${d.results.length} 条)`;
+    setService(true);
+  } catch (e) {
+    $("try-msg").textContent = "失败:" + e.message;
+    setService(false);
+    $("try-out").innerHTML = "";
+  } finally {
+    $("try-btn").disabled = false;
+  }
+}
+
+$("refresh").addEventListener("click", load);
+$("try-btn").addEventListener("click", tryClassify);
+load();
+</script>
+</body>
+</html>

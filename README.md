@@ -1,6 +1,6 @@
 # AI 客服系统
 
-电商场景的智能客服后端 + 五个自包含网页。FastAPI 提供 SSE 对话流,LangGraph 编排
+电商场景的智能客服后端 + 七个自包含网页。FastAPI 提供 SSE 对话流,LangGraph 编排
 「预处理 → 意图路由 → 知识检索 / 业务 Agent / 售后子流程」,MySQL 存会话与知识,
 Milvus 做混合检索与重排,Langfuse 记录全链路 trace,答不上的问题进数据飞轮待审队列,
 再用微调的 RoBERTa 分类器把低置信度问题按 17 类主题批量归类。
@@ -64,7 +64,7 @@ uv run uvicorn app.main:app --port 8000
 >
 > Git Bash / macOS / Linux 用前缀:`NO_PROXY='*' no_proxy='*' uv run …`
 
-打开 <http://localhost:8000> 即可对话。五个页面顶部有统一导航互相跳转:
+打开 <http://localhost:8000> 即可对话。七个页面顶部有统一导航互相跳转:
 
 | 页面 | 用途 |
 |---|---|
@@ -73,6 +73,8 @@ uv run uvicorn app.main:app --port 8000
 | `/review` | 审核后台:待审队列(含用户原话与召回片段)、评估趋势、意图成本 |
 | `/rag-eval` | RAG 评估报告(只读产物 + 编造台账处置 + 就地重跑) |
 | `/topics` | 主题分布:17 类低置信度问题量横向条形图 + 每类样例(数据来自微调分类器) |
+| `/acceptance` | 分类器验收:训练曲线、阈值扫描、每类 P/R/F1、混淆矩阵、错例、单句试分类 |
+| `/admin` | 后台总览:六个模块的实时计数卡片 + 主题前 5 速览 |
 
 **可选:Langfuse 观测栈**
 
@@ -137,6 +139,8 @@ SSE 帧(`POST /api/chat`):`meta` → `delta` / `tool` / `sources` / `reply` / `a
 | GET/POST | `/api/review/*` | 待审队列、详情、通过、驳回、评估轮次、意图成本 |
 | POST | `/api/feedback` | 👎 落池(从 checkpoint 回捞当轮召回片段) |
 | GET | `/api/topics/distribution` | 主题分布:17 类计数 + 每类 ≤3 条样例 |
+| GET | `/api/ch10/overview` | 分类器验收:四份报告 + 数据集规模(产物缺失 → present=false) |
+| POST | `/api/ch10/classify` | 试分类:代理 :8110 推理服务;离线 503 |
 
 数据类接口只在生产形态(自建数据库引擎)挂载;注入内存 store 的单测形态不挂。
 
@@ -257,7 +261,7 @@ app/
   services/     会话存储、上下文组装/预算、飞轮、低置信度落池、置信度
   repositories/ 各表的数据访问
   jobs/         建库、向量化、挖矿、评估趋势
-  static/       五个页面(单文件、无外部依赖)
+  static/       七个页面(单文件、无外部依赖)
 evals/          评估脚本与评估集
 mcp_servers/    物流 / 售后两个 MCP Server
 sql/            按模块分文件的 DDL(ch02.sql … ch10.sql)
