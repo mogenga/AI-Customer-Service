@@ -1,8 +1,8 @@
-# ch10 测试集评测报告
+# 测试集评测报告
 
-- 评测时间:2026-11-14T12:32:25
-- 测试集:`data/ch10/dataset/test.jsonl`,96 条
-- 阈值:0.3(来自 `data/ch10/model/threshold.json`,预测用 `inference_lib.apply_threshold`)
+- 评测时间:2026-11-15T00:14:19
+- 测试集:`data/classifier/dataset/test.jsonl`,96 条
+- 阈值:0.3(来自 `data/classifier/model/threshold.json`,预测用 `inference_lib.apply_threshold`)
 - 设备:cuda(NVIDIA GeForce RTX 4060 Laptop GPU)
 
 ## 汇总
@@ -74,10 +74,10 @@
 
 ## 复核结论
 
-错例 6 条:漏打 4 / 多打 1 / 错位 1,逐条清单见 `data/ch10/reports/error_samples.md`。
+错例 6 条:漏打 4 / 多打 1 / 错位 1,逐条清单见 `data/classifier/reports/error_samples.md`。
 
 **标注争议(第 37 行)**:「猫窝想退了，退快弟费谁出啊？」标准 `[运费]`、预测 `[退换货, 运费]`,记为多打。
-按预标 prompt 自身规则(`scripts/ch10/prelabel.py:40-41`:先表达了要退、又问运费 → 标 `[退换货, 运费]`),
+按预标 prompt 自身规则(`scripts/classifier/prelabel.py:40-41`:先表达了要退、又问运费 → 标 `[退换货, 运费]`),
 模型读法站得住;语料惯例(3 条补数同型句也只标 `[运费]`)则支持标准。两种读法都有依据,
 本轮**刻意不改金标**(看过预测再改测试集标准,与逆向工程不可区分);标准与预测均保持提交原样,
 评测数字不变。
