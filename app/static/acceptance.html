@@ -107,21 +107,38 @@
                 padding: 8px 12px; }
   .err-banner.show { display: block; }
 
-  /* ── 训练曲线(纯 CSS 柱)── */
-  .curve { display: flex; align-items: flex-end; gap: 10px; height: 140px;
-           border: 2.5px solid var(--ink); background: var(--paper); padding: 8px 12px; overflow-x: auto; }
-  .curve .col { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 46px; }
-  .curve .bar { width: 26px; background: var(--sky); border: 2px solid var(--ink); border-bottom: none; }
+  /* ── 训练曲线(纯 CSS 柱;高度自适应,不裁切)── */
+  .curve { display: flex; align-items: flex-end; gap: 14px; padding: 12px 14px 10px;
+           border: 2.5px solid var(--ink); background: var(--paper); overflow-x: auto; }
+  .curve .col { display: flex; flex-direction: column; align-items: center; gap: 4px;
+                min-width: 58px; flex-shrink: 0; }
+  .curve .val { font-family: var(--mono); font-size: 10.5px; font-weight: 700;
+                font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .curve .plot {
+    position: relative; width: 36px; height: 132px;
+    display: flex; align-items: flex-end;
+    background: repeating-linear-gradient(to top,
+      rgba(43,38,50,0.07) 0 1px, transparent 1px 33px);
+  }
+  .curve .bar { width: 100%; background: var(--sky); border: 2px solid var(--ink); border-bottom: none; }
   .curve .bar.best { background: var(--coral); }
-  .curve .lab { font-family: var(--mono); font-size: 10px; color: var(--muted); }
-  .curve .val { font-family: var(--mono); font-size: 10px; font-variant-numeric: tabular-nums; }
+  .curve .lab { font-family: var(--mono); font-size: 10px; color: var(--muted); white-space: nowrap; }
+  .curve .scale { display: flex; flex-direction: column; justify-content: space-between;
+                  height: 132px; padding-bottom: 0; flex-shrink: 0; }
+  .curve .scale span { font-family: var(--mono); font-size: 9.5px; color: var(--muted);
+                       line-height: 1; transform: translateY(4px); }
 
   /* ── 阈值扫描 ── */
-  .scan { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 8px; }
-  .scan .cell { border: 2.5px solid var(--ink); background: var(--paper); padding: 6px; text-align: center; }
+  .scan { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
+  .scan .cell { border: 2.5px solid var(--ink); background: var(--paper); padding: 7px 6px;
+                text-align: center; }
   .scan .cell.best { background: var(--orange-mist); box-shadow: var(--shadow-sm); }
+  .scan .cell.best::after { content: "当选"; display: block; margin-top: 2px;
+                            font-family: var(--mono); font-size: 9.5px; color: var(--coral);
+                            font-weight: 700; letter-spacing: 1px; }
   .scan .t { font-family: var(--mono); font-size: 11px; color: var(--muted); }
   .scan .f { font-family: var(--mono); font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .scan .f.dim { color: var(--muted); font-weight: 400; }
 
   /* ── 混淆矩阵卡 ── */
   .cms { display: grid; grid-template-columns: repeat(auto-fill, minmax(178px, 1fr)); gap: 8px; }
@@ -292,18 +309,21 @@ function renderTrain(rep, dataset) {
   const epochs = rep.epochs || [];
   const best = Math.max(...epochs.map(e => e.eval_micro_f1 || 0), 0.0001);
   const cols = epochs.map(e => {
-    const h = Math.max(4, Math.round((e.eval_micro_f1 || 0) / Math.max(best, 0.0001) * 96));
-    const isBest = (e.eval_micro_f1 || 0) === best;
+    const f1v = e.eval_micro_f1 || 0;
+    // 高度按 0–1 的绝对刻度(不是按最大值归一):曲线形状可直接与 F1 数值对读
+    const pct = Math.max(2, Math.round(f1v * 100));
+    const isBest = f1v === best;
     return `<div class="col">
-      <div class="val">${f4(e.eval_micro_f1)}</div>
-      <div class="bar ${isBest ? "best" : ""}" style="height:${h}px"></div>
+      <div class="val">${f4(f1v)}</div>
+      <div class="plot"><div class="bar ${isBest ? "best" : ""}" style="height:${pct}%"></div></div>
       <div class="lab">ep${e.epoch}</div>
-      <div class="lab">m=${f4(e.eval_macro_f1)}</div>
-      <div class="lab">l=${f4(e.loss)}</div>
+      <div class="lab">macro ${f4(e.eval_macro_f1)}</div>
+      <div class="lab">loss ${f4(e.loss)}</div>
     </div>`;
   }).join("");
+  const scale = `<div class="scale"><span>1.00</span><span>0.75</span><span>0.50</span><span>0.25</span><span>0.00</span></div>`;
   $("st-val").textContent = f4(rep.best_val_micro_f1);
-  $("train").innerHTML = `<div class="curve">${cols}</div>
+  $("train").innerHTML = `<div class="curve">${scale}${cols}</div>
     <div class="desc" style="margin:10px 0 0">
       训练集 ${rep.train_size} / 验证集 ${rep.val_size} · 设备 ${escapeHtml(rep.device)} ·
       跑满 ${rep.final_epochs_run} 个 epoch
@@ -319,7 +339,7 @@ function renderScan(rep) {
   $("scan").innerHTML = `<div class="scan">${scan.map(s => `
     <div class="cell ${s.threshold === rep.best_threshold ? "best" : ""}">
       <div class="t">t = ${s.threshold}</div>
-      <div class="f">${f4(s.micro_f1)}</div>
+      <div class="f ${s.threshold === rep.best_threshold ? "" : "dim"}">${f4(s.micro_f1)}</div>
     </div>`).join("")}</div>`;
 }
 
