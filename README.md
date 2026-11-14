@@ -1,8 +1,9 @@
 # AI 客服系统
 
-电商场景的智能客服后端 + 四个自包含网页。FastAPI 提供 SSE 对话流,LangGraph 编排
+电商场景的智能客服后端 + 五个自包含网页。FastAPI 提供 SSE 对话流,LangGraph 编排
 「预处理 → 意图路由 → 知识检索 / 业务 Agent / 售后子流程」,MySQL 存会话与知识,
-Milvus 做混合检索与重排,Langfuse 记录全链路 trace,答不上的问题进数据飞轮待审队列。
+Milvus 做混合检索与重排,Langfuse 记录全链路 trace,答不上的问题进数据飞轮待审队列,
+再用微调的 RoBERTa 分类器把低置信度问题按 17 类主题批量归类。
 
 ```
 浏览器 ── /api/chat (SSE) ──► LangGraph
@@ -34,14 +35,14 @@ docker compose up -d --wait
 # 2) 建表:ch02/ch03 由 compose 首建卷时自动执行;其余每个文件只需灌一次
 #    --force 让 MySQL 跳过「表已存在/列已存在」继续往下走,所以重复执行也安全
 # PowerShell(本仓库开发机的主 shell;PowerShell 不支持 < 重定向):
-Get-ChildItem sql/ch04.sql,sql/ch07-ddl.sql,sql/ch07-layers.sql,sql/ch08.sql,sql/ch09.sql |
+Get-ChildItem sql/ch04.sql,sql/ch07-ddl.sql,sql/ch07-layers.sql,sql/ch08.sql,sql/ch09.sql,sql/ch10.sql |
   ForEach-Object {
     Get-Content -Raw $_.FullName |
       docker exec -i cs-ch02-mysql mysql --force -uroot -pcs_root_2026 `
         --default-character-set=utf8mb4 ai_customer_service
   }
 # Git Bash / macOS / Linux:
-# for f in sql/ch04.sql sql/ch07-ddl.sql sql/ch07-layers.sql sql/ch08.sql sql/ch09.sql; do
+# for f in sql/ch04.sql sql/ch07-ddl.sql sql/ch07-layers.sql sql/ch08.sql sql/ch09.sql sql/ch10.sql; do
 #   docker exec -i cs-ch02-mysql mysql --force -uroot -pcs_root_2026 \
 #     --default-character-set=utf8mb4 ai_customer_service < "$f"
 # done
@@ -63,7 +64,7 @@ uv run uvicorn app.main:app --port 8000
 >
 > Git Bash / macOS / Linux 用前缀:`NO_PROXY='*' no_proxy='*' uv run …`
 
-打开 <http://localhost:8000> 即可对话。四个页面顶部有统一导航互相跳转:
+打开 <http://localhost:8000> 即可对话。五个页面顶部有统一导航互相跳转:
 
 | 页面 | 用途 |
 |---|---|
@@ -71,6 +72,7 @@ uv run uvicorn app.main:app --port 8000
 | `/kb` | 知识库录入:切块预览、手工录入、挖矿暂存、向量化、检索自测 |
 | `/review` | 审核后台:待审队列(含用户原话与召回片段)、评估趋势、意图成本 |
 | `/rag-eval` | RAG 评估报告(只读产物 + 编造台账处置 + 就地重跑) |
+| `/topics` | 主题分布:17 类低置信度问题量横向条形图 + 每类样例(数据来自微调分类器) |
 
 **可选:Langfuse 观测栈**
 
@@ -134,6 +136,7 @@ SSE 帧(`POST /api/chat`):`meta` → `delta` / `tool` / `sources` / `reply` / `a
 | GET | `/api/rag-eval`、`/api/rag-eval/faith-cases` | 评估报告与编造台账 |
 | GET/POST | `/api/review/*` | 待审队列、详情、通过、驳回、评估轮次、意图成本 |
 | POST | `/api/feedback` | 👎 落池(从 checkpoint 回捞当轮召回片段) |
+| GET | `/api/topics/distribution` | 主题分布:17 类计数 + 每类 ≤3 条样例 |
 
 数据类接口只在生产形态(自建数据库引擎)挂载;注入内存 store 的单测形态不挂。
 
@@ -151,14 +154,56 @@ SSE 帧(`POST /api/chat`):`meta` → `delta` / `tool` / `sources` / `reply` / `a
 
 ---
 
+## 主题分类器(ch10,旁路)
+
+把飞轮攒下的低置信度问题按 17 类主题批量归类,回答「先补哪块知识」。
+**实时对话主链路不调用它**;分类结果只落 `topic_classifications`,喂给 `/topics` 页。
+
+```bash
+# 0) 一次性:装 ML 依赖组(torch cu126 + transformers + sklearn + onnxruntime,约 4.5GB)
+uv sync --group ml
+
+# 1) 灌池:经真实 /api/chat 链路把答不上的问题喂进低置信度池(需 8000 服务在跑)
+uv run python scripts/ch10/seed_pool.py --target 40
+
+# 2) 语料四步 + 人工抽审(黄金样例闸通过才放行预标)
+uv run python scripts/ch10/validate_golden.py          # 30 条黄金样例,≥80% 才过
+uv run python scripts/ch10/build_corpus.py             # → data/ch10/corpus_*.jsonl + sample_review.md
+#   抽审:看 sample_review.md,把错标写进 data/ch10/label_overrides.jsonl 后重跑上一步
+uv run python scripts/ch10/build_dataset.py            # 80/10/10 分层 + 仅训练集增强
+
+# 3) 训练 / 评测 / 导出
+uv run --group ml python scripts/ch10/train.py          # 全参微调,验证集盯 micro-F1 + 早停
+uv run --group ml python scripts/ch10/evaluate.py       # 测试集每类 P/R/F1 + 混淆矩阵 + 错例
+uv run --group ml python scripts/ch10/export_onnx.py    # ONNX + 与 torch 预测一致性校验
+
+# 4) 推理服务与旁路归类
+uv run --group ml python scripts/ch10/serve.py          # :8110,只依赖 onnxruntime/tokenizers
+uv run python scripts/ch10/classify_pool.py --force     # 凑够一批才归类,--force 不足也跑
+```
+
+产物:`data/ch10/model/`(权重 + `threshold.json`)、`data/ch10/onnx/`(ONNX 服务产物)、
+`data/ch10/reports/`(`train_log.json` / `eval_report.{md,json}` / `error_samples.md` /
+`export_report.json` / `classify_run.json`),均不进 git。语料与数据集在 `data/ch10/`
+(`corpus_*.jsonl` / `dataset/`),黄金样例、人工修正与 `reports/` 进 git。
+
+口径要点:
+- 权威类目表只有 `app/core/taxonomy.py` 一份(17 类,顺序即 label id);
+- 标注铁律:一句话字面提到几个诉求就打几个标签,一个不多一个不少(「买大了想退」→ 尺码+退换货);
+- 判定阈值在验证集上扫 0.30–0.70 选出,存 `threshold.json`,推理侧「全不过线取最高分兜底」不产出空标签;
+- 分类器只吃 `topic_classifications` 未归类的池行,文本按「标准化问法 → 用户原话 → 检索问法」回退;
+- 重跑 `classify_pool` 幂等:已归类行不再捞,`uk_question_id` 兜底。
+
+---
+
 ## 测试与评估
 
 ```bash
-uv run pytest -q          # 906 passed;数据库没起时集成用例自动 skip
+uv run pytest -q          # 938 passed;数据库没起时集成用例自动 skip
 ```
 
-> ⚠️ **集成测试会清空知识库与三张飞轮表**(`low_confidence_questions` / `review_queue` /
-> `eval_runs`)。跑完先恢复演示态再继续:
+> ⚠️ **集成测试会清空知识库、三张飞轮表与主题归类表**(`low_confidence_questions` /
+> `review_queue` / `eval_runs` / `topic_classifications`)。跑完先恢复演示态再继续:
 > `uv run python -m app.jobs.build_knowledge --rebuild`
 
 各模块的标注样例 / 评估集(真模型驱动,非单测)。脚本要连外部 embedding/rerank 与模型网关,
@@ -195,6 +240,10 @@ E 跨文档 20 / D 库外 10 / D_oob_hard 15(仅用于置信闸校准)。
   用 v2 Metrics API 或 ClickHouse,`scripts/langfuse_intent_cost.py` 已封装。
 - **建表位置**:compose 的 initdb 只挂 `ch02.sql` / `ch03.sql`,其余 DDL 手工灌一次
   (见快速开始)。存量卷不会重跑 initdb。
+- **下载基座模型走镜像**:huggingface.co 直连超时,脚本默认 `HF_ENDPOINT=https://hf-mirror.com`;
+  若权重卡在 0 字节,加 `HF_HUB_DISABLE_XET=1`(Xet 后端在镜像站上会挂)。
+- **训练显存**:RTX 4060 Laptop 8GB 上 batch 16 / max_len 128 可跑满 8 epoch;显存不足时
+  降到 8 并开 `gradient_accumulation_steps=2`(有效 batch 不变)。
 - **Milvus 写入必须 upsert**:insert 会产生重复行,Phase B 的「中断重跑」幂等依赖覆盖语义。
 
 ## 目录
@@ -208,13 +257,13 @@ app/
   services/     会话存储、上下文组装/预算、飞轮、低置信度落池、置信度
   repositories/ 各表的数据访问
   jobs/         建库、向量化、挖矿、评估趋势
-  static/       四个页面(单文件、无外部依赖)
+  static/       五个页面(单文件、无外部依赖)
 evals/          评估脚本与评估集
 mcp_servers/    物流 / 售后两个 MCP Server
-sql/            按模块分文件的 DDL(ch02.sql … ch09.sql)
-scripts/        演示与取证脚本
+sql/            按模块分文件的 DDL(ch02.sql … ch10.sql)
+scripts/        演示与取证脚本(ch10/ 下是语料/训练/推理流水线)
 tests/          pytest(集成用例需真 MySQL/Milvus)
 docs/           设计文档与历史评审记录
 dev-notes/      分模块的开发过程留痕
-data/           知识源文件与评估/校准产物
+data/           知识源文件与评估/校准产物(ch10/ 是模型与语料产物,不进 git)
 ```
