@@ -99,6 +99,7 @@ from app.api.routes_rag_eval import create_rag_eval_router
 from app.api.routes_refunds import create_refunds_router
 from app.api.routes_review import create_review_router
 from app.api.routes_tickets import create_tickets_router
+from app.api.routes_topics import create_topics_router
 from app.core.config import Settings, get_settings
 from app.core.jobs import JobRunner, build_default_registry
 from app.core.llm import get_chat_model
@@ -348,6 +349,9 @@ def create_app(
         # (spec D12 落池即触发);graph 是服务层同一张编译图,回捞当轮 checkpoint
         app.include_router(create_feedback_router(session_factory, graph,
                                                   on_new=flywheel.on_new))
+        # ch10 T15 主题分布只读接口(/api/topics/distribution):池归类结果按 17 类聚合,
+        # /topics 页消费;无 DB 通道的 InMemory 形态不挂
+        app.include_router(create_topics_router(session_factory))
 
     # ch04 作业运行器(白名单见 app/core/jobs.py):显式注入(测试 fake registry)→ 无论引擎
     # 形态都挂(设计决定:显式注入即强制挂载);缺省仅生产形态构造 build_default_registry
@@ -381,6 +385,11 @@ def create_app(
     async def rag_eval() -> FileResponse:
         """RAG 评估报告页(只读产物渲染 + 编造台账处置 + 就地重跑)。"""
         return FileResponse(Path(__file__).parent / "static" / "rag_eval.html")
+
+    @app.get("/topics", include_in_schema=False)
+    async def topics() -> FileResponse:
+        """主题分布页(ch10:17 类问题量,数据走 /api/topics/distribution)。"""
+        return FileResponse(Path(__file__).parent / "static" / "topics.html")
 
     return app
 
