@@ -318,7 +318,7 @@ def test_desensitize_masks_phone_and_order_and_wx():
     assert desensitize("MH-LP100 怎么清洗") == "MH-LP100 怎么清洗"
 
 def test_desensitize_does_not_eat_long_number_substring():
-    assert "[手机号]" not in desensitize("订单 13812345678 到了吗")  # 长串先按单号处理
+    assert desensitize("订单 13812345678 到了吗") == "订单 [手机号] 到了吗"
 
 def test_dedupe_keeps_first_and_strips():
     out = dedupe([{"text": " a "}, {"text": "a"}, {"text": "b"}, {"text": ""}])
@@ -396,7 +396,7 @@ git commit -m "feat(ch10): 语料纯函数(脱敏/去重/分层划分/泄漏硬�
 [dependency-groups]
 ml = ["torch>=2.9,<2.10", "transformers>=5.22", "accelerate>=1.15",
       "scikit-learn>=1.9", "onnx>=1.23", "onnxruntime>=1.31",
-      "tokenizers>=0.23", "numpy>=2.5"]
+      "tokenizers>=0.23", "numpy>=2.4"]  # (2.5 需 Python≥3.12,项目承诺 ≥3.11)
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-cu126", group = "ml" }]

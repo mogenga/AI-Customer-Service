@@ -527,6 +527,7 @@ async def test_flywheel_model_from_settings(monkeypatch):
 @pytest.fixture
 async def clean_ch09_tables(session_factory):
     async with session_factory() as s:
+        await s.execute(text("DELETE FROM topic_classifications"))
         await s.execute(text("DELETE FROM low_confidence_questions"))
         await s.execute(text("DELETE FROM review_queue"))
         await s.commit()

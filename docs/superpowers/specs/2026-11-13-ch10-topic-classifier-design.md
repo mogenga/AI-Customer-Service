@@ -74,7 +74,7 @@
 `scripts/ch10/seed_pool.py`:17 类覆盖的候选问题表(约 50–60 条,含方言、错别字、多诉求句;刻意问知识库没有的政策细节),逐条向 `POST /api/chat` 发新会话(`user_id=ch10-seed`),解析 SSE 直到 `done`;每条发完按 `conversation_id` 查 `low_confidence_questions`,报告「落池 / 未落池」与原因;目标池内 ≥ 40 条真实问题(去重前),未达标就补问题再跑。脚本幂等性:重复跑会新增会话与池行,不删旧行;需要重置由人工清 `user_id LIKE 'ch10-seed%'` 的会话(fail-safe,不在脚本里删库)。
 
 **D3 归类文本取值**
-`COALESCE(review_queue.normalized_question, low_confidence_questions.original_question, raw_question)`:已归并的行用标准化问法,未归并用用户原话,再退回检索问法。`classify_run.json` 记录每条 `question_id → text → labels`,作为「分类器看到的文本」的审计快照(池行后续被归并时不改历史)。
+`COALESCE(review_queue.normalized_question, low_confidence_questions.original_question, raw_question)`:已归并的行用标准化问法,未归并用用户原话,再退回检索问法。`classify_run.json` 记录本轮聚合结果 `{ran_at, status, pending, written, counts, skipped}`(`counts` 是本次模型输出按类目的计数,非逐条问题明细),作为每轮归类的审计快照。
 
 **D4 语料四步与规模**
 流水线:`corpus_raw.jsonl`(捞池)→ `corpus_clean.jsonl`(脱敏 + 去重 + LLM 修错别字/格式,再 dedupe)→ `corpus_labeled.jsonl`(真实问题预标 + 模拟补足)→ `dataset/{train,val,test}.jsonl`。
@@ -123,7 +123,7 @@ FastAPI + onnxruntime + tokenizers(`scripts/ch10/serve.py`),**不 import torch /
 [dependency-groups]
 ml = ["torch>=2.9,<2.10", "transformers>=5.22", "accelerate>=1.15",
       "scikit-learn>=1.9", "onnx>=1.23", "onnxruntime>=1.31",
-      "tokenizers>=0.23", "numpy>=2.5"]
+      "tokenizers>=0.23", "numpy>=2.4"]  # (2.5 需 Python≥3.12,项目承诺 ≥3.11)
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-cu126", group = "ml" }]

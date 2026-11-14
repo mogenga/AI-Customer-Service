@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>主题分布</title>
+<style>
+  /* ── 参考系令牌(与 review.html 同一套:奶油纸底 + 墨线硬阴影 + 等宽字)── */
+  :root {
+    --ink: #2b2632; --fur: #ff9f57; --coral: #ff7a59; --cream: #fff6e6; --paper: #fffaf0;
+    --muted: #9b8f86; --error: #d6455a; --online: #5fcf6a; --sky: #7fc4e8; --violet: #b7a6ff;
+    --shadow: 4px 4px 0 var(--ink); --shadow-sm: 3px 3px 0 var(--ink); --shadow-lg: 8px 8px 0 var(--ink);
+    --orange: var(--fur); --orange-soft: #ffe3c7; --orange-mist: #fff1de;
+    --line: #e8dcc8; --white: var(--paper);
+    --ok: #2f8f3c; --warn: #b96b1f; --bad: var(--error);
+    --font: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+    --mono: var(--font);
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: var(--font); color: var(--ink); min-height: 100vh;
+    background-color: #f7d9a8;
+    background-image:
+      linear-gradient(rgba(43,38,50,0.05) 2px, transparent 2px),
+      linear-gradient(90deg, rgba(43,38,50,0.05) 2px, transparent 2px);
+    background-size: 24px 24px;
+    padding: 24px 16px;
+  }
+  .console { max-width: 1180px; margin: 0 auto; animation: pop 0.25s steps(4) both; }
+  @keyframes blink { 50% { opacity: 0; } }
+  @keyframes pop {
+    from { transform: translateY(8px); opacity: 0; }
+    to   { transform: translateY(0);   opacity: 1; }
+  }
+
+  header {
+    background: var(--cream); border: 4px solid var(--ink); box-shadow: var(--shadow-lg);
+    color: var(--ink); padding: 14px 18px; display: flex; align-items: center; gap: 14px;
+  }
+  .sprite { width: 40px; height: 40px; flex-shrink: 0; display: grid; place-items: center;
+            background: var(--paper); border: 2.5px solid var(--ink); font-size: 20px; }
+  .title-block { line-height: 1.2; }
+  .title-block h1 { font-size: 18px; font-weight: 700; letter-spacing: 1px; color: var(--ink); }
+  .title-block .sub { font-family: var(--mono); font-size: 10px; letter-spacing: 2px;
+                      color: var(--muted); margin-top: 3px; }
+  .header-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+
+  /* ── 顶部路由:五页互跳,当前页高亮 ── */
+  .nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .nav .back.active { background: var(--fur); font-weight: 700; box-shadow: none; transform: translate(2px, 2px); }
+  .back { font-family: var(--mono); font-size: 11px; letter-spacing: 1px; color: var(--ink);
+          text-decoration: none; border: 2.5px solid var(--ink); background: var(--paper);
+          padding: 5px 10px; box-shadow: 2px 2px 0 var(--ink); }
+  .back:hover { background: var(--fur); }
+  .back:active { transform: translate(2px, 2px); box-shadow: none; }
+
+  .live { display: flex; align-items: center; gap: 6px;
+          font-family: var(--mono); font-size: 10px; letter-spacing: 1px;
+          color: var(--ink); border: 2.5px solid var(--ink); background: var(--paper); padding: 4px 8px; }
+  .live .dot { width: 8px; height: 8px; background: var(--online); border: 1.5px solid var(--ink);
+               animation: blink 1s steps(2) infinite; }
+
+  @media (max-width: 720px) {
+    header { flex-wrap: wrap; row-gap: 8px; }
+    .nav { order: 3; width: 100%; }
+    .header-right { margin-left: 0; width: 100%; flex-wrap: wrap; }
+  }
+
+  main { padding: 18px 0 0; display: grid; gap: 16px; }
+
+  /* ── 统计卡行 ── */
+  .stats { display: flex; gap: 12px; flex-wrap: wrap; }
+  .stat {
+    background: var(--paper); border: 3px solid var(--ink); box-shadow: var(--shadow-sm);
+    padding: 10px 16px; min-width: 130px;
+  }
+  .stat .v { font-size: 24px; font-weight: 700; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .stat .k { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .stat.wide { flex: 1; }
+
+  /* ── 区块面板 ── */
+  section {
+    background: var(--cream); border: 4px solid var(--ink); box-shadow: var(--shadow);
+    padding: 14px 18px 18px;
+    animation: pop 0.18s steps(3) both;
+  }
+  section > h2 {
+    font-size: 14.5px; margin-bottom: 6px;
+    display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+  }
+  .num {
+    font-family: var(--mono); font-size: 13px; font-weight: 700;
+    color: var(--ink); background: var(--fur); border: 2.5px solid var(--ink);
+    padding: 1px 10px; letter-spacing: 1px; flex-shrink: 0;
+  }
+  section > .desc { font-size: 12.5px; color: #6d6478; line-height: 1.75; margin-bottom: 12px; }
+
+  .badge { display: inline-block; font-family: var(--mono); font-size: 11px; font-weight: 700;
+           padding: 1px 8px; border: 2.5px solid var(--ink); background: var(--paper); letter-spacing: 1px; }
+  .badge.blue   { background: var(--sky); }
+  .badge.orange { background: var(--fur); }
+
+  button {
+    font-family: var(--font); font-size: 13px; font-weight: 700; color: var(--ink);
+    background: var(--fur); border: 3px solid var(--ink); padding: 6px 14px; cursor: pointer;
+    box-shadow: var(--shadow-sm); letter-spacing: 1px;
+  }
+  button:hover { background: #ffb37a; }
+  button:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
+  button.ghost { background: var(--paper); }
+  button.ghost:hover { background: var(--cream); }
+
+  .empty { color: var(--muted); font-size: 12px; padding: 8px 2px; }
+  .err-banner {
+    display: none; font-family: var(--mono); font-size: 12px; color: #fff;
+    background: var(--error); border: 3px solid var(--ink); box-shadow: var(--shadow-sm);
+    padding: 8px 12px;
+  }
+  .err-banner.show { display: block; }
+
+  /* ── 条形图:每类一行 ── */
+  .chart { display: flex; flex-direction: column; gap: 7px; }
+  .trow {
+    display: grid; grid-template-columns: 92px 1fr 52px;
+    align-items: center; gap: 10px;
+    background: var(--paper); border: 3px solid var(--ink); box-shadow: var(--shadow-sm);
+    padding: 7px 10px;
+  }
+  .trow.top { background: var(--orange-mist); }
+  .trow .tname { font-size: 12.5px; font-weight: 700; white-space: nowrap; }
+  .trow.top .tname::after {
+    content: "TOP"; font-family: var(--mono); font-size: 9px; font-weight: 700;
+    margin-left: 6px; padding: 0 4px; border: 1.5px solid var(--ink); background: var(--coral);
+  }
+  .track { height: 20px; border: 2px solid var(--ink); background: var(--cream); position: relative; }
+  .fill {
+    height: 100%; background: var(--sky); border-right: 2px solid var(--ink);
+    min-width: 0; transition: width .2s steps(4);
+  }
+  .trow.top .fill { background: var(--fur); }
+  .trow .tcount { text-align: right; font-family: var(--mono); font-size: 14px; font-weight: 700;
+                  font-variant-numeric: tabular-nums; }
+  .samples { font-size: 11.5px; color: #6d6478; line-height: 1.6; margin-top: 3px; }
+  .samples .s { display: inline-block; margin-right: 10px; }
+
+  .foot { margin-top: 16px; text-align: center; font-family: var(--mono);
+          font-size: 11px; color: var(--muted); letter-spacing: .5px; }
+</style>
+</head>
+<body>
+<div class="console">
+  <header>
+    <div class="sprite">🧭</div>
+    <div class="title-block">
+      <h1>主题分布</h1>
+      <div class="sub">TOPIC DISTRIBUTION · 飞轮低置信度问题按 17 类归类的存量</div>
+    </div>
+    <div class="header-right">
+      <div class="live"><span class="dot"></span>TOPICS</div>
+      <button class="ghost" id="refresh" style="padding:5px 12px">刷新</button>
+      <nav class="nav" aria-label="页面导航">
+        <a class="back" href="/">对话</a>
+        <a class="back" href="/kb">知识库</a>
+        <a class="back" href="/rag-eval">评估</a>
+        <a class="back" href="/review">审核</a>
+        <a class="back active" href="/topics" aria-current="page">主题</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="err-banner" id="err"></div>
+
+    <div class="stats">
+      <div class="stat"><div class="v" id="st-total">-</div><div class="k">归类总量(条)</div></div>
+      <div class="stat"><div class="v" id="st-labels">-</div><div class="k">标签总出现次数</div></div>
+      <div class="stat wide"><div class="v" id="st-latest" style="font-size:15px">-</div>
+        <div class="k">最近归类时间</div></div>
+    </div>
+
+    <section>
+      <h2><span class="num">1</span>各类目问题量 <span class="badge orange">按数量降序</span></h2>
+      <div class="desc">
+        每根条是一类问题量,条长按最大值归一;第一名高亮标 TOP。多标签问题在它命中的每个类目下都计一次,
+        所以各条之和 = 标签总出现次数,可能大于归类总量。下方灰字是每类最多 3 条样例问题(按文本去重)。
+      </div>
+      <div class="chart" id="chart"><div class="empty">读取中…</div></div>
+    </section>
+  </main>
+
+  <div class="foot">数据源:/api/topics/distribution;空态时先起分类器(:8110)再跑 classify_pool</div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const API = "/api/topics/distribution";
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+function fmtTime(iso) {
+  if (!iso) return "—";
+  return iso.replace("T", " ");
+}
+
+function render(data) {
+  const classes = data.classes || [];
+  const total = data.total || 0;
+  const labelSum = classes.reduce((a, c) => a + (c.count || 0), 0);
+  $("st-total").textContent = total;
+  $("st-labels").textContent = labelSum;
+  $("st-latest").textContent = fmtTime(data.latest_classified_at);
+
+  const chart = $("chart");
+  if (total === 0 || labelSum === 0) {
+    chart.innerHTML = '<div class="empty">还没有归类结果。先起分类器(:8110),再跑 ' +
+      '<b>uv run python scripts/ch10/classify_pool.py --force</b></div>';
+    return;
+  }
+  const sorted = [...classes].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "zh"));
+  const max = Math.max(...sorted.map(c => c.count), 1);
+  chart.innerHTML = sorted.map((c, i) => {
+    const pct = Math.max(c.count > 0 ? 2 : 0, Math.round(c.count / max * 100));
+    const samples = (c.samples || []).filter(Boolean)
+      .map(s => `<span class="s">· ${escapeHtml(s)}</span>`).join("");
+    return `
+      <div>
+        <div class="trow ${i === 0 ? "top" : ""}">
+          <div class="tname">${escapeHtml(c.name)}</div>
+          <div class="track"><div class="fill" style="width:${pct}%"></div></div>
+          <div class="tcount">${c.count}</div>
+        </div>
+        ${samples ? `<div class="samples">${samples}</div>` : ""}
+      </div>`;
+  }).join("");
+}
+
+async function load() {
+  $("err").classList.remove("show");
+  try {
+    const r = await fetch(API, { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    render(await r.json());
+  } catch (e) {
+    $("err").textContent = "读取失败:" + e.message + "(接口未挂载或数据库不可用)";
+    $("err").classList.add("show");
+    $("chart").innerHTML = '<div class="empty">—</div>';
+  }
+}
+
+$("refresh").addEventListener("click", load);
+load();
+</script>
+</body>
+</html>
