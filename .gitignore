@@ -16,5 +16,7 @@ example/
 /data/ch10/checkpoints/
 /data/ch10/corpus_*.jsonl
 /data/ch10/dataset/
+# ch10 运行期抽审导出(用户审阅用,产物可随时重建)
+/data/ch10/sample_review.md
 
 面试/

@@ -123,7 +123,7 @@ FastAPI + onnxruntime + tokenizers(`scripts/ch10/serve.py`),**不 import torch /
 [dependency-groups]
 ml = ["torch>=2.9,<2.10", "transformers>=5.22", "accelerate>=1.15",
       "scikit-learn>=1.9", "onnx>=1.23", "onnxruntime>=1.31",
-      "tokenizers>=0.23", "numpy>=2.5"]
+      "tokenizers>=0.23", "numpy>=2.4"]  # (2.5 需 Python≥3.12,项目承诺 ≥3.11)
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-cu126", group = "ml" }]

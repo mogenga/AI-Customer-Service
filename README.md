@@ -183,9 +183,9 @@ uv run python scripts/ch10/classify_pool.py --force     # 凑够一批才归类,
 ```
 
 产物:`data/ch10/model/`(权重 + `threshold.json`)、`data/ch10/onnx/`(ONNX 服务产物)、
+`data/ch10/checkpoints/`、语料(`corpus_*.jsonl`)与数据集(`dataset/`),均不进 git;
 `data/ch10/reports/`(`train_log.json` / `eval_report.{md,json}` / `error_samples.md` /
-`export_report.json` / `classify_run.json`),均不进 git。语料与数据集在 `data/ch10/`
-(`corpus_*.jsonl` / `dataset/`),黄金样例、人工修正与 `reports/` 进 git。
+`export_report.json` / `classify_run.json`)与黄金样例、人工修正一起进 git。
 
 口径要点:
 - 权威类目表只有 `app/core/taxonomy.py` 一份(17 类,顺序即 label id);

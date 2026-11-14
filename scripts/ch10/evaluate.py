@@ -13,7 +13,9 @@
 - 混淆矩阵取 `multilabel_confusion_matrix`,逐类「一对一对其余」,[[tn, fp], [fn, tp]] 四列;
 - 浮点统一 round 4 位;md 与 json 由同一份四舍五入后的数值渲染,保证逐项一致;
 - 错例 = 预测集合 != 标准集合的每一句(集合相等即算对,双标签同理);方向:
-  只少预测 → 漏打;只多预测 → 多打;两者都有 → 错位,并逐条列出具体标签。
+  只少预测 → 漏打;只多预测 → 多打;两者都有 → 错位,并逐条列出具体标签;
+- 报告附语料构成(按 `corpus_labeled.jsonl` 的 origin + 补数文件反查,数据集只存 text/labels),
+  以及固定的「复核结论/标注争议」文字:重跑不改口径,数字与文字同源。
 """
 import json
 import sys
@@ -36,6 +38,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = REPO_ROOT / "data/ch10"
 MODEL_DIR = DATA_DIR / "model"
 TEST_PATH = DATA_DIR / "dataset/test.jsonl"
+CORPUS_PATH = DATA_DIR / "corpus_labeled.jsonl"
+SUPPLEMENT_PATH = DATA_DIR / "supplement_sizefit.jsonl"
 REPORTS_DIR = DATA_DIR / "reports"
 MD_PATH = REPORTS_DIR / "eval_report.md"
 JSON_PATH = REPORTS_DIR / "eval_report.json"
@@ -46,6 +50,21 @@ BATCH_SIZE = 32
 LABELS = list(range(NUM_CLASSES))
 DIRECTIONS = ("漏打", "多打", "错位")
 
+# 复核结论的固定文字:第 37 行的标注争议与「待用户裁定」口径,重跑必须原样携带。
+# 标准与预测都不改——看过预测再改测试集金标,与逆向工程不可区分。
+DISPUTED_INDEX = 37
+REVIEW_NOTES = """**标注争议(第 37 行)**:「猫窝想退了，退快弟费谁出啊？」标准 `[运费]`、预测 `[退换货, 运费]`,记为多打。
+按预标 prompt 自身规则(`scripts/ch10/prelabel.py:40-41`:先表达了要退、又问运费 → 标 `[退换货, 运费]`),
+模型读法站得住;语料惯例(3 条补数同型句也只标 `[运费]`)则支持标准。两种读法都有依据,
+本轮**刻意不改金标**(看过预测再改测试集标准,与逆向工程不可区分);标准与预测均保持提交原样,
+评测数字不变。
+
+**错例人工复核:待用户裁定。**"""
+DISPUTED_ROW_NOTE = """- 标注争议:本行标准 `[运费]`、预测 `[退换货, 运费]`,记为多打。按预标 prompt 自身规则
+  (`scripts/ch10/prelabel.py:40-41`:先表达了要退、又问运费 → 标 `[退换货, 运费]`),模型读法站得住;
+  语料惯例(3 条补数同型句也只标 `[运费]`)支持标准。两种读法都有依据,**本轮刻意不改金标**
+  (看过预测再改测试集标准,与逆向工程不可区分),标准与预测保持提交原样。"""
+
 
 def load_jsonl(path: Path) -> list[dict]:
     with path.open(encoding="utf-8") as handle:
@@ -54,6 +73,54 @@ def load_jsonl(path: Path) -> list[dict]:
 
 def load_threshold() -> dict:
     return json.loads((MODEL_DIR / "threshold.json").read_text(encoding="utf-8"))
+
+
+def corpus_composition() -> dict[str, Counter]:
+    """按 origin 统计 train/val/test 的语料构成。
+
+    数据集只存 `{text,labels}`,origin 需反查:`corpus_labeled.jsonl` 里有的按 pool/simulated 记;
+    补数文件里有的记 supplement(补数只进 train);其余(只在 train 出现)即增强变体。
+    """
+    corpus_origin = {row["text"]: row.get("origin", "")
+                     for row in load_jsonl(CORPUS_PATH)}
+    supplement = ({row["text"] for row in load_jsonl(SUPPLEMENT_PATH)}
+                  if SUPPLEMENT_PATH.is_file() else set())
+    known = {"pool", "simulated"}
+    composition: dict[str, Counter] = {}
+    for split in ("train", "val", "test"):
+        counts: Counter = Counter()
+        for row in load_jsonl(DATA_DIR / "dataset" / f"{split}.jsonl"):
+            text = row["text"]
+            if corpus_origin.get(text) in known:
+                counts[corpus_origin[text]] += 1
+            elif text in supplement:
+                counts["supplement"] += 1
+            else:
+                counts["augmented"] += 1
+        composition[split] = counts
+    return composition
+
+
+def render_composition(composition: dict[str, Counter]) -> list[str]:
+    """渲染语料构成段:三份各自的 origin 分布 + 合成占比与泛化提示(spec §9 要求)。"""
+    lines = ["", "## 语料构成", ""]
+    for split in ("train", "val", "test"):
+        counts = composition[split]
+        total = sum(counts.values())
+        parts = " + ".join(f"{name} {counts.get(name, 0)}"
+                           for name in ("pool", "simulated", "augmented", "supplement")
+                           if counts.get(name, 0))
+        lines.append(f"- {split}:{total} = {parts}")
+    test_counts = composition["test"]
+    test_total = sum(test_counts.values())
+    synthetic = test_counts.get("simulated", 0)
+    share = synthetic / test_total if test_total else 0.0
+    lines += [
+        "",
+        f"测试集约 {share:.0%} 为与预标同源的 LLM 合成样本;该 F1 是合成同分布上的分数,"
+        "不能当作线上泛化能力。",
+    ]
+    return lines
 
 
 def multi_hot(rows: list[dict]) -> np.ndarray:
@@ -160,7 +227,7 @@ def build_report(rows: list[dict], gold: np.ndarray, pred: np.ndarray,
 
 
 def render_markdown(report: dict, device: str, val_micro_f1: float,
-                    fallback_rows: int) -> str:
+                    fallback_rows: int, composition: dict[str, Counter]) -> str:
     counts = Counter(error["direction"] for error in report["errors"])
     lines = [
         "# ch10 测试集评测报告",
@@ -188,6 +255,9 @@ def render_markdown(report: dict, device: str, val_micro_f1: float,
         "`apply_threshold`(过线即命中 + 全不过线取 argmax 兜底);",
         f"- 本次测试集上兜底从未触发(全不过线的行数为 {fallback_rows}),所以两数差异来自"
         " val/test 数据差异,不是兜底造成的口径差。",
+    ]
+    lines += render_composition(composition)
+    lines += [
         "",
         "## 每类指标",
         "",
@@ -214,9 +284,11 @@ def render_markdown(report: dict, device: str, val_micro_f1: float,
         "",
         "## 复核结论",
         "",
-        f"待人工复核(错例 {len(report['errors'])} 条:漏打 {counts.get('漏打', 0)} / "
+        f"错例 {len(report['errors'])} 条:漏打 {counts.get('漏打', 0)} / "
         f"多打 {counts.get('多打', 0)} / 错位 {counts.get('错位', 0)},"
-        "逐条清单见 `data/ch10/reports/error_samples.md`)。",
+        "逐条清单见 `data/ch10/reports/error_samples.md`。",
+        "",
+        REVIEW_NOTES,
         "",
     ]
     return "\n".join(lines)
@@ -261,6 +333,8 @@ def render_error_markdown(report: dict) -> str:
                 f"- 标签差异:{';'.join(detail)}",
                 "",
             ]
+            if error["index"] == DISPUTED_INDEX:
+                lines += [DISPUTED_ROW_NOTE, ""]
     return "\n".join(lines)
 
 
@@ -316,12 +390,15 @@ def main() -> int:
     gold = multi_hot(rows)
     report = build_report(rows, gold, pred, threshold)
 
+    composition = corpus_composition()
     print_summary(report)
     print(f"全不过线(apply_threshold 兜底触发)的行数 = {fallback_rows}")
+    for split, counts in composition.items():
+        print(f"{split} 语料构成:{dict(counts)}")
 
     write_json_atomic(JSON_PATH, report)
     write_text_atomic(MD_PATH, render_markdown(report, device_label, val_micro_f1,
-                                               fallback_rows))
+                                               fallback_rows, composition))
     write_text_atomic(ERRORS_PATH, render_error_markdown(report))
     print(f"\n产物:{MD_PATH}")
     print(f"      {JSON_PATH}")

@@ -1,6 +1,6 @@
 # ch10 测试集评测报告
 
-- 评测时间:2026-11-14T09:35:39
+- 评测时间:2026-11-14T12:05:37
 - 测试集:`data/ch10/dataset/test.jsonl`,96 条
 - 阈值:0.3(来自 `data/ch10/model/threshold.json`,预测用 `inference_lib.apply_threshold`)
 - 设备:cuda(NVIDIA GeForce RTX 4060 Laptop GPU)
@@ -17,6 +17,14 @@
 - val micro-F1 0.9541 来自训练期阈值扫描:原始 `probs >= t`、不套空标签兜底;
 - test micro-F1 0.9662 是线上口径:`apply_threshold`(过线即命中 + 全不过线取 argmax 兜底);
 - 本次测试集上兜底从未触发(全不过线的行数为 0),所以两数差异来自 val/test 数据差异,不是兜底造成的口径差。
+
+## 语料构成
+
+- train:1579 = pool 39 + simulated 739 + augmented 777 + supplement 24
+- val:96 = pool 4 + simulated 92
+- test:96 = pool 7 + simulated 89
+
+测试集约 93% 为与预标同源的 LLM 合成样本;该 F1 是合成同分布上的分数,不能当作线上泛化能力。
 
 ## 每类指标
 
@@ -66,4 +74,12 @@
 
 ## 复核结论
 
-待人工复核(错例 6 条:漏打 4 / 多打 1 / 错位 1,逐条清单见 `data/ch10/reports/error_samples.md`)。
+错例 6 条:漏打 4 / 多打 1 / 错位 1,逐条清单见 `data/ch10/reports/error_samples.md`。
+
+**标注争议(第 37 行)**:「猫窝想退了，退快弟费谁出啊？」标准 `[运费]`、预测 `[退换货, 运费]`,记为多打。
+按预标 prompt 自身规则(`scripts/ch10/prelabel.py:40-41`:先表达了要退、又问运费 → 标 `[退换货, 运费]`),
+模型读法站得住;语料惯例(3 条补数同型句也只标 `[运费]`)则支持标准。两种读法都有依据,
+本轮**刻意不改金标**(看过预测再改测试集标准,与逆向工程不可区分);标准与预测均保持提交原样,
+评测数字不变。
+
+**错例人工复核:待用户裁定。**
