@@ -1,8 +1,8 @@
-# tests/test_ch10_inference_lib.py
-"""ch10 推理纯函数:阈值应用与空标签兜底(无网络、无 DB、无 torch)。"""
+# tests/test_classifier_inference_lib.py
+"""推理纯函数:阈值应用与空标签兜底(无网络、无 DB、无 torch)。"""
 import numpy as np
 
-from scripts.ch10.inference_lib import apply_threshold
+from scripts.classifier.inference_lib import apply_threshold
 
 def test_threshold_marks_all_above():
     probs = np.array([[0.9, 0.2, 0.8], [0.1, 0.1, 0.1]])

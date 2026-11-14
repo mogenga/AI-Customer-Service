@@ -1,7 +1,7 @@
-# scripts/ch10/build_corpus.py
-"""ch10 语料流水线:捞取 → 清洗 → 预标 → 模拟补足 → 抽审导出。
+# scripts/classifier/build_corpus.py
+"""语料流水线:捞取 → 清洗 → 预标 → 模拟补足 → 抽审导出。
 
-用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python scripts/ch10/build_corpus.py
+用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python scripts/classifier/build_corpus.py
 前置: MySQL 可用(ch02 池表有低置信问题);本地模型网关(LLM_BASE_URL,默认 127.0.0.1:8788)
       可用;Task 6 的黄金样例闸已通过,预标 prompt 口径稳定。
 退出码: 0 = 四份产物落盘、每个类目的标签计数 ≥ TARGET_PER_CLASS,且模拟样本提到本店
@@ -27,7 +27,7 @@
 5. 抽审:sample_review.md = 真实池全量(清洗+预标后)+ 每类模拟抽 5 条(seed=42),
    格式「问题 → 标签」;头部带语料指纹(排序文本 SHA-256 前 12 位),指纹对不上即过期抽审。
    文件只导出待审样本,**用户未审 ≠ 已通过**。
-6. 人工修正入口:`data/ch10/label_overrides.jsonl` 存在时,按 `text` 精确覆盖标签
+6. 人工修正入口:`data/classifier/label_overrides.jsonl` 存在时,按 `text` 精确覆盖标签
    (越界标签丢弃),覆盖后的标签参与模拟补足的计数;在落盘前生效。
 
 重跑安全:四份产物一律原子覆盖写(`.tmp` + `replace`),不追加;重跑即全量重建。
@@ -47,7 +47,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
 
-# 脚本在 scripts/ch10/ 下直接运行时 sys.path[0] 是 scripts/ch10/,手动把仓库根加进来
+# 脚本在 scripts/classifier/ 下直接运行时 sys.path[0] 是 scripts/classifier/,手动把仓库根加进来
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.core.config import get_settings  # noqa: E402
@@ -55,11 +55,11 @@ from app.core.llm import get_chat_model  # noqa: E402
 from app.core.taxonomy import TOPIC_NAMES, terminology_table  # noqa: E402
 from app.db.engine import create_db_engine, create_session_factory  # noqa: E402
 from app.repositories.topic_classifications import TopicClassificationsRepo  # noqa: E402
-from scripts.ch10.corpus_lib import dedupe, desensitize  # noqa: E402
-from scripts.ch10.prelabel import prelabel_batch  # noqa: E402
+from scripts.classifier.corpus_lib import dedupe, desensitize  # noqa: E402
+from scripts.classifier.prelabel import prelabel_batch  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = REPO_ROOT / "data/ch10"
+DATA_DIR = REPO_ROOT / "data/classifier"
 RAW_PATH = DATA_DIR / "corpus_raw.jsonl"
 CLEAN_PATH = DATA_DIR / "corpus_clean.jsonl"
 LABELED_PATH = DATA_DIR / "corpus_labeled.jsonl"
@@ -435,7 +435,7 @@ def _review_text(labeled: list[dict], overrides: dict[str, list[str]],
                    f"{no_kb_no_bare}/{sim_n} 条({no_kb_no_bare / sim_n:.1%},靠冻干/逗留棒/项圈等上榜)"
                    if sim_n else "- 窄口径核对:无模拟样本")
     lines = [
-        "# ch10 语料抽审(待用户审阅)",
+        "# 语料抽审(待用户审阅)",
         "",
         f"- 生成时间:{time.strftime('%Y-%m-%d %H:%M:%S')}",
         f"- 语料指纹:{_corpus_stamp(labeled)}(排序后全部文本的 SHA-256 前 12 位;"

@@ -92,7 +92,7 @@ class Settings(BaseSettings):
     # 待引入更强的证据充分性信号后重校准。
     evidence_confidence_threshold: float = 0.5
     flywheel_model: str = ""                 # 飞轮标准化/查重模型;空 → 取 llm_model(spec D13)
-    # ch10 主题分类器推理服务地址(旁路:实时对话主链路不调用它;验收面板的试分类经此代理)
+    # 主题分类器推理服务地址(旁路:实时对话主链路不调用它;验收面板的试分类经此代理)
     classifier_url: str = "http://127.0.0.1:8110"
     # Langfuse 自部署观测(T10):三键齐才启用,空 key 一律 disabled(不构造、不挂回调、不 import)
     langfuse_public_key: str = ""

@@ -1,4 +1,4 @@
-# scripts/ch10/validate_golden.py
+# scripts/classifier/validate_golden.py
 """黄金样例闸:30 条手写样例逐条预标,预测标签集合 == 标准集合 才算过。
 
 替代 TDD 的 Prompt 验证步(spec D5):通过率 ≥ 80%(24/30)放行批量预标,
@@ -8,7 +8,7 @@
 因为字面铁律是「一个不多一个不少」,只有严格判定才能测出这条铁律守没守住。
 调用一律 temperature=0(提取/预标必须确定性,spec §5.3 同款口径)。
 
-用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python scripts/ch10/validate_golden.py
+用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python scripts/classifier/validate_golden.py
 退出码: 0 = 通过率 ≥ 80%;1 = 不达标(打印每条失败的标准 vs 预测,便于改 prompt)。
 """
 import asyncio
@@ -16,16 +16,16 @@ import json
 import sys
 from pathlib import Path
 
-# 脚本在 scripts/ch10/ 下直接运行时 sys.path[0] 是 scripts/ch10/,手动把仓库根加进来
+# 脚本在 scripts/classifier/ 下直接运行时 sys.path[0] 是 scripts/classifier/,手动把仓库根加进来
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.core.config import get_settings  # noqa: E402
 from app.core.llm import get_chat_model  # noqa: E402
 from app.core.taxonomy import TOPIC_NAMES  # noqa: E402
-from scripts.ch10.prelabel import prelabel_batch  # noqa: E402
+from scripts.classifier.prelabel import prelabel_batch  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-GOLDEN_PATH = REPO_ROOT / "data/ch10/golden_samples.jsonl"
+GOLDEN_PATH = REPO_ROOT / "data/classifier/golden_samples.jsonl"
 EXPECTED_COUNT = 30
 PASS_MIN = 24                       # 30 × 80% = 24
 CONCURRENCY = 4

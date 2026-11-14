@@ -1,10 +1,10 @@
-# scripts/ch10/train.py
-"""ch10 全参微调:hfl/chinese-roberta-wwm-ext → 17 类多标签主题分类器。
+# scripts/classifier/train.py
+"""全参微调:hfl/chinese-roberta-wwm-ext → 17 类多标签主题分类器。
 
-用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run --group ml python scripts/ch10/train.py
-前置: data/ch10/dataset/{train,val}.jsonl 已由 build_dataset.py 产出;基座权重已在 HF 本地缓存。
-产出: data/ch10/model/{config.json,model.safetensors,tokenizer*,threshold.json}、
-      data/ch10/reports/train_log.json、data/ch10/checkpoints/checkpoint-*(运行期,可删)。
+用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run --group ml python scripts/classifier/train.py
+前置: data/classifier/dataset/{train,val}.jsonl 已由 build_dataset.py 产出;基座权重已在 HF 本地缓存。
+产出: data/classifier/model/{config.json,model.safetensors,tokenizer*,threshold.json}、
+      data/classifier/reports/train_log.json、data/classifier/checkpoints/checkpoint-*(运行期,可删)。
 退出码: 0 = 权重/tokenizer/阈值/训练日志全部落盘且阈值扫描自洽;非 0 = 任一步异常(不吞)。
 
 口径(spec D8 + §8 阈值扫描裁定):
@@ -40,13 +40,13 @@ from transformers import (  # noqa: E402
     default_data_collator,
 )
 
-# 脚本在 scripts/ch10/ 下直接运行时 sys.path[0] 是 scripts/ch10/,手动把仓库根加进来
+# 脚本在 scripts/classifier/ 下直接运行时 sys.path[0] 是 scripts/classifier/,手动把仓库根加进来
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.core.taxonomy import ID2LABEL, LABEL2ID, NUM_CLASSES  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = REPO_ROOT / "data/ch10"
+DATA_DIR = REPO_ROOT / "data/classifier"
 DATASET_DIR = DATA_DIR / "dataset"
 MODEL_DIR = DATA_DIR / "model"
 REPORTS_DIR = DATA_DIR / "reports"

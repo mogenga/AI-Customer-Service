@@ -1,5 +1,5 @@
 # app/repositories/topic_classifications.py
-"""ch10 归类结果表:旁路批处理只追加不覆盖,同一个问题归过一次就跳过。只说 SQL 不说业务。"""
+"""归类结果表:旁路批处理只追加不覆盖,同一个问题归过一次就跳过。只说 SQL 不说业务。"""
 from datetime import datetime
 
 from sqlalchemy import func, select

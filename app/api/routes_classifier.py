@@ -1,8 +1,8 @@
-# app/api/routes_ch10.py
-"""ch10 分类器验收面板 API(只读产物 + 试分类代理)。
+# app/api/routes_classifier.py
+"""分类器验收面板 API(只读产物 + 试分类代理)。
 
 设计口径(与 /api/rag-eval 同款「产物唯一真相」):
-- `GET /overview` 读 `data/ch10/reports/*.json` 与 `data/ch10/dataset/*.jsonl`,原样透出并带
+- `GET /overview` 读 `data/classifier/reports/*.json` 与 `data/classifier/dataset/*.jsonl`,原样透出并带
   `present` 标记;任何指标不在 web 层重算。产物缺失 → 该块 `present=False` + `hint`(页面画
   「还没跑过」而不是白屏,也不诱导读者把「没跑过」读成「没过线」)。
 - `POST /classify` 把单句/多句转给 :8110 推理服务;服务地址经 `settings.classifier_url`。
@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 from app.core.config import Settings
 
-DATA_DIR = Path("data/ch10")
+DATA_DIR = Path("data/classifier")
 REPORTS_DIR = DATA_DIR / "reports"
 DATASET_DIR = DATA_DIR / "dataset"
 
@@ -31,10 +31,10 @@ REPORT_FILES = {
     "classify": "classify_run.json",
 }
 _HINTS = {
-    "eval": "先跑:uv run --group ml python scripts/ch10/evaluate.py",
-    "train": "先跑:uv run --group ml python scripts/ch10/train.py",
-    "export": "先跑:uv run --group ml python scripts/ch10/export_onnx.py",
-    "classify": "先跑:uv run python scripts/ch10/classify_pool.py --force",
+    "eval": "先跑:uv run --group ml python scripts/classifier/evaluate.py",
+    "train": "先跑:uv run --group ml python scripts/classifier/train.py",
+    "export": "先跑:uv run --group ml python scripts/classifier/export_onnx.py",
+    "classify": "先跑:uv run python scripts/classifier/classify_pool.py --force",
 }
 
 
@@ -57,9 +57,9 @@ def _count_lines(path: Path) -> int:
         return 0
 
 
-def create_ch10_router(settings: Settings, *, reports_dir: Path = REPORTS_DIR,
+def create_classifier_router(settings: Settings, *, reports_dir: Path = REPORTS_DIR,
                        dataset_dir: Path = DATASET_DIR, client=None) -> APIRouter:
-    router = APIRouter(prefix="/api/ch10")
+    router = APIRouter(prefix="/api/classifier")
 
     @router.get("/overview")
     async def overview() -> dict:
@@ -98,6 +98,6 @@ def create_ch10_router(settings: Settings, *, reports_dir: Path = REPORTS_DIR,
         except Exception as exc:  # noqa: BLE001 — 旁路:统一转 503 可读提示
             raise HTTPException(
                 503, f"分类器服务不可用({settings.classifier_url}):{exc};"
-                     f"先起服务 uv run --group ml python scripts/ch10/serve.py") from exc
+                     f"先起服务 uv run --group ml python scripts/classifier/serve.py") from exc
 
     return router

@@ -1,9 +1,9 @@
-# scripts/ch10/export_onnx.py
-"""ch10 ONNX 导出与 torch/onnxruntime 预测一致性校验。
+# scripts/classifier/export_onnx.py
+"""ONNX 导出与 torch/onnxruntime 预测一致性校验。
 
-用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run --group ml python scripts/ch10/export_onnx.py
-前置: data/ch10/model/(Task 9 权重 + tokenizer + threshold.json)、data/ch10/dataset/test.jsonl。
-产出: data/ch10/onnx/{model.onnx,tokenizer.json,threshold.json}、data/ch10/reports/export_report.json
+用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run --group ml python scripts/classifier/export_onnx.py
+前置: data/classifier/model/(Task 9 权重 + tokenizer + threshold.json)、data/classifier/dataset/test.jsonl。
+产出: data/classifier/onnx/{model.onnx,tokenizer.json,threshold.json}、data/classifier/reports/export_report.json
       (报告原子写)。
 退出码: 0 = 导出成功且测试集 torch/onnxruntime 预测完全一致;非 0 = 导出失败或存在不一致。
 
@@ -33,13 +33,13 @@ import torch
 from torch import nn
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-# 脚本在 scripts/ch10/ 下直接运行时 sys.path[0] 是 scripts/ch10/,手动把仓库根加进来
+# 脚本在 scripts/classifier/ 下直接运行时 sys.path[0] 是 scripts/classifier/,手动把仓库根加进来
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from scripts.ch10.inference_lib import apply_threshold  # noqa: E402
+from scripts.classifier.inference_lib import apply_threshold  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = REPO_ROOT / "data/ch10"
+DATA_DIR = REPO_ROOT / "data/classifier"
 MODEL_DIR = DATA_DIR / "model"
 ONNX_DIR = DATA_DIR / "onnx"
 ONNX_PATH = ONNX_DIR / "model.onnx"

@@ -203,7 +203,7 @@
     </section>
   </main>
 
-  <div class="foot">数据源:/api/kb/stats · /api/review/* · /api/topics/distribution · /api/ch10/overview · /api/rag-eval</div>
+  <div class="foot">数据源:/api/kb/stats · /api/review/* · /api/topics/distribution · /api/classifier/overview · /api/rag-eval</div>
 </div>
 
 <script>
@@ -252,11 +252,11 @@ async function load() {
   const failures = [];
 
   // 并行取数:一个接口挂不影响其它卡片(各自 catch)
-  const [kb, queue, topics, ch10, rag, runs, cost, lf] = await Promise.all([
+  const [kb, queue, topics, classifier, rag, runs, cost, lf] = await Promise.all([
     jget("/api/kb/stats").catch(() => null),
     jget("/api/review/queue?status=" + encodeURIComponent("待审") + "&page_size=1").catch(() => null),
     jget("/api/topics/distribution").catch(() => null),
-    jget("/api/ch10/overview").catch(() => null),
+    jget("/api/classifier/overview").catch(() => null),
     jget("/api/rag-eval").catch(() => null),
     jget("/api/review/eval-runs?limit=6").catch(() => null),
     jget("/api/review/intent-cost").catch(() => null),
@@ -265,11 +265,11 @@ async function load() {
   if (!kb) failures.push("kb");
   if (!queue) failures.push("review");
   if (!topics) failures.push("topics");
-  if (!ch10) failures.push("ch10");
+  if (!classifier) failures.push("classifier");
   if (!rag) failures.push("rag-eval");
   if (!cost) failures.push("intent-cost");
 
-  const evalRep = ch10 && ch10.reports ? ch10.reports.eval : null;
+  const evalRep = classifier && classifier.reports ? classifier.reports.eval : null;
   const f1 = evalRep && evalRep.present ? evalRep.micro.f1 : null;
   const lastRun = runs && runs.items && runs.items[0];
   const tokens7d = ((cost && cost.items) || []).reduce((a, x) => a + (x.tokens || 0), 0);
@@ -326,8 +326,8 @@ async function load() {
     kvs: evalRep && evalRep.present
       ? [[f4(f1), "micro-F1"], [(evalRep.errors || []).length, "错例"]]
       : [["—", "报告缺失"]],
-    note: ch10 ? "试分类需 :8110 推理服务在线" : "",
-    dead: !ch10,
+    note: classifier ? "试分类需 :8110 推理服务在线" : "",
+    dead: !classifier,
   }));
   cards.push(card({
     icon: "🔭", name: "观测与成本",

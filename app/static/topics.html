@@ -257,7 +257,7 @@ function render(data) {
   const chart = $("chart");
   if (total === 0 || labelSum === 0) {
     chart.innerHTML = '<div class="empty">还没有归类结果。先起分类器(:8110),再跑 ' +
-      '<b>uv run python scripts/ch10/classify_pool.py --force</b></div>';
+      '<b>uv run python scripts/classifier/classify_pool.py --force</b></div>';
     return;
   }
   const sorted = [...classes].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "zh"));

@@ -1,5 +1,5 @@
-# scripts/ch10/inference_lib.py
-"""ch10 推理纯函数:阈值应用与空标签兜底。
+# scripts/classifier/inference_lib.py
+"""推理纯函数:阈值应用与空标签兜底。
 
 契约:
 - `probs` 为 17 个类目各自独立的 sigmoid 概率矩阵,形状 `(n, k)`,

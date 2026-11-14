@@ -1,10 +1,10 @@
-# scripts/ch10/classify_pool.py
-"""ch10 旁路批量归类:捞未归类池行 → 一次 POST :8110/classify → 单事务写 topic_classifications。
+# scripts/classifier/classify_pool.py
+"""旁路批量归类:捞未归类池行 → 一次 POST :8110/classify → 单事务写 topic_classifications。
 
-用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python scripts/ch10/classify_pool.py
+用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python scripts/classifier/classify_pool.py
         可选 --min-batch(默认 10)/--force(不足也跑)/--service(默认 http://127.0.0.1:8110)。
-      在仓库根目录执行;每次跑都原子写 data/ch10/reports/classify_run.json。
-前置: 推理服务已起(uv run --group ml python scripts/ch10/serve.py,探活 GET /healthz);
+      在仓库根目录执行;每次跑都原子写 data/classifier/reports/classify_run.json。
+前置: 推理服务已起(uv run --group ml python scripts/classifier/serve.py,探活 GET /healthz);
       MySQL 可用且 topic_classifications 表已建。
 退出码: 0 = done / empty(池内没有未归类行)/ below_batch(待归类不足 --min-batch,提示加 --force);
        1 = 服务异常、返回条数与请求不等或写报告失败(重跑安全:已归类行不再捞,唯一键幂等)。
@@ -27,7 +27,7 @@ from pathlib import Path
 
 import httpx
 
-# 脚本在 scripts/ch10/ 下直接运行时 sys.path[0] 是 scripts/ch10/,手动把仓库根加进来
+# 脚本在 scripts/classifier/ 下直接运行时 sys.path[0] 是 scripts/classifier/,手动把仓库根加进来
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.core.config import get_settings  # noqa: E402
@@ -35,7 +35,7 @@ from app.db.engine import create_db_engine, create_session_factory  # noqa: E402
 from app.repositories.topic_classifications import TopicClassificationsRepo  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-REPORT_DIR = REPO_ROOT / "data/ch10/reports"
+REPORT_DIR = REPO_ROOT / "data/classifier/reports"
 
 
 async def classify_batch(client, service: str, texts: list[str]) -> list[dict]:
@@ -96,7 +96,7 @@ async def _run(session_factory, client, *, service: str, min_batch: int, force: 
 
 async def run(session_factory, *, service: str = "http://127.0.0.1:8110", min_batch: int = 10,
               force: bool = False, client=None,
-              report_dir: Path = Path("data/ch10/reports")) -> dict:
+              report_dir: Path = Path("data/classifier/reports")) -> dict:
     """跑一轮批量归类,返回并落盘 `{ran_at, status, pending, written, counts, skipped}`。
 
     status:empty(没有待归类文本,含全为空白的情况)/ below_batch(不足 min_batch 且未 force,
@@ -112,7 +112,7 @@ async def run(session_factory, *, service: str = "http://127.0.0.1:8110", min_ba
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="ch10 旁路批量归类(捞未归类池行 → 调服务 → 写表)")
+    parser = argparse.ArgumentParser(description="旁路批量归类(捞未归类池行 → 调服务 → 写表)")
     parser.add_argument("--min-batch", type=int, default=10,
                         help="待归类少于此数且无 --force 时不跑(默认 10)")
     parser.add_argument("--force", action="store_true", help="不足 --min-batch 也照跑")

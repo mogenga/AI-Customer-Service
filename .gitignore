@@ -10,13 +10,13 @@ example/
 /data/rag_eval.json
 # ch07 运行期文件日志(LOG_FILE 缺省 log/app.log,setup_logging 自动建目录)
 /log/
-# ch10 训练数据与模型产物(语料/划分/权重/ONNX 均运行期生成,不入库)
-/data/ch10/model/
-/data/ch10/onnx/
-/data/ch10/checkpoints/
-/data/ch10/corpus_*.jsonl
-/data/ch10/dataset/
-# ch10 运行期抽审导出(用户审阅用,产物可随时重建)
-/data/ch10/sample_review.md
+# 分类器训练数据与模型产物(语料/划分/权重/ONNX 均运行期生成,不入库)
+/data/classifier/model/
+/data/classifier/onnx/
+/data/classifier/checkpoints/
+/data/classifier/corpus_*.jsonl
+/data/classifier/dataset/
+# 分类器运行期抽审导出(用户审阅用,产物可随时重建)
+/data/classifier/sample_review.md
 
 面试/

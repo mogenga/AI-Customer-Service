@@ -128,7 +128,7 @@ def test_ch09_review_queue_and_eval_run_orm_columns():
 
 
 def test_topic_classification_columns_match_ddl():
-    """ch10.sql 权威:列集、question_id 唯一(uk_question_id:同一个问题只归一次类)。"""
+    """sql/topics.sql 权威:列集、question_id 唯一(uk_question_id:同一个问题只归一次类)。"""
     from app.db.models import TopicClassificationORM
 
     assert TopicClassificationORM.__tablename__ == "topic_classifications"

@@ -1,9 +1,9 @@
-# tests/test_ch10_topics_api.py
-"""主题分布 API(ch10 T15):17 类问题量 + 样例,空表全零。
+# tests/test_classifier_topics_api.py
+"""主题分布 API():17 类问题量 + 样例,空表全零。
 
 路由级测试:直挂 create_topics_router + ASGITransport 同事件循环(同 test_review_api 惯例)。
 警告:本文件会清空 topic_classifications / low_confidence_questions / review_queue(演示池),
-对演示库慎跑(同 test_ch10_topics_repo 的提醒)。
+对演示库慎跑(同 test_classifier_topics_repo 的提醒)。
 """
 import httpx
 import pytest

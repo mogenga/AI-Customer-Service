@@ -1,8 +1,8 @@
-# scripts/ch10/serve.py
-"""ch10 主题分类轻推理服务:GET /healthz 探活 + POST /classify 多标签分类,监听 127.0.0.1:8110。
+# scripts/classifier/serve.py
+"""主题分类轻推理服务:GET /healthz 探活 + POST /classify 多标签分类,监听 127.0.0.1:8110。
 
-用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run --group ml python scripts/ch10/serve.py
-前置: data/ch10/onnx/{model.onnx,tokenizer.json,threshold.json}(Task 12 导出产物)。
+用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run --group ml python scripts/classifier/serve.py
+前置: data/classifier/onnx/{model.onnx,tokenizer.json,threshold.json}(Task 12 导出产物)。
 起停: 前台阻塞运行,日志打到控制台;Ctrl+C 停止,或 taskkill /PID <pid> /T /F。
       探活 GET /healthz;分类 POST /classify,body {"texts": ["..."]}。
 
@@ -28,14 +28,14 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 from tokenizers import Tokenizer
 
-# 脚本在 scripts/ch10/ 下直接运行时 sys.path[0] 是 scripts/ch10/,手动把仓库根加进来
+# 脚本在 scripts/classifier/ 下直接运行时 sys.path[0] 是 scripts/classifier/,手动把仓库根加进来
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.core.taxonomy import TOPIC_NAMES  # noqa: E402
-from scripts.ch10.inference_lib import apply_threshold  # noqa: E402
+from scripts.classifier.inference_lib import apply_threshold  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-ONNX_DIR = REPO_ROOT / "data/ch10/onnx"
+ONNX_DIR = REPO_ROOT / "data/classifier/onnx"
 MODEL_PATH = ONNX_DIR / "model.onnx"
 TOKENIZER_PATH = ONNX_DIR / "tokenizer.json"
 THRESHOLD_PATH = ONNX_DIR / "threshold.json"
@@ -50,7 +50,7 @@ def require_file(path: Path) -> Path:
     if not path.is_file():
         raise FileNotFoundError(
             f"缺少推理所需文件:{path};"
-            "先跑 uv run --group ml python scripts/ch10/export_onnx.py 生成 data/ch10/onnx/"
+            "先跑 uv run --group ml python scripts/classifier/export_onnx.py 生成 data/classifier/onnx/"
         )
     return path
 
@@ -63,7 +63,7 @@ session = ort.InferenceSession(str(require_file(MODEL_PATH)),
 threshold = float(
     json.loads(require_file(THRESHOLD_PATH).read_text(encoding="utf-8"))["threshold"])
 
-app = FastAPI(title="ch10 topic classifier")
+app = FastAPI(title="topic classifier")
 
 
 def classify(texts: list[str]) -> list[dict]:

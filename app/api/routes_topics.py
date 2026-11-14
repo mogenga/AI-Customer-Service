@@ -1,5 +1,5 @@
 # app/api/routes_topics.py
-"""主题分布只读接口(ch10 T15):17 类问题量 + 每类样例,供 /topics 页渲染。
+"""主题分布只读接口():17 类问题量 + 每类样例,供 /topics 页渲染。
 
 一次 `list_all_with_text()` 全捞(数据量小),Python 侧按 `TOPIC_NAMES` 聚合,不写
 MySQL JSON 函数:多标签行每个命中类各计一次;同文本在同类的多条只计一次样例

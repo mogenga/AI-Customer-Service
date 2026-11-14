@@ -1,14 +1,14 @@
-# scripts/ch10/seed_pool.py
-"""ch10 灌池脚本(真实链路):17 类种子问题逐一走 POST /api/chat,统计落池行。
+# scripts/classifier/seed_pool.py
+"""灌池脚本(真实链路):17 类种子问题逐一走 POST /api/chat,统计落池行。
 
-用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python scripts/ch10/seed_pool.py --target 40
-      可选 --base-url(默认 http://127.0.0.1:8000)/--user-id(默认 ch10-seed)/--only-class。
+用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python scripts/classifier/seed_pool.py --target 40
+      可选 --base-url(默认 http://127.0.0.1:8000)/--user-id(默认 classifier-seed)/--only-class。
 前置: 应用服务已在 --base-url 运行(uv run uvicorn app.main:app --port 8000),
       MySQL/Milvus/本地模型网关可用;知识库已建好。本脚本只读池表,不删任何行。
 退出码: 0 = 池内新增达到 --target;1 = 种子问题全部发完仍未达标(打印未落池清单与原因)。
 
 设计要点(为什么这么问、为什么这么判):
-- 每条问题缺省 conversation_id → 新建会话,user_id 固定 ch10-seed 便于回溯;会话之间
+- 每条问题缺省 conversation_id → 新建会话,user_id 固定 classifier-seed 便于回溯;会话之间
   无历史,落池行按 conversation_id = int(meta.conversation_id) 精确归属,不靠文本猜。
 - 图按意图分流:商品咨询/其他走知识路(检索闸 → 零召回/低分落池,图级证据闸 → 低分落池),
   退款退货/售后走售后子流程(政策口径最终也汇入检索闸);物流/订单走业务 Agent
@@ -23,7 +23,7 @@
   真实低置信度样本,只是原因为「自评」。
 - 发送顺序按类目轮转(每轮 17 类各一条),达标提前停时各类覆盖尽量均匀;
   种子清单自检 17 类每类 ≥3 条,不合规在发第一条请求前就抛。
-- 不删行、不改行:重跑只是新增会话与新行;启动时只统计既有 ch10-seed 行作为基线。
+- 不删行、不改行:重跑只是新增会话与新行;启动时只统计既有 classifier-seed 行作为基线。
 - 顺序发送:本地模型网关单节点,并发会把每轮拖到更久;每轮 10-40s 属正常。
 """
 import argparse
@@ -37,7 +37,7 @@ from pathlib import Path
 import httpx
 from sqlalchemy import text
 
-# 脚本在 scripts/ch10/ 下直接运行时 sys.path[0] 是 scripts/ch10/,手动把仓库根加进来
+# 脚本在 scripts/classifier/ 下直接运行时 sys.path[0] 是 scripts/classifier/,手动把仓库根加进来
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.core.config import get_settings  # noqa: E402
@@ -45,9 +45,9 @@ from app.core.taxonomy import TOPIC_NAMES  # noqa: E402
 from app.db.engine import create_db_engine  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-REPORT_PATH = REPO_ROOT / "data/ch10/seed_pool_report.json"
+REPORT_PATH = REPO_ROOT / "data/classifier/seed_pool_report.json"
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
-DEFAULT_USER_ID = "ch10-seed"
+DEFAULT_USER_ID = "classifier-seed"
 
 # 17 类 × 3 条起(共 51+)。问法按「政策/商品知识」口径——见模块 docstring 的分流说明。
 # 带「方言」「错别字」「多诉求」标记的约各占 10-15%,贴近真实用户原话(也是训练语料风格)。
@@ -203,7 +203,7 @@ async def _pool_rows(engine, conversation_id: str) -> list[dict]:
 
 
 async def _count_seed_rows(engine, user_id: str) -> int:
-    """既有 ch10-seed 行数(含历史轮次),启动时统计作基线,不删不改。"""
+    """既有 classifier-seed 行数(含历史轮次),启动时统计作基线,不删不改。"""
     async with engine.connect() as conn:
         result = await conn.execute(
             text("SELECT COUNT(*) FROM low_confidence_questions lc "
@@ -349,7 +349,7 @@ async def run(args) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="ch10 灌池脚本(真实 /api/chat 链路)")
+    parser = argparse.ArgumentParser(description="灌池脚本(真实 /api/chat 链路)")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--target", type=int, default=40)
     parser.add_argument("--user-id", default=DEFAULT_USER_ID)

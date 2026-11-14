@@ -1,8 +1,8 @@
-# scripts/ch10/build_dataset.py
-"""ch10 数据集划分与训练集增强:970 条语料 → 80/10/10 三份 + 仅训练集扩 1 个变体。
+# scripts/classifier/build_dataset.py
+"""数据集划分与训练集增强:970 条语料 → 80/10/10 三份 + 仅训练集扩 1 个变体。
 
-用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python scripts/ch10/build_dataset.py
-前置: data/ch10/corpus_labeled.jsonl 已由 build_corpus.py 产出;本地模型网关可用。
+用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run python scripts/classifier/build_dataset.py
+前置: data/classifier/corpus_labeled.jsonl 已由 build_corpus.py 产出;本地模型网关可用。
 退出码: 0 = 三份数据集落盘、无泄漏、17 类在 val/test 各至少 1 条、增强失败率 ≤20%;
         1 = 增强失败率 >20%(网关不可用/大面积失败,此时不落盘,避免残缺数据被下游误用)
             或泄漏/类目缺失(不静默通过)。
@@ -32,17 +32,17 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
 
-# 脚本在 scripts/ch10/ 下直接运行时 sys.path[0] 是 scripts/ch10/,手动把仓库根加进来
+# 脚本在 scripts/classifier/ 下直接运行时 sys.path[0] 是 scripts/classifier/,手动把仓库根加进来
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.core.config import get_settings  # noqa: E402
 from app.core.llm import get_chat_model  # noqa: E402
 from app.core.taxonomy import TOPIC_NAMES  # noqa: E402
-from scripts.ch10.build_corpus import apply_overrides, load_overrides  # noqa: E402
-from scripts.ch10.corpus_lib import assert_no_leak, dedupe, split_dataset  # noqa: E402
+from scripts.classifier.build_corpus import apply_overrides, load_overrides  # noqa: E402
+from scripts.classifier.corpus_lib import assert_no_leak, dedupe, split_dataset  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = REPO_ROOT / "data/ch10"
+DATA_DIR = REPO_ROOT / "data/classifier"
 LABELED_PATH = DATA_DIR / "corpus_labeled.jsonl"
 SUPPLEMENT_PATH = DATA_DIR / "supplement_sizefit.jsonl"
 DATASET_DIR = DATA_DIR / "dataset"

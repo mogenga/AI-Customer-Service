@@ -1,7 +1,7 @@
-# tests/test_ch10_corpus_lib.py
-"""ch10 语料纯函数:脱敏/去重/分层划分/泄漏硬闸(无网络、无 DB、无 LLM)。"""
+# tests/test_classifier_corpus_lib.py
+"""语料纯函数:脱敏/去重/分层划分/泄漏硬闸(无网络、无 DB、无 LLM)。"""
 from app.core.taxonomy import TOPIC_NAMES
-from scripts.ch10.corpus_lib import assert_no_leak, dedupe, desensitize, split_dataset
+from scripts.classifier.corpus_lib import assert_no_leak, dedupe, desensitize, split_dataset
 
 def test_desensitize_masks_phone_and_order_and_wx():
     assert desensitize("我手机13812345678,订单号2026111200012345") == \

@@ -1,5 +1,5 @@
-# scripts/ch10/prelabel.py
-"""ch10 批量预标:一句话 → 多标签主题(17 类,标签必须取术语表原文)。
+# scripts/classifier/prelabel.py
+"""批量预标:一句话 → 多标签主题(17 类,标签必须取术语表原文)。
 
 Prompt 写死四件事(缺一条都会让预标噪声放大,黄金样例闸会直接把关):
 1. 完整 17 类术语表(直接吃 `terminology_table()`,不在本文件手抄类目名);
@@ -20,7 +20,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
 
-# 脚本在 scripts/ch10/ 下直接运行时 sys.path[0] 是 scripts/ch10/,手动把仓库根加进来
+# 脚本在 scripts/classifier/ 下直接运行时 sys.path[0] 是 scripts/classifier/,手动把仓库根加进来
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.core.taxonomy import TOPIC_NAMES, terminology_table  # noqa: E402

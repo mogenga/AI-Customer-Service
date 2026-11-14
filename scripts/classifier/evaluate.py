@@ -1,9 +1,9 @@
-# scripts/ch10/evaluate.py
-"""ch10 留出测试集评测:每类 P/R/F1/support、micro/macro、混淆矩阵与错例清单。
+# scripts/classifier/evaluate.py
+"""留出测试集评测:每类 P/R/F1/support、micro/macro、混淆矩阵与错例清单。
 
-用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run --group ml python scripts/ch10/evaluate.py
-前置: data/ch10/model/(Task 9 落盘的最优权重 + threshold.json)、data/ch10/dataset/test.jsonl。
-产出: data/ch10/reports/eval_report.{md,json}、data/ch10/reports/error_samples.md(均原子写)。
+用法: NO_PROXY='*' no_proxy='*' PYTHONIOENCODING=utf-8 uv run --group ml python scripts/classifier/evaluate.py
+前置: data/classifier/model/(Task 9 落盘的最优权重 + threshold.json)、data/classifier/dataset/test.jsonl。
+产出: data/classifier/reports/eval_report.{md,json}、data/classifier/reports/error_samples.md(均原子写)。
 退出码: 0 = 三份产物落盘;非 0 = 任一步异常(不吞)。
 
 口径:
@@ -28,14 +28,14 @@ import torch
 from sklearn.metrics import multilabel_confusion_matrix, precision_recall_fscore_support
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-# 脚本在 scripts/ch10/ 下直接运行时 sys.path[0] 是 scripts/ch10/,手动把仓库根加进来
+# 脚本在 scripts/classifier/ 下直接运行时 sys.path[0] 是 scripts/classifier/,手动把仓库根加进来
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.core.taxonomy import LABEL2ID, NUM_CLASSES, TOPIC_NAMES  # noqa: E402
-from scripts.ch10.inference_lib import apply_threshold  # noqa: E402
+from scripts.classifier.inference_lib import apply_threshold  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = REPO_ROOT / "data/ch10"
+DATA_DIR = REPO_ROOT / "data/classifier"
 MODEL_DIR = DATA_DIR / "model"
 TEST_PATH = DATA_DIR / "dataset/test.jsonl"
 CORPUS_PATH = DATA_DIR / "corpus_labeled.jsonl"
@@ -54,14 +54,14 @@ DIRECTIONS = ("漏打", "多打", "错位")
 # 标准与预测都不改——看过预测再改测试集金标,与逆向工程不可区分。
 DISPUTED_INDEX = 37
 REVIEW_NOTES = """**标注争议(第 37 行)**:「猫窝想退了，退快弟费谁出啊？」标准 `[运费]`、预测 `[退换货, 运费]`,记为多打。
-按预标 prompt 自身规则(`scripts/ch10/prelabel.py:40-41`:先表达了要退、又问运费 → 标 `[退换货, 运费]`),
+按预标 prompt 自身规则(`scripts/classifier/prelabel.py:40-41`:先表达了要退、又问运费 → 标 `[退换货, 运费]`),
 模型读法站得住;语料惯例(3 条补数同型句也只标 `[运费]`)则支持标准。两种读法都有依据,
 本轮**刻意不改金标**(看过预测再改测试集标准,与逆向工程不可区分);标准与预测均保持提交原样,
 评测数字不变。
 
 **错例人工复核:待用户裁定。**"""
 DISPUTED_ROW_NOTE = """- 标注争议:本行标准 `[运费]`、预测 `[退换货, 运费]`,记为多打。按预标 prompt 自身规则
-  (`scripts/ch10/prelabel.py:40-41`:先表达了要退、又问运费 → 标 `[退换货, 运费]`),模型读法站得住;
+  (`scripts/classifier/prelabel.py:40-41`:先表达了要退、又问运费 → 标 `[退换货, 运费]`),模型读法站得住;
   语料惯例(3 条补数同型句也只标 `[运费]`)支持标准。两种读法都有依据,**本轮刻意不改金标**
   (看过预测再改测试集标准,与逆向工程不可区分),标准与预测保持提交原样。"""
 
@@ -230,11 +230,11 @@ def render_markdown(report: dict, device: str, val_micro_f1: float,
                     fallback_rows: int, composition: dict[str, Counter]) -> str:
     counts = Counter(error["direction"] for error in report["errors"])
     lines = [
-        "# ch10 测试集评测报告",
+        "# 测试集评测报告",
         "",
         f"- 评测时间:{report['ran_at']}",
-        f"- 测试集:`data/ch10/dataset/test.jsonl`,{report['test_size']} 条",
-        f"- 阈值:{report['threshold']}(来自 `data/ch10/model/threshold.json`,"
+        f"- 测试集:`data/classifier/dataset/test.jsonl`,{report['test_size']} 条",
+        f"- 阈值:{report['threshold']}(来自 `data/classifier/model/threshold.json`,"
         "预测用 `inference_lib.apply_threshold`)",
         f"- 设备:{device}",
         "",
@@ -286,7 +286,7 @@ def render_markdown(report: dict, device: str, val_micro_f1: float,
         "",
         f"错例 {len(report['errors'])} 条:漏打 {counts.get('漏打', 0)} / "
         f"多打 {counts.get('多打', 0)} / 错位 {counts.get('错位', 0)},"
-        "逐条清单见 `data/ch10/reports/error_samples.md`。",
+        "逐条清单见 `data/classifier/reports/error_samples.md`。",
         "",
         REVIEW_NOTES,
         "",
@@ -298,7 +298,7 @@ def render_error_markdown(report: dict) -> str:
     errors = report["errors"]
     counts = Counter(error["direction"] for error in errors)
     lines = [
-        "# ch10 测试集错例清单",
+        "# 测试集错例清单",
         "",
         "**错例人工复核:待用户裁定。**",
         "",

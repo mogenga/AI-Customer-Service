@@ -208,7 +208,7 @@
     <div class="sprite">🧪</div>
     <div class="title-block">
       <h1>分类器验收</h1>
-      <div class="sub">CH10 ACCEPTANCE · 训练曲线 / 阈值 / 每类指标 / 混淆矩阵 / 错例 / 试分类</div>
+      <div class="sub">CLASSIFIER ACCEPTANCE · 训练曲线 / 阈值 / 每类指标 / 混淆矩阵 / 错例 / 试分类</div>
     </div>
     <div class="header-right">
       <div class="live" id="svc"><span class="dot"></span><span id="svc-text">CLS</span></div>
@@ -285,12 +285,12 @@
     </section>
   </main>
 
-  <div class="foot">数据源:/api/ch10/overview(只读 data/ch10/reports 产物)与 /api/ch10/classify(代理推理服务)</div>
+  <div class="foot">数据源:/api/classifier/overview(只读 data/classifier/reports 产物)与 /api/classifier/classify(代理推理服务)</div>
 </div>
 
 <script>
 const $ = id => document.getElementById(id);
-const API = "/api/ch10";
+const API = "/api/classifier";
 
 function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({
