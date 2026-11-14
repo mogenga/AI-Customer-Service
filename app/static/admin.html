@@ -43,7 +43,7 @@
   .nav .back.active { background: var(--fur); font-weight: 700; box-shadow: none; transform: translate(2px, 2px); }
   .back { font-family: var(--mono); font-size: 11px; letter-spacing: 1px; color: var(--ink);
           text-decoration: none; border: 2.5px solid var(--ink); background: var(--paper);
-          padding: 5px 10px; box-shadow: 2px 2px 0 var(--ink); }
+          padding: 5px 10px; box-shadow: 2px 2px 0 var(--ink); cursor: pointer; }
   .back:hover { background: var(--fur); }
   .back:active { transform: translate(2px, 2px); box-shadow: none; }
   .live { display: flex; align-items: center; gap: 6px;
@@ -60,10 +60,9 @@
   main { padding: 18px 0 0; display: grid; gap: 16px; }
   .stats { display: flex; gap: 12px; flex-wrap: wrap; }
   .stat { background: var(--paper); border: 3px solid var(--ink); box-shadow: var(--shadow-sm);
-          padding: 10px 16px; min-width: 130px; flex: 1; }
+          padding: 10px 16px; min-width: 128px; flex: 1; }
   .stat .v { font-size: 24px; font-weight: 700; font-family: var(--mono); font-variant-numeric: tabular-nums; }
   .stat .k { font-size: 11px; color: var(--muted); margin-top: 2px; }
-  .stat .v.ok { color: var(--ok); } .stat .v.warn { color: var(--coral); }
 
   section { background: var(--cream); border: 4px solid var(--ink); box-shadow: var(--shadow);
             padding: 14px 18px 18px; }
@@ -77,7 +76,6 @@
   .badge.green { background: var(--online); } .badge.red { background: var(--error); color: #fff; }
   .badge.gray { color: var(--muted); border-color: var(--muted); }
 
-  /* ── 模块卡网格 ── */
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(268px, 1fr)); gap: 14px; }
   .card {
     display: flex; flex-direction: column; gap: 8px;
@@ -91,14 +89,19 @@
                 border: 2px solid var(--ink); background: var(--cream); font-size: 14px; flex-shrink: 0; }
   .card .name { font-size: 13.5px; font-weight: 700; }
   .card .go { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--muted); }
-  .card .kv { display: flex; gap: 12px; flex-wrap: wrap; }
-  .card .kv .item { min-width: 78px; }
+  .card .kv { display: flex; gap: 14px; flex-wrap: wrap; }
+  .card .kv .item { min-width: 74px; }
   .card .kv .v { font-family: var(--mono); font-size: 17px; font-weight: 700;
                  font-variant-numeric: tabular-nums; }
   .card .kv .k { font-size: 10.5px; color: var(--muted); }
   .card .note { font-size: 11.5px; color: #6d6478; line-height: 1.6; }
   .card.dead { opacity: .62; }
   .card.dead:hover { opacity: 1; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; background: var(--paper); }
+  th, td { border: 2px solid var(--ink); padding: 4px 8px; text-align: left; }
+  thead th { background: var(--fur); font-family: var(--mono); font-size: 11px; letter-spacing: 1px; white-space: nowrap; }
+  td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
   .empty { color: var(--muted); font-size: 12px; padding: 6px 0; }
   .err-banner { display: none; font-family: var(--mono); font-size: 12px; color: #fff;
@@ -119,14 +122,9 @@
     </div>
     <div class="header-right">
       <div class="live"><span class="dot"></span>ADMIN</div>
-      <button class="back" id="refresh" style="cursor:pointer;font-family:var(--font)">刷新</button>
+      <a class="back" id="refresh">刷新</a>
       <nav class="nav" aria-label="页面导航">
         <a class="back" href="/">对话</a>
-        <a class="back" href="/kb">知识库</a>
-        <a class="back" href="/rag-eval">评估</a>
-        <a class="back" href="/review">审核</a>
-        <a class="back" href="/topics">主题</a>
-        <a class="back" href="/acceptance">验收</a>
         <a class="back active" href="/admin" aria-current="page">后台</a>
       </nav>
     </div>
@@ -137,8 +135,8 @@
 
     <div class="stats">
       <div class="stat"><div class="v" id="st-chunks">-</div><div class="k">知识块(MySQL / Milvus)</div></div>
+      <div class="stat"><div class="v" id="st-vector">-</div><div class="k">待向量化</div></div>
       <div class="stat"><div class="v" id="st-pending">-</div><div class="k">飞轮待审</div></div>
-      <div class="stat"><div class="v" id="st-pool">-</div><div class="k">低置信度池</div></div>
       <div class="stat"><div class="v" id="st-tc">-</div><div class="k">主题已归类</div></div>
       <div class="stat"><div class="v" id="st-f1">-</div><div class="k">分类器测试集 micro-F1</div></div>
     </div>
@@ -153,6 +151,12 @@
       <h2><span class="num">2</span>主题分布速览 <span class="badge orange" id="topic-total">-</span></h2>
       <div class="desc">17 类中问题量前 5,完整分布与样例见 <a href="/topics" style="color:inherit">/topics</a>。</div>
       <div id="top-topics"><div class="empty">读取中…</div></div>
+    </section>
+
+    <section>
+      <h2><span class="num">3</span>近 7 天意图 token <span class="badge blue" id="cost-total">-</span></h2>
+      <div class="desc">按意图统计 token 消耗(数据取自 Langfuse),前 5 行;明细见 <a href="/review" style="color:inherit">/review</a> 的意图成本区块。</div>
+      <div id="top-cost"><div class="empty">读取中…</div></div>
     </section>
   </main>
 
@@ -173,102 +177,151 @@ async function jget(url) {
   return r.json();
 }
 const f4 = v => (typeof v === "number" ? v.toFixed(4) : "—");
+const kilo = v => (typeof v === "number" ? (v / 1000).toFixed(1) + "k" : "—");
 
-function card({ icon, name, href, kvs, note, dead }) {
-  return `<a class="card ${dead ? "dead" : ""}" href="${href}">
-    <div class="head"><span class="icon">${icon}</span><span class="name">${name}</span>
-      <span class="go">${dead ? "离线" : "进入 →"}</span></div>
-    <div class="kv">${kvs.map(([v, k]) => `<div class="item"><div class="v">${v}</div><div class="k">${k}</div></div>`).join("")}</div>
-    ${note ? `<div class="note">${note}</div>` : ""}
-  </a>`;
+function card({ icon, name, href, kvs, note, dead, external }) {
+  const tgt = external ? ' target="_blank" rel="noopener noreferrer"' : "";
+  return '<a class="card ' + (dead ? "dead" : "") + '" href="' + href + '"' + tgt + '>' +
+    '<div class="head"><span class="icon">' + icon + '</span><span class="name">' + name + '</span>' +
+      '<span class="go">' + (dead ? "离线" : (external ? "新窗口 ↗" : "进入 →")) + '</span></div>' +
+    '<div class="kv">' + kvs.map(([v, k]) =>
+      '<div class="item"><div class="v">' + v + '</div><div class="k">' + k + '</div></div>').join("") + '</div>' +
+    (note ? '<div class="note">' + note + '</div>' : "") +
+  '</a>';
+}
+
+function barTable(rows, color) {
+  const max = Math.max(...rows.map(r => r.value), 1);
+  return '<table><thead><tr><th>' + rows[0].head + '</th><th>条形</th>' +
+    '<th class="num">' + rows[0].unit + '</th>' + (rows[0].extraHead ? '<th class="num">' + rows[0].extraHead + '</th>' : '') +
+    '</tr></thead><tbody>' + rows.map(r =>
+      '<tr><td>' + escapeHtml(r.name) + '</td>' +
+      '<td><div style="height:14px;border:2px solid var(--ink);background:var(--cream)">' +
+        '<div style="height:100%;width:' + Math.round(r.value / max * 100) + '%;background:' + color +
+        ';border-right:2px solid var(--ink)"></div></div></td>' +
+      '<td class="num">' + r.label + '</td>' +
+      (r.extra != null ? '<td class="num">' + r.extra + '</td>' : '') +
+      '</tr>').join("") + '</tbody></table>';
 }
 
 async function load() {
   $("err").classList.remove("show");
   const failures = [];
 
-  // 知识库
-  let kb = null;
-  try { kb = await jget("/api/kb/stats"); } catch { failures.push("kb"); }
-  $("st-chunks").textContent = kb ? `${kb.chunks} / ${kb.milvus_count}` : "—";
+  // 并行取数:一个接口挂不影响其它卡片(各自 catch)
+  const [kb, queue, topics, ch10, rag, runs, cost, lf] = await Promise.all([
+    jget("/api/kb/stats").catch(() => null),
+    jget("/api/review/queue?status=" + encodeURIComponent("待审") + "&page_size=1").catch(() => null),
+    jget("/api/topics/distribution").catch(() => null),
+    jget("/api/ch10/overview").catch(() => null),
+    jget("/api/rag-eval").catch(() => null),
+    jget("/api/review/eval-runs?limit=6").catch(() => null),
+    jget("/api/review/intent-cost").catch(() => null),
+    jget("/api/review/langfuse").catch(() => null),
+  ]);
+  if (!kb) failures.push("kb");
+  if (!queue) failures.push("review");
+  if (!topics) failures.push("topics");
+  if (!ch10) failures.push("ch10");
+  if (!rag) failures.push("rag-eval");
+  if (!cost) failures.push("intent-cost");
 
-  // 飞轮待审
-  let queue = null;
-  try { queue = await jget("/api/review/queue?status=" + encodeURIComponent("待审") + "&page_size=1"); }
-  catch { failures.push("review"); }
-  const pending = queue ? queue.total : "—";
-  $("st-pending").textContent = pending;
+  const evalRep = ch10 && ch10.reports ? ch10.reports.eval : null;
+  const f1 = evalRep && evalRep.present ? evalRep.micro.f1 : null;
+  const lastRun = runs && runs.items && runs.items[0];
+  const tokens7d = ((cost && cost.items) || []).reduce((a, x) => a + (x.tokens || 0), 0);
 
-  // 主题分布
-  let topics = null;
-  try { topics = await jget("/api/topics/distribution"); } catch { failures.push("topics"); }
-  const tc = topics ? topics.total : "—";
-  $("st-tc").textContent = tc;
-  $("topic-total").textContent = topics ? `${topics.total} 条已归类` : "无数据";
-
-  // ch10 验收
-  let ch10 = null;
-  try { ch10 = await jget("/api/ch10/overview"); } catch { failures.push("ch10"); }
-  const evalRep = ch10?.reports?.eval;
-  const f1 = evalRep?.present ? evalRep.micro?.f1 : null;
+  $("st-chunks").textContent = kb ? kb.chunks + " / " + kb.milvus_count : "—";
+  $("st-vector").textContent = kb ? kb.pending : "—";
+  $("st-pending").textContent = queue ? queue.total : "—";
+  $("st-tc").textContent = topics ? topics.total : "—";
   $("st-f1").textContent = f1 != null ? f4(f1) : "—";
+  $("topic-total").textContent = topics ? topics.total + " 条已归类" : "无数据";
 
-  // 低置信度池(借 overview 无池数,用 ch10 classify pending + 归类数近似? 改为直接读 review? );
-  // 池数没有只读接口,用 classify 报告里最近一次的 pending 与 written 展示
-  const cls = ch10?.reports?.classify;
-  $("st-pool").textContent = cls?.present ? (cls.pending ?? "—") : "—";
-
-  // 卡片
+  // ── 模块卡 ──
   const cards = [];
   cards.push(card({
     icon: "📚", name: "知识库", href: "/kb",
-    kvs: kb ? [[kb.chunks, "知识块"], [kb.milvus_count, "Milvus"], [kb.pending, "待向量化"]] : [["—", "接口不可用"]],
+    kvs: kb ? [[kb.chunks, "知识块"], [kb.milvus_count, "Milvus"], [kb.pending, "待向量化"]]
+            : [["—", "接口不可用"]],
     note: kb ? (kb.consistent ? "MySQL 与 Milvus 计数一致" : "计数不一致,建议重建") : "",
     dead: !kb,
   }));
   cards.push(card({
     icon: "📊", name: "RAG 评估", href: "/rag-eval",
-    kvs: [["查看", "四策略报告"], ["台账", "编造个案"]],
-    note: "报告为 ch04 评估产物,可就地重跑",
+    kvs: rag && rag.present
+      ? [[f4(rag.kpis.best_mrr), "最佳 MRR"], [f4(rag.kpis.answer_coverage), "答案覆盖"],
+         [rag.meta.n_samples, "评估题数"]]
+      : [["—", "报告缺失"]],
+    note: rag && rag.present
+      ? "最佳策略 " + escapeHtml(rag.kpis.best_mrr_strategy || "—") +
+        " · " + escapeHtml(rag.meta.generated_at || "")
+      : "",
+    dead: !(rag && rag.present),
   }));
   cards.push(card({
-    icon: "🗂️", name: "飞轮待审队列", href: "/review",
-    kvs: queue ? [[queue.total, "待审"]] : [["—", "接口不可用"]],
-    note: queue ? "含评估趋势与意图成本" : "", dead: !queue,
+    icon: "🗂️", name: "飞轮待审", href: "/review",
+    kvs: queue ? [[queue.total, "待审"], [lastRun ? lastRun.dataset_size : "—", "最近评估题数"]]
+               : [["—", "接口不可用"]],
+    note: lastRun
+      ? "最近一轮 " + escapeHtml(lastRun.created_at || "") +
+        (lastRun.declining && lastRun.declining.length
+          ? " · 下滑 " + escapeHtml(lastRun.declining.join(" / ")) : " · 无下滑")
+      : "",
+    dead: !queue,
   }));
   cards.push(card({
     icon: "🧭", name: "主题分布", href: "/topics",
-    kvs: topics ? [[topics.total, "已归类"], [topics.classes.filter(c => c.count > 0).length, "有数据类目"]] : [["—", "接口不可用"]],
-    note: topics ? "最近归类 " + (topics.latest_classified_at || "—") : "", dead: !topics,
+    kvs: topics
+      ? [[topics.total, "已归类"], [topics.classes.filter(c => c.count > 0).length, "有数据类目"]]
+      : [["—", "接口不可用"]],
+    note: topics ? "最近归类 " + escapeHtml(topics.latest_classified_at || "—") : "",
+    dead: !topics,
   }));
   cards.push(card({
     icon: "🧪", name: "分类器验收", href: "/acceptance",
-    kvs: evalRep?.present ? [[f4(f1), "micro-F1"], [(evalRep.errors || []).length, "错例"]] : [["—", "报告缺失"]],
-    note: ch10 ? "试分类需 :8110 推理服务在线" : "", dead: !ch10,
+    kvs: evalRep && evalRep.present
+      ? [[f4(f1), "micro-F1"], [(evalRep.errors || []).length, "错例"]]
+      : [["—", "报告缺失"]],
+    note: ch10 ? "试分类需 :8110 推理服务在线" : "",
+    dead: !ch10,
   }));
-  let lf = null;
-  try { lf = await jget("/api/review/langfuse"); } catch { /* 接口不可用即视为未配置 */ }
   cards.push(card({
-    icon: "🔭", name: "Langfuse 观测", href: lf?.configured ? lf.url : "/review",
-    kvs: lf?.configured ? [["trace", "全链路"], ["成本", "按意图"]] : [["未配置", "LANGFUSE_*"]],
-    note: lf?.configured ? "新窗口打开观测界面" : "未配置三键时入口指向审核页的意图成本区块",
+    icon: "🔭", name: "观测与成本",
+    href: lf && lf.configured ? lf.url : "/review",
+    external: !!(lf && lf.configured),
+    kvs: [[tokens7d ? kilo(tokens7d) : "—", "7 天 tokens"],
+          [((cost && cost.items) || []).reduce((a, x) => a + (x.count || 0), 0) || "—", "调用次数"]],
+    note: lf && lf.configured
+      ? "新窗口打开 Langfuse"
+      : "未配置 LANGFUSE_*:明细表在 /review 的意图成本区块",
+    dead: !cost,
   }));
   $("cards").innerHTML = cards.join("");
 
-  // 主题前 5
+  // ── 主题前 5 ──
   if (topics && topics.classes) {
-    const sorted = [...topics.classes].sort((a, b) => b.count - a.count).slice(0, 5);
-    const max = Math.max(...sorted.map(c => c.count), 1);
-    $("top-topics").innerHTML = `<table>
-      <thead><tr><th>类目</th><th>条形</th><th class="num">数量</th></tr></thead>
-      <tbody>${sorted.map(c => `<tr>
-        <td>${escapeHtml(c.name)}</td>
-        <td><div style="height:14px;border:2px solid var(--ink);background:var(--cream)">
-          <div style="height:100%;width:${Math.round(c.count / max * 100)}%;background:var(--sky);border-right:2px solid var(--ink)"></div>
-        </div></td>
-        <td class="num">${c.count}</td></tr>`).join("")}</tbody></table>`;
+    const rows = topics.classes.slice()
+      .sort((a, b) => b.count - a.count).slice(0, 5)
+      .map(c => ({ head: "类目", unit: "数量", name: c.name, value: c.count, label: c.count }));
+    $("top-topics").innerHTML = barTable(rows, "var(--sky)");
   } else {
     $("top-topics").innerHTML = '<div class="empty">主题分布接口不可用</div>';
+  }
+
+  // ── 意图 token 前 5 ──
+  const costItems = ((cost && cost.items) || []).slice()
+    .sort((a, b) => b.tokens - a.tokens).slice(0, 5);
+  $("cost-total").textContent = cost ? kilo(tokens7d) + " tokens / 7 天" : "不可用";
+  if (costItems.length) {
+    const rows = costItems.map(x => ({
+      head: "意图", unit: "tokens", extraHead: "次数",
+      name: x.intent, value: x.tokens,
+      label: x.tokens.toLocaleString(), extra: x.count,
+    }));
+    $("top-cost").innerHTML = barTable(rows, "var(--violet)");
+  } else {
+    $("top-cost").innerHTML = '<div class="empty">意图成本接口不可用(检查 LANGFUSE_* 配置)</div>';
   }
 
   if (failures.length) {
