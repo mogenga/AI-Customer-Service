@@ -7,7 +7,7 @@
 前置: 推理服务已起(uv run --group ml python scripts/ch10/serve.py,探活 GET /healthz);
       MySQL 可用且 topic_classifications 表已建。
 退出码: 0 = done / empty(池内没有未归类行)/ below_batch(待归类不足 --min-batch,提示加 --force);
-       1 = 服务异常或返回条数与请求不等(不写库,排查后原样重跑)。
+       1 = 服务异常、返回条数与请求不等或写报告失败(重跑安全:已归类行不再捞,唯一键幂等)。
 
 口径(为什么这么判):
 - 文本三级回退与空文本排除由仓储 `list_unclassified` 负责;仓储只排严格空串 "",
@@ -83,12 +83,13 @@ async def _run(session_factory, client, *, service: str, min_batch: int, force: 
                        written=0, counts={}, skipped=skipped)
 
     results = await classify_batch(client, service, [row["text"] for row in sendable])
+    # 先统标签再写库:坏 results(缺 labels 等)在 commit 之前就炸,不会出现「已写库却报失败」
+    counts = dict(Counter(label for result in results for label in result["labels"]))
     async with session_factory() as session:
         written = await TopicClassificationsRepo(session).insert_many([
             {"question_id": row["question_id"], "labels": result["labels"]}
             for row, result in zip(sendable, results, strict=True)
         ])
-    counts = dict(Counter(label for result in results for label in result["labels"]))
     return _finish(report_dir, ran_at=ran_at, status="done", pending=len(rows),
                    written=written, counts=counts, skipped=skipped)
 
@@ -129,8 +130,9 @@ def main() -> int:
 
     try:
         report = asyncio.run(_main())
-    except Exception as exc:  # noqa: BLE001 — 服务异常/条数不等统一非零退出,零写入
-        print(f"归类失败(未写库,排查后原样重跑):{type(exc).__name__}: {exc}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 — 服务异常/条数不等/写报告失败统一非零退出
+        print(f"归类失败:{type(exc).__name__}: {exc};若异常发生在写库之后,数据库可能已有本批"
+              "结果,重跑是安全的(唯一键幂等)", file=sys.stderr)
         return 1
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if report["status"] == "below_batch":

@@ -105,21 +105,23 @@ async def test_run_skips_blank_text_rows(clean_ch10_tables, tmp_path):
 
 @pytest.mark.integration
 async def test_run_propagates_service_error_and_writes_nothing(clean_ch10_tables, tmp_path):
-    """推理服务不在线:异常上抛、零写入、不留半批(Review Focus 1)。"""
+    """推理服务不在线:异常上抛、零写入、不留半批、不落报告(Review Focus 1)。"""
     await _seed(clean_ch10_tables, "有货吗")
     with pytest.raises(RuntimeError):
         await run(clean_ch10_tables, min_batch=1, client=DownClient(), report_dir=tmp_path)
+    assert not (tmp_path / "classify_run.json").exists()
     async with clean_ch10_tables() as s:
         assert await TopicClassificationsRepo(s).count() == 0
 
 
 @pytest.mark.integration
 async def test_run_count_mismatch_writes_nothing(clean_ch10_tables, tmp_path):
-    """服务返回条数与请求不等:run 抛 ValueError、零写入,绝不写错位标签(Review Focus 2)。"""
+    """服务返回条数与请求不等:run 抛 ValueError、零写入、不落报告,绝不写错位标签(Review Focus 2)。"""
     await _seed(clean_ch10_tables, "有货吗")
     await _seed(clean_ch10_tables, "买大了想退")
     with pytest.raises(ValueError):
         await run(clean_ch10_tables, min_batch=1,
                   client=FakeClient([{"labels": ["库存补货"]}]), report_dir=tmp_path)
+    assert not (tmp_path / "classify_run.json").exists()
     async with clean_ch10_tables() as s:
         assert await TopicClassificationsRepo(s).count() == 0
