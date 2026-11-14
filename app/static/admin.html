@@ -110,6 +110,21 @@
   .err-banner.show { display: block; }
   .foot { margin-top: 16px; text-align: center; font-family: var(--mono);
           font-size: 11px; color: var(--muted); }
+
+  /* ── 模块条(header 下方):后台各模块快速切换 ── */
+  .modbar { display: flex; gap: 6px; flex-wrap: wrap; margin: 12px 0 0; }
+  .modbar a {
+    font-family: var(--mono); font-size: 11.5px; letter-spacing: 1px;
+    color: var(--ink); text-decoration: none; border: 2.5px solid var(--ink);
+    background: var(--paper); padding: 5px 12px; box-shadow: 2px 2px 0 var(--ink);
+  }
+  .modbar a:hover { background: var(--fur); }
+  .modbar a.cur { background: var(--fur); font-weight: 700; box-shadow: none; transform: translate(2px, 2px); }
+
+  @media (max-width: 560px) {
+    .modbar { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }
+    .modbar a { flex-shrink: 0; }
+  }
 </style>
 </head>
 <body>
@@ -128,7 +143,17 @@
         <a class="back active" href="/admin" aria-current="page">后台</a>
       </nav>
     </div>
-  </header>
+    </header>
+
+  <nav class="modbar" aria-label="模块切换">
+      <a href="/kb">知识库</a>
+      <a href="/rag-eval">RAG 评估</a>
+      <a href="/review">审核</a>
+      <a href="/topics">主题</a>
+      <a href="/acceptance">验收</a>
+      <a href="/admin" class="cur" aria-current="page">后台总览</a>
+  </nav>
+
 
   <main>
     <div class="err-banner" id="err"></div>
