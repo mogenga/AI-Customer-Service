@@ -1,6 +1,6 @@
 # ch10 测试集评测报告
 
-- 评测时间:2026-11-14T12:05:37
+- 评测时间:2026-11-14T12:32:25
 - 测试集:`data/ch10/dataset/test.jsonl`,96 条
 - 阈值:0.3(来自 `data/ch10/model/threshold.json`,预测用 `inference_lib.apply_threshold`)
 - 设备:cuda(NVIDIA GeForce RTX 4060 Laptop GPU)

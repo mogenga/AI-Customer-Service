@@ -265,5 +265,5 @@ scripts/        演示与取证脚本(ch10/ 下是语料/训练/推理流水线)
 tests/          pytest(集成用例需真 MySQL/Milvus)
 docs/           设计文档与历史评审记录
 dev-notes/      分模块的开发过程留痕
-data/           知识源文件与评估/校准产物(ch10/ 是模型与语料产物,不进 git)
+data/           知识源文件与评估/校准产物(ch10/ 下模型/ONNX/语料/数据集不进 git,报告与黄金样例进 git)
 ```

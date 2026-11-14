@@ -298,7 +298,9 @@ def render_error_markdown(report: dict) -> str:
     errors = report["errors"]
     counts = Counter(error["direction"] for error in errors)
     lines = [
-        "# ch10 测试集错例清单(待人工复核)",
+        "# ch10 测试集错例清单",
+        "",
+        "**错例人工复核:待用户裁定。**",
         "",
         f"- 评测时间:{report['ran_at']}",
         f"- 测试集:{report['test_size']} 条;阈值:{report['threshold']}",
